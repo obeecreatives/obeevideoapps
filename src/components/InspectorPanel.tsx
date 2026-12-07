@@ -57,6 +57,8 @@ interface InspectorPanelProps {
   onDeleteBroll: (id: string) => void;
   onDeleteCaption: (id: string) => void;
   onApplyStoryboardScene?: (scene: StoryboardScene) => void;
+  onOpenDocumentaryBroll?: () => void;
+  onSeek?: (time: number) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -77,6 +79,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteBroll,
   onDeleteCaption,
   onApplyStoryboardScene,
+  onOpenDocumentaryBroll,
+  onSeek,
 }) => {
   const [activeTab, setActiveTab] = useState<
     'director' | 'layout' | 'color' | 'captions' | 'broll' | 'storyboard'
@@ -932,9 +936,35 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         {/* TAB 4: B-ROLL ASSETS */}
         {activeTab === 'broll' && (
           <div className="space-y-4">
+            {/* Raymond Chin-Style Documentary B-Roll Studio Card */}
+            {onOpenDocumentaryBroll && (
+              <div className="p-3.5 rounded-xl bg-gradient-to-br from-amber-950/45 via-zinc-950 to-zinc-950 border border-amber-500/40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-amber-300 font-bold text-xs">
+                    <Layers className="w-4 h-4 text-amber-400" />
+                    <span>B-Roll Studio (Gaya Raymond Chin)</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                    60 FPS
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-300 leading-relaxed">
+                  Buat kliping berita ber-stabilo, grafik bisnis animasi, counter angka raksasa, timeline VS, atau kolase foto dari naskah AI.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenDocumentaryBroll}
+                  className="w-full py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md shadow-amber-500/15 cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>Buka B-Roll Dokumenter Studio</span>
+                </button>
+              </div>
+            )}
+
             <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 space-y-2.5">
               <label className="text-xs font-semibold text-zinc-200 block">
-                Generate & Sisipkan B-Roll AI
+                Sisipkan B-Roll Foto Cepat
               </label>
               <input
                 type="text"
@@ -959,7 +989,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   className="flex-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white font-semibold rounded-lg text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Sisipkan di Posisi ({currentTime.toFixed(1)}s)</span>
+                  <span>Sisipkan ({currentTime.toFixed(1)}s)</span>
                 </button>
               </div>
             </div>
@@ -967,36 +997,68 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {/* Active B-Roll list */}
             <div className="space-y-2">
               <span className="text-xs text-zinc-400 font-medium block">
-                Klip B-Roll di Proyek ({brolls.length})
+                Klip B-Roll di Proyek ({brolls.length}) — klik untuk pratinjau
               </span>
-              {brolls.map((b) => (
-                <div
-                  key={b.id}
-                  className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-between text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    {b.url ? (
-                      <img src={b.url} alt={b.title} className="w-8 h-8 rounded object-cover" />
-                    ) : (
-                      <div className="w-8 h-8 rounded bg-cyan-950 flex items-center justify-center text-cyan-400">
-                        <Film className="w-4 h-4" />
-                      </div>
-                    )}
-                    <div>
-                      <div className="font-medium text-zinc-200">{b.title}</div>
-                      <div className="text-[10px] text-zinc-500 font-mono">
-                        {b.startSec.toFixed(1)}s - {(b.startSec + b.duration).toFixed(1)}s
+              {brolls.map((b) => {
+                const docTemplate = b.type === 'documentary' ? b.motionGraphic?.template : null;
+                const templateLabel =
+                  docTemplate === 'newspaper-highlight'
+                    ? 'Kliping'
+                    : docTemplate === 'chart-trend'
+                    ? 'Grafik'
+                    : docTemplate === 'big-counter'
+                    ? 'Counter'
+                    : docTemplate === 'timeline-vs'
+                    ? 'Timeline/VS'
+                    : docTemplate === 'photo-cutout'
+                    ? 'Kolase'
+                    : null;
+
+                return (
+                  <div
+                    key={b.id}
+                    onClick={() => onSeek && onSeek(Number((b.startSec + Math.min(0.8, b.duration * 0.4)).toFixed(2)))}
+                    className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-amber-400/50 flex items-center justify-between text-xs cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {b.motionGraphic?.imageUrl || b.url ? (
+                        <img
+                          src={b.motionGraphic?.imageUrl || b.url}
+                          alt={b.title}
+                          className="w-8 h-8 rounded object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                          <Layers className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium text-zinc-200 truncate">{b.title}</span>
+                          {templateLabel && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-400/15 text-amber-300 border border-amber-400/30 shrink-0">
+                              {templateLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-zinc-500 font-mono">
+                          {b.startSec.toFixed(1)}s - {(b.startSec + b.duration).toFixed(1)}s
+                          {b.motionGraphic?.displayMode && ` • ${b.motionGraphic.displayMode}`}
+                        </div>
                       </div>
                     </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteBroll(b.id);
+                      }}
+                      className="p-1 text-zinc-500 hover:text-red-400 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <button
-                    onClick={() => onDeleteBroll(b.id)}
-                    className="p-1 text-zinc-500 hover:text-red-400 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

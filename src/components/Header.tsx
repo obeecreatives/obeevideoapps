@@ -31,6 +31,7 @@ interface HeaderProps {
   videoClipsCount?: number;
   hasActiveExplainer?: boolean;
   onOpenExplainer: () => void;
+  onOpenDocumentaryBroll: () => void;
   onOpenRecorder: () => void;
   onOpenExport: () => void;
   onOpenArchitecture: () => void;
@@ -47,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
   videoClipsCount = 1,
   hasActiveExplainer = false,
   onOpenExplainer,
+  onOpenDocumentaryBroll,
   onOpenRecorder,
   onOpenExport,
   onOpenArchitecture,
@@ -155,6 +157,16 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Presentation className="w-3.5 h-3.5 text-cyan-400" />
               <span>{hasActiveExplainer ? 'Edit Explainer' : 'Buat dari Prompt'}</span>
+            </button>
+
+            {/* Documentary B-Roll Studio (Raymond Chin Style) */}
+            <button
+              onClick={onOpenDocumentaryBroll}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-xs font-semibold text-amber-300 hover:text-amber-200 transition-all cursor-pointer"
+              title="Buat B-Roll dokumenter bergaya Raymond Chin (kliping berita, grafik, counter, timeline)"
+            >
+              <Layers className="w-3.5 h-3.5 text-amber-400" />
+              <span>B-Roll Pro</span>
             </button>
 
             {/* Upload custom user video (supports multiple files) */}
@@ -403,6 +415,29 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                   <div className="text-[10px] text-zinc-400 font-normal">
                     Animasi infografis + suara narator AI bahasa Indonesia
+                  </div>
+                </div>
+              </button>
+
+              {/* Documentary B-Roll Studio (Raymond Chin Style) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  onOpenDocumentaryBroll();
+                }}
+                className="col-span-2 flex items-center gap-2.5 p-3 rounded-xl bg-amber-950/40 hover:bg-amber-900/50 border border-amber-500/40 text-xs text-amber-200 font-semibold transition-colors cursor-pointer"
+              >
+                <Layers className="w-5 h-5 text-amber-400 shrink-0" />
+                <div className="text-left flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span>B-Roll Studio (Gaya Raymond Chin)</span>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                      PRO
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-zinc-400 font-normal">
+                    Kliping koran ber-stabilo, grafik bisnis, counter & kolase foto
                   </div>
                 </div>
               </button>

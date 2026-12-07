@@ -27,6 +27,16 @@ const ai = new GoogleGenAI({
   },
 });
 
+const aiV1Beta = new GoogleGenAI({
+  apiKey: apiKey || '',
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', hasGeminiKey: Boolean(apiKey) });
@@ -299,7 +309,7 @@ Sajikan adegan per adegan lengkap dengan narasi, visual B-roll, audio cue, dan d
   }
 });
 
-// Helper: Generate Indonesian TTS Voiceover using gemini-3.8-flash-lite-tts via Interactions API (Free-tier supported)
+// Helper: Generate Indonesian TTS Voiceover using gemini-3.8-flash-lite-tts on v1beta (Free-tier supported)
 async function synthesizeExplainerVoiceover(
   narrationText: string,
   voiceName: string,
@@ -321,55 +331,66 @@ async function synthesizeExplainerVoiceover(
     editorial: 'Articulate, thoughtful, authoritative Indonesian editorial narrator with confident cadence',
   };
 
-  try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text: narrationText,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: styleMap[videoType] || styleMap.tutorial,
-            },
-          ],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const ttsResponse = await aiV1Beta.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
           {
-            language: 'id-ID',
-            voice: selectedVoice,
+            role: 'user',
+            parts: [
+              {
+                text: narrationText,
+                speechMetadata: {
+                  style: styleMap[videoType] || styleMap.tutorial,
+                },
+              },
+            ],
           },
         ],
-      },
-    });
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: selectedVoice },
+            },
+          },
+        },
+      });
 
-    const audio = interaction.output_audio;
-    const base64Audio = audio?.data;
+      const part = ttsResponse.candidates?.[0]?.content?.parts?.[0];
+      const base64Audio = part?.inlineData?.data;
 
-    if (!base64Audio) {
+      if (!base64Audio) {
+        return {
+          audioDataUrl: null,
+          warning: 'Audio voiceover tidak dikembalikan oleh model TTS.',
+        };
+      }
+
+      const mimeType = part?.inlineData?.mimeType || 'audio/wav';
       return {
-        audioDataUrl: null,
-        warning: 'Audio voiceover tidak dikembalikan oleh model TTS.',
+        audioDataUrl: `data:${mimeType};base64,${base64Audio}`,
       };
+    } catch (ttsErr: any) {
+      lastErr = ttsErr;
+      const errStatus = ttsErr?.status || ttsErr?.statusCode;
+      if (attempt === 0 && (errStatus === 503 || String(ttsErr?.message || '').includes('503'))) {
+        await new Promise((r) => setTimeout(r, 1200));
+        continue;
+      }
+      break;
     }
-
-    const mimeType = audio?.mime_type || 'audio/wav';
-    return {
-      audioDataUrl: `data:${mimeType};base64,${base64Audio}`,
-    };
-  } catch (ttsErr: any) {
-    console.error('TTS synthesis error:', ttsErr);
-    return {
-      audioDataUrl: null,
-      warning:
-        ttsErr?.message ||
-        'Gagal membuat suara narator AI. Slide animasi tetap siap digunakan.',
-    };
   }
+
+  console.error('TTS synthesis error:', lastErr);
+  return {
+    audioDataUrl: null,
+    warning:
+      lastErr?.message ||
+      'Gagal membuat suara narator AI. Slide animasi tetap siap digunakan.',
+  };
 }
 
 // AI Motion Explainer & Voiceover Generator (100% Free-Tier Gemini: gemini-4-hydrogen + gemini-3.8-flash-lite-tts)
@@ -424,69 +445,98 @@ Prompt Pengguna: "${prompt.trim()}"
 
 Buat paket Motion Explainer lengkap dalam format JSON sesuai schema.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: userPrompt,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING, description: 'Judul utama singkat 2-4 kata (huruf kapital cocok untuk header papan)' },
-            subtitle: { type: Type.STRING, description: 'Subjudul atau tagline singkat' },
-            slides: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  badge: { type: Type.STRING, description: 'Label kecil di atas slide, misal LANGKAH 1, MASALAH, SOLUSI' },
-                  title: { type: Type.STRING, description: 'Judul slide maksimal 5 kata' },
-                  subtitle: { type: Type.STRING, description: 'Subjudul singkat opsional' },
-                  layout: {
-                    type: Type.STRING,
-                    description: 'Pilih salah satu: hero-hook, bullet-steps, comparison-flow, big-stat, cta-finale',
-                  },
-                  narration: { type: Type.STRING, description: 'Kalimat narasi natural yang diucapkan narator selama slide ini' },
-                  durationSec: { type: Type.NUMBER, description: 'Estimasi durasi slide dalam detik (3.5 - 7)' },
-                  accentColor: { type: Type.STRING, description: 'Kode warna hex aksen, misal #38bdf8' },
-                  items: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        icon: { type: Type.STRING },
-                        title: { type: Type.STRING },
-                        desc: { type: Type.STRING },
-                      },
-                      required: ['icon', 'title', 'desc'],
-                    },
-                  },
-                  leftColumnTitle: { type: Type.STRING },
-                  rightColumnTitle: { type: Type.STRING },
-                  rightItems: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        icon: { type: Type.STRING },
-                        title: { type: Type.STRING },
-                        desc: { type: Type.STRING },
-                      },
-                      required: ['icon', 'title', 'desc'],
-                    },
-                  },
-                  highlightStat: { type: Type.STRING, description: 'Angka atau kata sorotan besar, misal 3X LIPAT atau 100% FIT' },
-                  highlightLabel: { type: Type.STRING, description: 'Keterangan singkat di bawah highlightStat' },
+    const explainerConfig = {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING, description: 'Judul utama singkat 2-4 kata (huruf kapital cocok untuk header papan)' },
+          subtitle: { type: Type.STRING, description: 'Subjudul atau tagline singkat' },
+          slides: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                badge: { type: Type.STRING, description: 'Label kecil di atas slide, misal LANGKAH 1, MASALAH, SOLUSI' },
+                title: { type: Type.STRING, description: 'Judul slide maksimal 5 kata' },
+                subtitle: { type: Type.STRING, description: 'Subjudul singkat opsional' },
+                layout: {
+                  type: Type.STRING,
+                  description: 'Pilih salah satu: hero-hook, bullet-steps, comparison-flow, big-stat, cta-finale',
                 },
-                required: ['badge', 'title', 'layout', 'narration', 'durationSec', 'accentColor', 'items'],
+                narration: { type: Type.STRING, description: 'Kalimat narasi natural yang diucapkan narator selama slide ini' },
+                durationSec: { type: Type.NUMBER, description: 'Estimasi durasi slide dalam detik (3.5 - 7)' },
+                accentColor: { type: Type.STRING, description: 'Kode warna hex aksen, misal #38bdf8' },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      icon: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      desc: { type: Type.STRING },
+                    },
+                    required: ['icon', 'title', 'desc'],
+                  },
+                },
+                leftColumnTitle: { type: Type.STRING },
+                rightColumnTitle: { type: Type.STRING },
+                rightItems: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      icon: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      desc: { type: Type.STRING },
+                    },
+                    required: ['icon', 'title', 'desc'],
+                  },
+                },
+                highlightStat: { type: Type.STRING, description: 'Angka atau kata sorotan besar, misal 3X LIPAT atau 100% FIT' },
+                highlightLabel: { type: Type.STRING, description: 'Keterangan singkat di bawah highlightStat' },
               },
+              required: ['badge', 'title', 'layout', 'narration', 'durationSec', 'accentColor', 'items'],
             },
           },
-          required: ['title', 'subtitle', 'slides'],
         },
+        required: ['title', 'subtitle', 'slides'],
       },
-    });
+    };
+
+    // Try gemini-4-hydrogen first, with exponential backoff retry and automatic failover to free-tier gemini-3.1-flash-lite on 503 high demand
+    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let response: any = null;
+    let lastGenErr: any = null;
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: modelName,
+            contents: userPrompt,
+            config: explainerConfig,
+          });
+          break;
+        } catch (err: any) {
+          lastGenErr = err;
+          const errStr = String(err?.message || '');
+          const errCode = err?.status || err?.statusCode;
+          const isTransient = errCode === 503 || errCode === 429 || errStr.includes('503') || errStr.includes('UNAVAILABLE');
+          if (isTransient && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
+          }
+          break;
+        }
+      }
+      if (response) break;
+    }
+
+    if (!response) {
+      throw lastGenErr || new Error('Model AI sedang sibuk. Silakan coba lagi sebentar.');
+    }
 
     const parsed = JSON.parse(response.text || '{}');
     const rawSlides = Array.isArray(parsed.slides) ? parsed.slides : [];
@@ -594,6 +644,255 @@ app.post('/api/ai/explainer-voiceover', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('Error in /api/ai/explainer-voiceover:', err);
     return res.status(500).json({ error: err?.message || 'Gagal memproses voiceover.' });
+  }
+});
+
+// ------------------------------------------------------------------
+// 6. AI Documentary B-Roll Generator (Raymond Chin-Style Motion Graphics)
+// 100% Free-Tier using gemini-4-hydrogen with automatic failover to gemini-3.1-flash-lite
+// ------------------------------------------------------------------
+app.post('/api/ai/documentary-broll', async (req: Request, res: Response) => {
+  try {
+    const {
+      topicOrScript,
+      duration = 15,
+      clipCount = 4,
+      displayMode = 'cutaway',
+    } = req.body;
+
+    if (!topicOrScript || typeof topicOrScript !== 'string' || !topicOrScript.trim()) {
+      return res.status(400).json({ error: 'Topik atau potongan naskah tidak boleh kosong.' });
+    }
+
+    if (!apiKey) {
+      return res.status(500).json({
+        error: 'GEMINI_API_KEY belum terkonfigurasi di server.',
+      });
+    }
+
+    const count = Math.max(2, Math.min(6, Number(clipCount) || 4));
+    const totalDur = Math.max(8, Number(duration) || 15);
+    const mode: 'cutaway' | 'overlay' = displayMode === 'overlay' ? 'overlay' : 'cutaway';
+
+    const brollPrompt = `Kamu adalah Motion Graphics Director untuk channel YouTube edukasi bisnis & finansial bergaya dokumenter modern seperti Raymond Chin (visual kliping koran ber-stabilo, grafik finansial dark terminal, counter angka raksasa, dan perbandingan VS / timeline tajam).
+
+Buatkan tepat ${count} klip B-Roll motion graphics yang bervariasi dan punchy dalam Bahasa Indonesia berdasarkan topik atau naskah berikut:
+"${topicOrScript.trim()}"
+
+ATURAN PENTING:
+1. Variasikan template di antara 4 pilihan ini: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs". Jangan pakai template yang sama berturut-turut.
+2. Untuk "newspaper-highlight":
+   - Isi sourceName (misal: "BISNIS INSIGHT • 2026"), headline singkat (maks 8 kata), bodyText 2 kalimat tajam (maks 28 kata), highlightPhrase (1 frasa kunci yang HARUS PERSIS ada di dalam bodyText agar bisa disapu stabilo), stampText opsional (misal: "FAKTA", "RUGI BESAR", "GAME CHANGER").
+3. Untuk "chart-trend":
+   - Isi headline, subheadline singkat, chartStyle ("line" atau "bar"), chartUnit (misal: "%", "M", "x"), trendLabel (misal: "+245%" atau "-42%"), isPositiveTrend (boolean), dan 4-6 dataPoints ({ label, value } dengan angka realistis).
+4. Untuk "big-counter":
+   - Isi headline, subheadline, counterPrefix (misal: "Rp " atau ""), counterTarget (angka murni), counterSuffix (misal: " Miliar", "%", "x"), dan 2-3 counterPoints (poin super singkat maks 4 kata per poin).
+5. Untuk "timeline-vs":
+   - Pilih timelineMode: "vs" (perbandingan 2 kubu) ATAU "timeline" (3 tonggak tahun/fase).
+   - Jika "vs": isi vsLeftTitle, vsLeftPoints (3 poin singkat), vsRightTitle, vsRightPoints (3 poin singkat).
+   - Jika "timeline": isi timelineItems (3 item dengan label tahun/tahap, title singkat, desc maks 6 kata).
+6. Gunakan accentColor kontras ala editorial dokumenter: "#facc15" (kuning stabilo), "#4ade80" (hijau profit), "#f43f5e" (merah krisis), atau "#38bdf8" (biru data).
+7. Semua teks WAJIB ringkas, langsung ke inti, bergaya narasi bisnis/kreator Indonesia modern.`;
+
+    const brollConfig = {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          summary: {
+            type: Type.STRING,
+            description: 'Ringkasan singkat 1 kalimat tentang rangkaian B-Roll yang dihasilkan.',
+          },
+          clips: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING, description: 'Nama klip pendek untuk timeline (maks 4 kata)' },
+                template: {
+                  type: Type.STRING,
+                  description: 'newspaper-highlight | chart-trend | big-counter | timeline-vs',
+                },
+                accentColor: { type: Type.STRING },
+                headline: { type: Type.STRING },
+                subheadline: { type: Type.STRING },
+                sourceName: { type: Type.STRING },
+                bodyText: { type: Type.STRING },
+                highlightPhrase: { type: Type.STRING },
+                stampText: { type: Type.STRING },
+                chartStyle: { type: Type.STRING, description: 'line atau bar' },
+                chartUnit: { type: Type.STRING },
+                trendLabel: { type: Type.STRING },
+                isPositiveTrend: { type: Type.BOOLEAN },
+                dataPoints: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      value: { type: Type.NUMBER },
+                    },
+                    required: ['label', 'value'],
+                  },
+                },
+                counterPrefix: { type: Type.STRING },
+                counterTarget: { type: Type.NUMBER },
+                counterSuffix: { type: Type.STRING },
+                counterPoints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                timelineMode: { type: Type.STRING, description: 'timeline atau vs' },
+                timelineItems: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      desc: { type: Type.STRING },
+                    },
+                    required: ['label', 'title', 'desc'],
+                  },
+                },
+                vsLeftTitle: { type: Type.STRING },
+                vsLeftPoints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                vsRightTitle: { type: Type.STRING },
+                vsRightPoints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: ['title', 'template', 'accentColor', 'headline'],
+            },
+          },
+        },
+        required: ['summary', 'clips'],
+      },
+    };
+
+    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let response: any = null;
+    let lastGenErr: any = null;
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: modelName,
+            contents: brollPrompt,
+            config: brollConfig,
+          });
+          break;
+        } catch (err: any) {
+          lastGenErr = err;
+          const errStr = String(err?.message || '');
+          const errCode = err?.status || err?.statusCode;
+          const isTransient =
+            errCode === 503 ||
+            errCode === 429 ||
+            errStr.includes('503') ||
+            errStr.includes('UNAVAILABLE');
+          if (isTransient && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 1200));
+            continue;
+          }
+          console.warn(`[documentary-broll] ${modelName} attempt ${attempt + 1} failed (${errCode || 'err'})`);
+          break;
+        }
+      }
+      if (response) break;
+    }
+
+    if (!response) {
+      throw lastGenErr || new Error('Model AI sedang sibuk. Silakan coba lagi sebentar.');
+    }
+
+    const parsed = JSON.parse(response.text || '{}');
+    const rawClips = Array.isArray(parsed.clips) ? parsed.clips : [];
+
+    if (rawClips.length === 0) {
+      return res.status(502).json({
+        error: 'AI tidak menghasilkan klip B-Roll. Coba topik atau naskah yang lebih jelas.',
+      });
+    }
+
+    const validTemplates = new Set([
+      'newspaper-highlight',
+      'chart-trend',
+      'big-counter',
+      'timeline-vs',
+    ]);
+
+    // Distribute clips cleanly across the video timeline without overlapping
+    const slotDuration = totalDur / rawClips.length;
+    const clipDur = Math.max(2.6, Math.min(4.2, slotDuration * 0.85));
+
+    const brolls = rawClips.slice(0, count).map((c: any, idx: number) => {
+      const startSec = Number(Math.max(0.2, idx * slotDuration + Math.min(0.4, slotDuration * 0.08)).toFixed(2));
+      const adjustedDur = Number(Math.min(clipDur, Math.max(2.0, totalDur - startSec)).toFixed(2));
+      const template = validTemplates.has(c.template)
+        ? c.template
+        : (['newspaper-highlight', 'chart-trend', 'big-counter', 'timeline-vs'][idx % 4]);
+
+      return {
+        id: `doc-broll-${Date.now()}-${idx}`,
+        title: c.title || c.headline?.slice(0, 26) || `B-Roll ${idx + 1}`,
+        type: 'documentary',
+        url: '',
+        startSec,
+        duration: adjustedDur,
+        category: 'documentary',
+        opacity: 1,
+        blendMode: 'source-over',
+        motionGraphic: {
+          template,
+          displayMode: mode,
+          accentColor: c.accentColor || '#facc15',
+          headline: c.headline || c.title || 'SOROTAN UTAMA',
+          subheadline: c.subheadline || '',
+          sourceName: c.sourceName || 'ANALISIS BISNIS • 2026',
+          bodyText: c.bodyText || '',
+          highlightPhrase: c.highlightPhrase || '',
+          stampText: c.stampText || '',
+          chartStyle: c.chartStyle === 'bar' ? 'bar' : 'line',
+          chartUnit: c.chartUnit || '%',
+          trendLabel: c.trendLabel || '+120%',
+          isPositiveTrend: c.isPositiveTrend !== false,
+          dataPoints: Array.isArray(c.dataPoints) ? c.dataPoints.slice(0, 7) : [],
+          counterPrefix: c.counterPrefix || '',
+          counterTarget: Number.isFinite(Number(c.counterTarget)) ? Number(c.counterTarget) : 100,
+          counterSuffix: c.counterSuffix || '%',
+          counterPoints: Array.isArray(c.counterPoints) ? c.counterPoints.slice(0, 3) : [],
+          timelineMode: c.timelineMode === 'timeline' ? 'timeline' : 'vs',
+          timelineItems: Array.isArray(c.timelineItems) ? c.timelineItems.slice(0, 3) : [],
+          vsLeftTitle: c.vsLeftTitle || 'CARA LAMA',
+          vsLeftPoints: Array.isArray(c.vsLeftPoints) ? c.vsLeftPoints.slice(0, 3) : [],
+          vsRightTitle: c.vsRightTitle || 'CARA BARU',
+          vsRightPoints: Array.isArray(c.vsRightPoints) ? c.vsRightPoints.slice(0, 3) : [],
+        },
+      };
+    });
+
+    return res.json({
+      success: true,
+      summary: parsed.summary || `Berhasil membuat ${brolls.length} klip B-Roll dokumenter bergaya Raymond Chin.`,
+      brolls,
+    });
+  } catch (err: any) {
+    console.error('Error in /api/ai/documentary-broll:', err);
+    const errStr = String(err?.message || '');
+    const status = err?.status || err?.statusCode || (errStr.includes('503') ? 503 : 500);
+    const message =
+      status === 503 || errStr.includes('UNAVAILABLE')
+        ? 'Server AI sedang padat sementara (503). Tunggu beberapa detik lalu coba Generate lagi, atau buat langsung di tab Manual.'
+        : status === 429
+        ? 'Kuota API sedang penuh (429). Tunggu sebentar lalu coba lagi.'
+        : err?.message || 'Gagal membuat B-Roll dokumenter. Silakan coba lagi.';
+    return res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
   }
 });
 

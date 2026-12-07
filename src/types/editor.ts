@@ -32,16 +32,67 @@ export interface VideoClip {
   muted: boolean;
 }
 
+export type DocumentaryBrollTemplate =
+  | 'newspaper-highlight'
+  | 'chart-trend'
+  | 'big-counter'
+  | 'timeline-vs'
+  | 'photo-cutout';
+
+export interface DocumentaryChartPoint {
+  label: string;
+  value: number;
+}
+
+export interface DocumentaryTimelineItem {
+  label: string;
+  title: string;
+  desc: string;
+}
+
+export interface DocumentaryBrollConfig {
+  template: DocumentaryBrollTemplate;
+  displayMode: 'cutaway' | 'overlay';
+  accentColor: string; // e.g. '#facc15', '#4ade80', '#f43f5e', '#38bdf8'
+  headline: string;
+  subheadline?: string;
+  sourceName?: string; // e.g. "BUSINESS INSIGHT • 2026"
+  bodyText?: string;
+  highlightPhrase?: string; // phrase swept by glowing highlighter marker
+  stampText?: string; // e.g. "FAKTA", "BOOM!", "RUGI BESAR"
+  // Chart fields
+  chartStyle?: 'line' | 'bar';
+  chartUnit?: string;
+  trendLabel?: string; // e.g. "+245%" or "-42%"
+  isPositiveTrend?: boolean;
+  dataPoints?: DocumentaryChartPoint[];
+  // Big counter fields
+  counterPrefix?: string; // e.g. "Rp "
+  counterTarget?: number; // e.g. 150
+  counterSuffix?: string; // e.g. " Miliar" or "%"
+  counterPoints?: string[];
+  // Timeline / VS fields
+  timelineMode?: 'timeline' | 'vs';
+  timelineItems?: DocumentaryTimelineItem[];
+  vsLeftTitle?: string;
+  vsLeftPoints?: string[];
+  vsRightTitle?: string;
+  vsRightPoints?: string[];
+  // Custom uploaded screenshot / photo cutout
+  imageUrl?: string;
+}
+
 export interface BrollItem {
   id: string;
   title: string;
-  type: 'video' | 'image' | 'procedural';
+  type: 'video' | 'image' | 'procedural' | 'documentary';
   url: string;
   startSec: number;
   duration: number;
   category: string;
   opacity: number;
   blendMode: 'source-over' | 'screen' | 'multiply' | 'overlay';
+  motionGraphic?: DocumentaryBrollConfig;
 }
 
 export interface CaptionItem {

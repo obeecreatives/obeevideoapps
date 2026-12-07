@@ -9,6 +9,7 @@ import { ArchitectureModal } from './components/ArchitectureModal';
 import { CameraRecorderModal } from './components/CameraRecorderModal';
 import { UserGuideModal } from './components/UserGuideModal';
 import { ExplainerGeneratorModal } from './components/ExplainerGeneratorModal';
+import { DocumentaryBrollModal } from './components/DocumentaryBrollModal';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import {
   SampleProject,
@@ -103,6 +104,7 @@ export default function App() {
   const [isRecorderOpen, setIsRecorderOpen] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isExplainerOpen, setIsExplainerOpen] = useState(false);
+  const [isDocBrollOpen, setIsDocBrollOpen] = useState(false);
 
   // Shared Canvas, Video & Audio Refs for Export
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -443,6 +445,39 @@ export default function App() {
     setBrolls((prev) => prev.filter((b) => b.id !== id));
   };
 
+  // Add Documentary B-Rolls (Raymond Chin-style motion graphics)
+  const handleAddDocumentaryBrolls = useCallback(
+    (items: BrollItem[], replaceExisting: boolean, summary?: string) => {
+      if (!items || items.length === 0) return;
+      setBrolls((prev) => (replaceExisting ? items : [...prev, ...items]));
+
+      // Jump playhead into the first generated B-Roll so the user immediately sees the animation
+      const first = items[0];
+      const previewTime = Number(
+        Math.min(duration, first.startSec + Math.min(1.0, first.duration * 0.45)).toFixed(2)
+      );
+      setCurrentTime(previewTime);
+
+      const actionSummary =
+        summary || `Menambahkan ${items.length} klip B-Roll dokumenter bergaya Raymond Chin ke timeline.`;
+      setActionLogs((prev) => [
+        {
+          id: `doc-broll-log-${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+          command: 'B-Roll Studio (Gaya Raymond Chin)',
+          actionSummary,
+          directorTip:
+            'Tekan Play (Spasi) untuk melihat animasi 60 FPS atau klik item di tab B-Roll Assets untuk melompat ke tiap klip.',
+          source: 'text',
+        },
+        ...prev,
+      ]);
+      setStatusMessage(actionSummary);
+      setTimeout(() => setStatusMessage(''), 4500);
+    },
+    [duration]
+  );
+
   // Delete Caption item
   const handleDeleteCaption = (id: string) => {
     setCaptions((prev) => prev.filter((c) => c.id !== id));
@@ -673,6 +708,7 @@ export default function App() {
         videoClipsCount={videoClips.length}
         hasActiveExplainer={Boolean(explainerProject?.active)}
         onOpenExplainer={() => setIsExplainerOpen(true)}
+        onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
         onOpenRecorder={() => setIsRecorderOpen(true)}
         onOpenExport={() => setIsExportOpen(true)}
         onOpenArchitecture={() => setIsArchitectureOpen(true)}
@@ -786,6 +822,8 @@ export default function App() {
                   onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
                   onDeleteBroll={handleDeleteBroll}
                   onDeleteCaption={handleDeleteCaption}
+                  onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+                  onSeek={setCurrentTime}
                 />
               </div>
             )}
@@ -871,6 +909,8 @@ export default function App() {
             onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
             onDeleteBroll={handleDeleteBroll}
             onDeleteCaption={handleDeleteCaption}
+            onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+            onSeek={setCurrentTime}
           />
 
         </div>
@@ -916,6 +956,14 @@ export default function App() {
         activeExplainer={explainerProject}
         onApplyExplainer={handleApplyExplainer}
         onUpdateExplainer={handleUpdateExplainer}
+      />
+
+      <DocumentaryBrollModal
+        isOpen={isDocBrollOpen}
+        onClose={() => setIsDocBrollOpen(false)}
+        duration={duration}
+        currentTime={currentTime}
+        onAddBrolls={handleAddDocumentaryBrolls}
       />
 
       <ArchitectureModal

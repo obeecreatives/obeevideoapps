@@ -13,6 +13,7 @@ import {
   ExplainerProject,
 } from '../types/editor';
 import { renderExplainerBoard } from '../utils/explainerRenderer';
+import { renderDocumentaryBroll } from '../utils/documentaryBrollRenderer';
 import {
   Play,
   Pause,
@@ -203,15 +204,23 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     return clipVideosMap.current.get(secondaryClip.sourceUrl) || null;
   }, [secondaryClip]);
 
-  // Cache B-roll images
+  // Cache B-roll images (both standard image B-rolls and custom photo/newspaper images inside documentary B-rolls)
   useEffect(() => {
     brolls.forEach((b) => {
-      if (b.type === 'image' && b.url && !loadedImages.has(b.url)) {
+      const targetUrl =
+        b.type === 'image'
+          ? b.url
+          : b.type === 'documentary'
+          ? b.motionGraphic?.imageUrl
+          : undefined;
+      if (targetUrl && !loadedImages.has(targetUrl)) {
         const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.src = b.url;
+        if (!targetUrl.startsWith('data:')) {
+          img.crossOrigin = 'anonymous';
+        }
+        img.src = targetUrl;
         img.onload = () => {
-          setLoadedImages((prev) => new Map(prev).set(b.url, img));
+          setLoadedImages((prev) => new Map(prev).set(targetUrl, img));
         };
       }
     });
@@ -816,29 +825,48 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       if (activeBroll) {
         setActiveBrollTitle(activeBroll.title);
         ctx.save();
-        ctx.globalAlpha = activeBroll.opacity || 0.9;
-        ctx.globalCompositeOperation = activeBroll.blendMode || 'source-over';
 
-        if (activeBroll.type === 'image' && loadedImages.has(activeBroll.url)) {
-          const img = loadedImages.get(activeBroll.url)!;
-          const hRatio = width / img.width;
-          const vRatio = height / img.height;
-          const ratio = Math.max(hRatio, vRatio);
-          const shiftX = (width - img.width * ratio) / 2;
-          const shiftY = (height - img.height * ratio) / 2;
-          ctx.drawImage(img, shiftX, shiftY, img.width * ratio, img.height * ratio);
+        if (activeBroll.type === 'documentary' && activeBroll.motionGraphic) {
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'source-over';
+          const localTime = Math.max(0, currTime - activeBroll.startSec);
+          const customImg = activeBroll.motionGraphic.imageUrl
+            ? loadedImages.get(activeBroll.motionGraphic.imageUrl) || null
+            : null;
+          renderDocumentaryBroll(
+            ctx,
+            activeBroll.motionGraphic,
+            localTime,
+            Math.max(0.5, activeBroll.duration),
+            width,
+            height,
+            customImg
+          );
         } else {
-          // Animated procedural AI B-roll card
-          const bGrad = ctx.createLinearGradient(0, 0, width, height);
-          bGrad.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
-          bGrad.addColorStop(1, 'rgba(30, 27, 75, 0.95)');
-          ctx.fillStyle = bGrad;
-          ctx.fillRect(0, 0, width, height);
+          ctx.globalAlpha = activeBroll.opacity || 0.9;
+          ctx.globalCompositeOperation = activeBroll.blendMode || 'source-over';
 
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = `bold ${Math.round(width * 0.045)}px 'Plus Jakarta Sans', sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.fillText(`[ AI B-ROLL: ${activeBroll.title.toUpperCase()} ]`, width / 2, height / 2);
+          if (activeBroll.type === 'image' && loadedImages.has(activeBroll.url)) {
+            const img = loadedImages.get(activeBroll.url)!;
+            const hRatio = width / img.width;
+            const vRatio = height / img.height;
+            const ratio = Math.max(hRatio, vRatio);
+            const shiftX = (width - img.width * ratio) / 2;
+            const shiftY = (height - img.height * ratio) / 2;
+            ctx.drawImage(img, shiftX, shiftY, img.width * ratio, img.height * ratio);
+          } else {
+            // Animated procedural AI B-roll card
+            const bGrad = ctx.createLinearGradient(0, 0, width, height);
+            bGrad.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
+            bGrad.addColorStop(1, 'rgba(30, 27, 75, 0.95)');
+            ctx.fillStyle = bGrad;
+            ctx.fillRect(0, 0, width, height);
+
+            ctx.fillStyle = '#38bdf8';
+            ctx.font = `bold ${Math.round(width * 0.045)}px 'Plus Jakarta Sans', sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText(`[ AI B-ROLL: ${activeBroll.title.toUpperCase()} ]`, width / 2, height / 2);
+          }
         }
 
         ctx.restore();
