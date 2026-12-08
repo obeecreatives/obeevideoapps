@@ -674,144 +674,134 @@ app.post('/api/ai/documentary-broll', async (req: Request, res: Response) => {
     const totalDur = Math.max(8, Number(duration) || 15);
     const mode: 'cutaway' | 'overlay' = displayMode === 'overlay' ? 'overlay' : 'cutaway';
 
-    const brollPrompt = `Kamu adalah Motion Graphics Director untuk channel YouTube edukasi bisnis & finansial bergaya dokumenter modern seperti Raymond Chin (visual kliping koran ber-stabilo, grafik finansial dark terminal, counter angka raksasa, dan perbandingan VS / timeline tajam).
-
-Buatkan tepat ${count} klip B-Roll motion graphics yang bervariasi dan punchy dalam Bahasa Indonesia berdasarkan topik atau naskah berikut:
+    const brollPrompt = `Kamu adalah Motion Graphics Director bergaya channel YouTube edukasi bisnis & finansial seperti Raymond Chin.
+Buatkan tepat ${count} klip B-Roll motion graphics yang bervariasi dan tajam dalam Bahasa Indonesia dari topik/naskah berikut:
 "${topicOrScript.trim()}"
 
-ATURAN PENTING:
-1. Variasikan template di antara 4 pilihan ini: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs". Jangan pakai template yang sama berturut-turut.
-2. Untuk "newspaper-highlight":
-   - Isi sourceName (misal: "BISNIS INSIGHT • 2026"), headline singkat (maks 8 kata), bodyText 2 kalimat tajam (maks 28 kata), highlightPhrase (1 frasa kunci yang HARUS PERSIS ada di dalam bodyText agar bisa disapu stabilo), stampText opsional (misal: "FAKTA", "RUGI BESAR", "GAME CHANGER").
-3. Untuk "chart-trend":
-   - Isi headline, subheadline singkat, chartStyle ("line" atau "bar"), chartUnit (misal: "%", "M", "x"), trendLabel (misal: "+245%" atau "-42%"), isPositiveTrend (boolean), dan 4-6 dataPoints ({ label, value } dengan angka realistis).
-4. Untuk "big-counter":
-   - Isi headline, subheadline, counterPrefix (misal: "Rp " atau ""), counterTarget (angka murni), counterSuffix (misal: " Miliar", "%", "x"), dan 2-3 counterPoints (poin super singkat maks 4 kata per poin).
-5. Untuk "timeline-vs":
-   - Pilih timelineMode: "vs" (perbandingan 2 kubu) ATAU "timeline" (3 tonggak tahun/fase).
-   - Jika "vs": isi vsLeftTitle, vsLeftPoints (3 poin singkat), vsRightTitle, vsRightPoints (3 poin singkat).
-   - Jika "timeline": isi timelineItems (3 item dengan label tahun/tahap, title singkat, desc maks 6 kata).
-6. Gunakan accentColor kontras ala editorial dokumenter: "#facc15" (kuning stabilo), "#4ade80" (hijau profit), "#f43f5e" (merah krisis), atau "#38bdf8" (biru data).
-7. Semua teks WAJIB ringkas, langsung ke inti, bergaya narasi bisnis/kreator Indonesia modern.`;
+Kembalikan HANYA JSON valid dengan format persis seperti ini (JANGAN tambah teks lain, JANGAN ulangi karakter, isi HANYA field yang relevan untuk template masing-masing klip):
+{
+  "summary": "Ringkasan 1 kalimat singkat",
+  "clips": [
+    {
+      "title": "Nama klip maks 4 kata",
+      "template": "newspaper-highlight",
+      "accentColor": "#facc15",
+      "headline": "Headline singkat maks 7 kata",
+      "sourceName": "BISNIS INSIGHT • 2026",
+      "bodyText": "2 kalimat tajam maks 24 kata tentang fakta utama.",
+      "highlightPhrase": "frasa kunci persis dari bodyText",
+      "stampText": "FAKTA"
+    },
+    {
+      "title": "Nama klip maks 4 kata",
+      "template": "chart-trend",
+      "accentColor": "#f43f5e",
+      "headline": "Judul grafik maks 6 kata",
+      "subheadline": "Subjudul singkat",
+      "chartStyle": "line",
+      "chartUnit": "%",
+      "trendLabel": "+45%",
+      "isPositiveTrend": false,
+      "dataPoints": [
+        { "label": "2022", "value": 20 },
+        { "label": "2023", "value": 32 },
+        { "label": "2024", "value": 45 },
+        { "label": "2025", "value": 65 }
+      ]
+    },
+    {
+      "title": "Nama klip maks 4 kata",
+      "template": "big-counter",
+      "accentColor": "#4ade80",
+      "headline": "Judul counter maks 6 kata",
+      "subheadline": "Penjelasan singkat",
+      "counterPrefix": "",
+      "counterTarget": 70,
+      "counterSuffix": "%",
+      "counterPoints": ["Poin 1 singkat", "Poin 2 singkat", "Poin 3 singkat"]
+    },
+    {
+      "title": "Nama klip maks 4 kata",
+      "template": "timeline-vs",
+      "accentColor": "#38bdf8",
+      "headline": "Judul perbandingan maks 6 kata",
+      "timelineMode": "vs",
+      "vsLeftTitle": "CARA LAMA",
+      "vsLeftPoints": ["Poin salah 1", "Poin salah 2", "Poin salah 3"],
+      "vsRightTitle": "CARA CERDAS",
+      "vsRightPoints": ["Poin benar 1", "Poin benar 2", "Poin benar 3"]
+    }
+  ]
+}
+
+ATURAN:
+- Hasilkan tepat ${count} objek di dalam array "clips".
+- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs".
+- Untuk "timeline-vs" boleh pakai "timelineMode": "timeline" dengan "timelineItems": [{"label":"2022","title":"Fase 1","desc":"Singkat maks 5 kata"}, ...3 item] ATAU "vs".
+- Warna accentColor pilih dari: "#facc15", "#4ade80", "#f43f5e", "#38bdf8".
+- Semua teks HARUS ringkas, padat, dan dalam Bahasa Indonesia.`;
 
     const brollConfig = {
       responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          summary: {
-            type: Type.STRING,
-            description: 'Ringkasan singkat 1 kalimat tentang rangkaian B-Roll yang dihasilkan.',
-          },
-          clips: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING, description: 'Nama klip pendek untuk timeline (maks 4 kata)' },
-                template: {
-                  type: Type.STRING,
-                  description: 'newspaper-highlight | chart-trend | big-counter | timeline-vs',
-                },
-                accentColor: { type: Type.STRING },
-                headline: { type: Type.STRING },
-                subheadline: { type: Type.STRING },
-                sourceName: { type: Type.STRING },
-                bodyText: { type: Type.STRING },
-                highlightPhrase: { type: Type.STRING },
-                stampText: { type: Type.STRING },
-                chartStyle: { type: Type.STRING, description: 'line atau bar' },
-                chartUnit: { type: Type.STRING },
-                trendLabel: { type: Type.STRING },
-                isPositiveTrend: { type: Type.BOOLEAN },
-                dataPoints: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      label: { type: Type.STRING },
-                      value: { type: Type.NUMBER },
-                    },
-                    required: ['label', 'value'],
-                  },
-                },
-                counterPrefix: { type: Type.STRING },
-                counterTarget: { type: Type.NUMBER },
-                counterSuffix: { type: Type.STRING },
-                counterPoints: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                timelineMode: { type: Type.STRING, description: 'timeline atau vs' },
-                timelineItems: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      label: { type: Type.STRING },
-                      title: { type: Type.STRING },
-                      desc: { type: Type.STRING },
-                    },
-                    required: ['label', 'title', 'desc'],
-                  },
-                },
-                vsLeftTitle: { type: Type.STRING },
-                vsLeftPoints: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                vsRightTitle: { type: Type.STRING },
-                vsRightPoints: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-              },
-              required: ['title', 'template', 'accentColor', 'headline'],
-            },
-          },
-        },
-        required: ['summary', 'clips'],
-      },
+      maxOutputTokens: 2048,
     };
 
     const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-    let response: any = null;
+    let parsed: any = null;
     let lastGenErr: any = null;
 
     for (const modelName of candidateModels) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          response = await ai.models.generateContent({
+          const response = await ai.models.generateContent({
             model: modelName,
             contents: brollPrompt,
             config: brollConfig,
           });
-          break;
+          const rawText = (response.text || '').trim();
+          // Strip optional markdown code fences if present
+          const cleaned = rawText
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+          const candidateParsed = JSON.parse(cleaned);
+          if (
+            candidateParsed &&
+            Array.isArray(candidateParsed.clips) &&
+            candidateParsed.clips.length > 0
+          ) {
+            parsed = candidateParsed;
+            break;
+          }
+          throw new Error('JSON valid tetapi daftar klip B-Roll kosong.');
         } catch (err: any) {
           lastGenErr = err;
           const errStr = String(err?.message || '');
           const errCode = err?.status || err?.statusCode;
-          const isTransient =
+          const isRetryable =
             errCode === 503 ||
             errCode === 429 ||
             errStr.includes('503') ||
-            errStr.includes('UNAVAILABLE');
-          if (isTransient && attempt === 0) {
-            await new Promise((r) => setTimeout(r, 1200));
+            errStr.includes('UNAVAILABLE') ||
+            err instanceof SyntaxError ||
+            errStr.includes('JSON');
+          console.warn(
+            `[documentary-broll] ${modelName} attempt ${attempt + 1} failed (${errCode || err?.name || 'err'}): ${errStr.slice(0, 120)}`
+          );
+          if (isRetryable && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 900));
             continue;
           }
-          console.warn(`[documentary-broll] ${modelName} attempt ${attempt + 1} failed (${errCode || 'err'})`);
           break;
         }
       }
-      if (response) break;
+      if (parsed) break;
     }
 
-    if (!response) {
+    if (!parsed) {
       throw lastGenErr || new Error('Model AI sedang sibuk. Silakan coba lagi sebentar.');
     }
 
-    const parsed = JSON.parse(response.text || '{}');
     const rawClips = Array.isArray(parsed.clips) ? parsed.clips : [];
 
     if (rawClips.length === 0) {
