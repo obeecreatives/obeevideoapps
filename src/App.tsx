@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Header } from './components/Header';
 import { VideoCanvas } from './components/VideoCanvas';
-import { MultimodalCommandBar } from './components/MultimodalCommandBar';
+import { LeftLibraryPanel } from './components/LeftLibraryPanel';
 import { Timeline } from './components/Timeline';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ExportModal } from './components/ExportModal';
@@ -26,7 +26,7 @@ import {
   ExplainerProject,
 } from './types/editor';
 import { sendCommandToDirector } from './services/aiDirector';
-import { Mic, Sparkles, Layers } from 'lucide-react';
+import { FolderOpen, Sparkles, Layers } from 'lucide-react';
 
 export default function App() {
   // Active Project & Media State
@@ -696,8 +696,8 @@ export default function App() {
   }, [handleTogglePlay, currentTime, duration]);
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-zinc-950 text-zinc-100 overflow-hidden font-sans">
-      {/* 1. Header Toolbar */}
+    <div className="flex flex-col h-screen w-screen bg-[#0c0d10] text-zinc-100 overflow-hidden font-sans">
+      {/* 1. Slim CapCut-style Top Bar */}
       <Header
         currentProject={currentProject}
         aspectRatio={aspectRatio}
@@ -715,209 +715,178 @@ export default function App() {
         onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* 2. Main Middle Workspace: Responsive across Mobile Portrait, Mobile Landscape, and Desktop */}
-      <div className="flex-1 min-h-0 flex flex-col landscape:flex-row lg:flex-row overflow-hidden p-2 sm:p-3 gap-2 sm:gap-3">
-        {/* Viewport / Video Canvas Column */}
-        <div className="flex flex-col gap-2 sm:gap-3 min-w-0 h-[34vh] sm:h-[38vh] landscape:h-full w-full landscape:w-1/2 lg:w-auto lg:flex-1 shrink-0 landscape:shrink">
-          {/* Real-Time HTML5 Canvas Video Preview */}
-          <div className="flex-1 min-h-0 bg-zinc-900/60 rounded-xl sm:rounded-2xl border border-zinc-800/80 overflow-hidden shadow-inner flex items-center justify-center relative">
-            <VideoCanvas
-              videoUrl={videoUrl}
-              videoClips={videoClips}
-              isPlaying={isPlaying}
-              currentTime={currentTime}
-              duration={duration}
-              aspectRatio={aspectRatio}
-              filterSettings={filterSettings}
-              captions={captions}
-              brolls={brolls}
-              stickers={stickers}
-              zoomKeyframes={zoomKeyframes}
-              audioDucking={audioDucking}
-              layoutSettings={layoutSettings}
-              previewQuality={previewQuality}
-              explainerProject={explainerProject}
-              onExplainerAudioDuration={handleExplainerAudioDuration}
-              onPreviewQualityChange={setPreviewQuality}
-              onUpdateLayoutSettings={setLayoutSettings}
-              onTimeUpdate={setCurrentTime}
-              onDurationChange={setDuration}
-              onTogglePlay={handleTogglePlay}
-              canvasRefOut={canvasRef}
-              videoRefOut={videoRef}
-              audioRefOut={audioRef}
-            />
+      {/* 2. Upper CapCut 3-Pane Workspace (Left Library | Large Center Video Player | Right Inspector) */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {/* Pane 1 (Desktop >= lg): Left Media, B-Roll, Teks & Script Library */}
+        <aside className="hidden lg:flex w-[264px] xl:w-[292px] shrink-0 h-full border-r border-zinc-800/90 overflow-hidden">
+          <LeftLibraryPanel
+            videoClips={videoClips}
+            captions={captions}
+            brolls={brolls}
+            duration={duration}
+            currentTime={currentTime}
+            hasActiveExplainer={Boolean(explainerProject?.active)}
+            onUploadCustomVideos={handleUploadCustomVideos}
+            onOpenRecorder={() => setIsRecorderOpen(true)}
+            onOpenExplainer={() => setIsExplainerOpen(true)}
+            onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+            onUpdateCaptions={setCaptions}
+            onDeleteCaption={handleDeleteCaption}
+            onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
+            onDeleteBroll={handleDeleteBroll}
+            onDeleteClip={handleDeleteClip}
+            onSeek={setCurrentTime}
+          />
+        </aside>
 
-          </div>
-
-          {/* Multimodal Command Bar (Desktop Only - displayed directly under video) */}
-          <div className="hidden lg:block shrink-0">
-            <MultimodalCommandBar
-              onExecuteCommand={handleExecuteCommand}
-              isProcessing={isProcessingCommand}
-              statusMessage={statusMessage}
-            />
-          </div>
-        </div>
-
-        {/* Mobile Control Center (< lg only): Tab Switcher + Active Content */}
-        <div className="lg:hidden flex-1 min-h-0 flex flex-col min-w-0 w-full landscape:w-1/2 landscape:h-full overflow-hidden bg-zinc-900/40 rounded-xl border border-zinc-800/80 p-1.5 sm:p-2">
-          {/* Mobile Tab Switcher */}
-          <div className="flex items-center bg-zinc-950 p-1 rounded-xl border border-zinc-800/90 mb-2 gap-1 shrink-0 text-xs shadow-sm">
-            <button
-              onClick={() => setMobileTab('director')}
-              className={`flex-1 py-1.5 px-2 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-all text-xs cursor-pointer ${
-                mobileTab === 'director'
-                  ? 'bg-cyan-500 text-black shadow-md shadow-cyan-500/20'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="truncate">AI Director & Tools</span>
-            </button>
-
-            <button
-              onClick={() => setMobileTab('studio')}
-              className={`flex-1 py-1.5 px-2 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-all text-xs cursor-pointer ${
-                mobileTab === 'studio'
-                  ? 'bg-cyan-500 text-black shadow-md shadow-cyan-500/20'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Mic className="w-3.5 h-3.5" />
-              <span className="truncate">Perintah Suara</span>
-            </button>
-
-            <button
-              onClick={() => setMobileTab('timeline')}
-              className={`flex-1 py-1.5 px-2 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-all text-xs cursor-pointer ${
-                mobileTab === 'timeline'
-                  ? 'bg-cyan-500 text-black shadow-md shadow-cyan-500/20'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span className="truncate">Timeline ({videoClips.length})</span>
-            </button>
-          </div>
-
-          {/* Mobile Active Tab Content */}
-          <div className="flex-1 min-h-0 overflow-y-auto">
-            {mobileTab === 'director' && (
-              <div className="h-full">
-                <InspectorPanel
-                  filterSettings={filterSettings}
-                  captions={captions}
-                  brolls={brolls}
-                  actionLogs={actionLogs}
-                  duration={duration}
-                  currentTime={currentTime}
-                  layoutSettings={layoutSettings}
-                  previewQuality={previewQuality}
-                  videoClips={videoClips}
-                  onUpdateLayoutSettings={setLayoutSettings}
-                  onPreviewQualityChange={setPreviewQuality}
-                  onUpdateFilter={setFilterSettings}
-                  onUpdateCaptions={setCaptions}
-                  onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
-                  onDeleteBroll={handleDeleteBroll}
-                  onDeleteCaption={handleDeleteCaption}
-                  onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
-                  onSeek={setCurrentTime}
-                />
-              </div>
-            )}
-
-            {mobileTab === 'studio' && (
-              <div className="space-y-3 pb-2">
-                <MultimodalCommandBar
-                  onExecuteCommand={handleExecuteCommand}
-                  isProcessing={isProcessingCommand}
-                  statusMessage={statusMessage}
-                />
-
-                {/* Quick AI Director Log Summary */}
-                <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-zinc-300 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                      Riwayat Aksi AI ({actionLogs.length})
-                    </span>
-                    <button
-                      onClick={() => setMobileTab('director')}
-                      className="text-[11px] text-cyan-400 font-medium hover:underline cursor-pointer"
-                    >
-                      Buka Panel Lengkap →
-                    </button>
-                  </div>
-                  {actionLogs.slice(0, 3).map((log) => (
-                    <div
-                      key={log.id}
-                      className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800/80 text-xs space-y-1"
-                    >
-                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                        <span className="text-cyan-400 font-semibold">{log.command}</span>
-                        <span>{log.timestamp}</span>
-                      </div>
-                      <p className="text-zinc-300 text-[11px] leading-relaxed">
-                        {log.actionSummary}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {mobileTab === 'timeline' && (
-              <div className="h-full">
-                <Timeline
-                  duration={duration}
-                  currentTime={currentTime}
-                  isPlaying={isPlaying}
-                  captions={captions}
-                  brolls={brolls}
-                  videoClips={videoClips}
-                  audioDucking={audioDucking}
-                  onSeek={setCurrentTime}
-                  onTogglePlay={handleTogglePlay}
-                  onSplitClip={handleSplitClip}
-                  onDeleteBroll={handleDeleteBroll}
-                  onDeleteCaption={handleDeleteCaption}
-                  onDeleteClip={handleDeleteClip}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Desktop Inspector Panel Column (>= lg only) */}
-        <div className="hidden lg:block w-80 lg:w-96 shrink-0 h-full">
-          <InspectorPanel
+        {/* Pane 2 (Center HERO): Maximum-Size Video Preview Player */}
+        <main className="w-full h-[40vh] sm:h-[44vh] lg:h-full lg:flex-1 min-w-0 shrink-0 lg:shrink overflow-hidden">
+          <VideoCanvas
+            videoUrl={videoUrl}
+            videoClips={videoClips}
+            isPlaying={isPlaying}
+            currentTime={currentTime}
+            duration={duration}
+            aspectRatio={aspectRatio}
             filterSettings={filterSettings}
             captions={captions}
             brolls={brolls}
-            actionLogs={actionLogs}
-            duration={duration}
-            currentTime={currentTime}
+            stickers={stickers}
+            zoomKeyframes={zoomKeyframes}
+            audioDucking={audioDucking}
             layoutSettings={layoutSettings}
             previewQuality={previewQuality}
-            videoClips={videoClips}
+            explainerProject={explainerProject}
+            onExplainerAudioDuration={handleExplainerAudioDuration}
+            onSelectAspectRatio={setAspectRatio}
+            onPreviewQualityChange={setPreviewQuality}
+            onUpdateLayoutSettings={setLayoutSettings}
+            onTimeUpdate={setCurrentTime}
+            onDurationChange={setDuration}
+            onTogglePlay={handleTogglePlay}
+            canvasRefOut={canvasRef}
+            videoRefOut={videoRef}
+            audioRefOut={audioRef}
+          />
+        </main>
+
+        {/* Pane 3 (Desktop >= lg): Right Properties & AI Edit Inspector */}
+        <aside className="hidden lg:flex w-[272px] xl:w-[300px] shrink-0 h-full border-l border-zinc-800/90 overflow-hidden">
+          <InspectorPanel
+            filterSettings={filterSettings}
+            actionLogs={actionLogs}
+            layoutSettings={layoutSettings}
+            previewQuality={previewQuality}
+            isProcessingCommand={isProcessingCommand}
+            statusMessage={statusMessage}
+            onExecuteCommand={handleExecuteCommand}
             onUpdateLayoutSettings={setLayoutSettings}
             onPreviewQualityChange={setPreviewQuality}
             onUpdateFilter={setFilterSettings}
-            onUpdateCaptions={setCaptions}
-            onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
-            onDeleteBroll={handleDeleteBroll}
-            onDeleteCaption={handleDeleteCaption}
-            onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
-            onSeek={setCurrentTime}
           />
+        </aside>
 
+        {/* Mobile Control Dock (< lg only): 3 Clean Tabs */}
+        <div className="lg:hidden flex-1 min-h-0 flex flex-col border-t border-zinc-800/90 bg-[#14161b] overflow-hidden">
+          <div className="grid grid-cols-3 border-b border-zinc-800/90 bg-[#111318] shrink-0 text-xs">
+            <button
+              type="button"
+              onClick={() => setMobileTab('studio')}
+              className={`py-2 px-2 font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+                mobileTab === 'studio'
+                  ? 'border-cyan-400 text-cyan-400 bg-[#181b22]'
+                  : 'border-transparent text-zinc-400'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span className="truncate">Media & B-Roll</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab('director')}
+              className={`py-2 px-2 font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+                mobileTab === 'director'
+                  ? 'border-cyan-400 text-cyan-400 bg-[#181b22]'
+                  : 'border-transparent text-zinc-400'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="truncate">AI & Warna</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab('timeline')}
+              className={`py-2 px-2 font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+                mobileTab === 'timeline'
+                  ? 'border-cyan-400 text-cyan-400 bg-[#181b22]'
+                  : 'border-transparent text-zinc-400'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span className="truncate">Timeline</span>
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {mobileTab === 'studio' && (
+              <LeftLibraryPanel
+                videoClips={videoClips}
+                captions={captions}
+                brolls={brolls}
+                duration={duration}
+                currentTime={currentTime}
+                hasActiveExplainer={Boolean(explainerProject?.active)}
+                onUploadCustomVideos={handleUploadCustomVideos}
+                onOpenRecorder={() => setIsRecorderOpen(true)}
+                onOpenExplainer={() => setIsExplainerOpen(true)}
+                onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+                onUpdateCaptions={setCaptions}
+                onDeleteCaption={handleDeleteCaption}
+                onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
+                onDeleteBroll={handleDeleteBroll}
+                onDeleteClip={handleDeleteClip}
+                onSeek={setCurrentTime}
+              />
+            )}
+
+            {mobileTab === 'director' && (
+              <InspectorPanel
+                filterSettings={filterSettings}
+                actionLogs={actionLogs}
+                layoutSettings={layoutSettings}
+                previewQuality={previewQuality}
+                isProcessingCommand={isProcessingCommand}
+                statusMessage={statusMessage}
+                onExecuteCommand={handleExecuteCommand}
+                onUpdateLayoutSettings={setLayoutSettings}
+                onPreviewQualityChange={setPreviewQuality}
+                onUpdateFilter={setFilterSettings}
+              />
+            )}
+
+            {mobileTab === 'timeline' && (
+              <Timeline
+                duration={duration}
+                currentTime={currentTime}
+                isPlaying={isPlaying}
+                captions={captions}
+                brolls={brolls}
+                videoClips={videoClips}
+                audioDucking={audioDucking}
+                onSeek={setCurrentTime}
+                onTogglePlay={handleTogglePlay}
+                onSplitClip={handleSplitClip}
+                onDeleteBroll={handleDeleteBroll}
+                onDeleteCaption={handleDeleteCaption}
+                onDeleteClip={handleDeleteClip}
+              />
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 3. Bottom Multitrack Timeline (Desktop >= lg only) */}
-      <div className="hidden lg:block shrink-0 px-3 pb-3">
+      {/* 3. Full-Width Compact Bottom Multitrack Timeline (Desktop >= lg) */}
+      <div className="hidden lg:block h-[196px] shrink-0 border-t border-zinc-800/90">
         <Timeline
           duration={duration}
           currentTime={currentTime}

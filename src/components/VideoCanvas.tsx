@@ -51,6 +51,7 @@ interface VideoCanvasProps {
   previewQuality: PreviewQuality;
   explainerProject?: ExplainerProject | null;
   onExplainerAudioDuration?: (dur: number) => void;
+  onSelectAspectRatio?: (ratio: AspectRatio) => void;
   onPreviewQualityChange: (quality: PreviewQuality) => void;
   onUpdateLayoutSettings: (settings: LayoutSettings) => void;
   onTimeUpdate: (time: number) => void;
@@ -78,6 +79,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   previewQuality,
   explainerProject,
   onExplainerAudioDuration,
+  onSelectAspectRatio,
   onPreviewQualityChange,
   onUpdateLayoutSettings,
   onTimeUpdate,
@@ -90,11 +92,27 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const localCanvasRef = useRef<HTMLCanvasElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const localAudioRef = useRef<HTMLAudioElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
 
   const canvasRef = canvasRefOut || localCanvasRef;
   const videoRef = videoRefOut || localVideoRef;
   const audioRef = audioRefOut || localAudioRef;
   const isExplainerActive = Boolean(explainerProject?.active && explainerProject.slides.length > 0);
+
+  // Track exact available stage dimensions so the video frame ALWAYS fills maximum space
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      setStageSize({ width: rect.width, height: rect.height });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const [isMuted, setIsMuted] = useState(false);
   const [activeBrollTitle, setActiveBrollTitle] = useState<string | null>(null);
@@ -1087,23 +1105,44 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     return `contrast(${contrast * 100}%) saturate(${saturation * 100}%) brightness(${brightness * 100}%)`;
   };
 
-  // Aspect ratio wrapper styling
-  const getAspectRatioClass = () => {
-    switch (aspectRatio) {
-      case '9:16':
-        return 'aspect-[9/16] max-h-full max-w-full w-auto';
-      case '1:1':
-        return 'aspect-square max-h-full max-w-full w-auto';
-      case '4:5':
-        return 'aspect-[4/5] max-h-full max-w-full w-auto';
-      case '16:9':
-      default:
-        return 'aspect-video max-h-full max-w-full w-auto';
+  // Compute exact maximum-fit pixel box for the chosen aspect ratio inside the stage
+  const getFittedFrameStyle = (): React.CSSProperties => {
+    const pad = 16;
+    const availW = Math.max(120, stageSize.width - pad);
+    const availH = Math.max(90, stageSize.height - pad);
+    const targetRatio =
+      aspectRatio === '9:16'
+        ? 9 / 16
+        : aspectRatio === '1:1'
+        ? 1
+        : aspectRatio === '4:5'
+        ? 4 / 5
+        : 16 / 9;
+
+    if (stageSize.width === 0 || stageSize.height === 0) {
+      return { width: '100%', height: '100%', maxHeight: '100%' };
     }
+
+    if (availW / availH > targetRatio) {
+      const h = Math.floor(availH);
+      const w = Math.floor(h * targetRatio);
+      return { width: `${w}px`, height: `${h}px` };
+    }
+    const w = Math.floor(availW);
+    const h = Math.floor(w / targetRatio);
+    return { width: `${w}px`, height: `${h}px` };
+  };
+
+  const formatPlayerTime = (secs: number) => {
+    const safe = Math.max(0, secs || 0);
+    const m = Math.floor(safe / 60);
+    const s = Math.floor(safe % 60);
+    const ms = Math.floor((safe % 1) * 10);
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${ms}`;
   };
 
   return (
-    <div className="relative flex flex-col items-center justify-center w-full h-full p-2 sm:p-4 bg-zinc-950/70 select-none overflow-hidden">
+    <div className="flex flex-col w-full h-full bg-[#111318] select-none overflow-hidden">
       {/* Hidden Source Video Element (sync engine) */}
       <video
         ref={videoRef}
@@ -1131,304 +1170,237 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         />
       )}
 
-      {/* Video Viewport Frame */}
-      <div
-        className={`relative flex items-center justify-center bg-black rounded-xl overflow-hidden shadow-2xl border border-zinc-800/80 transition-all duration-300 ${getAspectRatioClass()}`}
-      >
-        <canvas
-          ref={canvasRef}
-          style={{ filter: getDraftCssFilter() }}
-          className="w-full h-full object-contain cursor-pointer"
-          onClick={onTogglePlay}
-        />
-
-        {/* Real-time Indicator Overlays & Controls Header */}
-        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none z-20">
-          {/* Left badges */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.8 text-[11px] font-semibold rounded-md bg-zinc-900/90 border border-zinc-700/70 text-zinc-200 backdrop-blur-md">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              60FPS
-            </span>
-
-            {/* Quality Badge Selector */}
-            <div className="relative pointer-events-auto">
-              <button
-                onClick={() => setIsQualityMenuOpen(!isQualityMenuOpen)}
-                className={`flex items-center gap-1 px-2 py-0.8 text-[11px] font-semibold rounded-md backdrop-blur-md border transition-all cursor-pointer ${
-                  previewQuality === 'draft'
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
-                    : previewQuality === 'normal'
-                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/30'
-                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                }`}
-                title="Pilih Kualitas Preview (Draft / Normal / Tinggi)"
-              >
-                <Gauge className="w-3 h-3" />
-                <span className="uppercase font-mono">
-                  {previewQuality === 'draft'
-                    ? 'Draft (Cepat)'
-                    : previewQuality === 'normal'
-                    ? 'Normal (720p)'
-                    : 'Tinggi (1080p)'}
-                </span>
-                <ChevronDown className="w-3 h-3 opacity-70" />
-              </button>
-
-              {/* Quality Dropdown Menu */}
-              {isQualityMenuOpen && (
-                <div className="absolute left-0 top-full mt-1.5 w-56 p-1.5 bg-zinc-900/95 border border-zinc-700/80 rounded-xl shadow-2xl backdrop-blur-md z-50 text-xs">
-                  <div className="px-2 py-1 text-[10px] text-zinc-400 font-medium uppercase tracking-wider border-b border-zinc-800 mb-1">
-                    Kualitas Preview Video
-                  </div>
-
-                  {/* Draft */}
-                  <button
-                    onClick={() => {
-                      onPreviewQualityChange('draft');
-                      setIsQualityMenuOpen(false);
-                    }}
-                    className={`w-full flex items-start gap-2 p-2 rounded-lg text-left transition-colors cursor-pointer ${
-                      previewQuality === 'draft'
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : 'text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <div className="mt-0.5">
-                      {previewQuality === 'draft' ? (
-                        <Check className="w-3.5 h-3.5 text-amber-400" />
-                      ) : (
-                        <div className="w-3.5 h-3.5" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="font-semibold flex items-center gap-1.5">
-                        <span>🚀 Draft (Anti Patah-Patah)</span>
-                      </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug">
-                        Sangat ringan & mulus. Ideal untuk HP atau laptop saat preview video.
-                      </p>
-                    </div>
-                  </button>
-
-                  {/* Normal */}
-                  <button
-                    onClick={() => {
-                      onPreviewQualityChange('normal');
-                      setIsQualityMenuOpen(false);
-                    }}
-                    className={`w-full flex items-start gap-2 p-2 rounded-lg text-left transition-colors cursor-pointer ${
-                      previewQuality === 'normal'
-                        ? 'bg-cyan-500/20 text-cyan-300'
-                        : 'text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <div className="mt-0.5">
-                      {previewQuality === 'normal' ? (
-                        <Check className="w-3.5 h-3.5 text-cyan-400" />
-                      ) : (
-                        <div className="w-3.5 h-3.5" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="font-semibold flex items-center gap-1.5">
-                        <span>⚡ Normal (720p Seimbang)</span>
-                      </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug">
-                        Rekomendasi default. Gambar jernih dan render responsif.
-                      </p>
-                    </div>
-                  </button>
-
-                  {/* High */}
-                  <button
-                    onClick={() => {
-                      onPreviewQualityChange('high');
-                      setIsQualityMenuOpen(false);
-                    }}
-                    className={`w-full flex items-start gap-2 p-2 rounded-lg text-left transition-colors cursor-pointer ${
-                      previewQuality === 'high'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <div className="mt-0.5">
-                      {previewQuality === 'high' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <div className="w-3.5 h-3.5" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="font-semibold flex items-center gap-1.5">
-                        <span>💎 Tinggi (Studio 1080p)</span>
-                      </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug">
-                        Resolusi maksimal dengan shading penuh untuk cek detail akhir.
-                      </p>
-                    </div>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Explainer Active Indicator */}
-            {isExplainerActive && (
-              <span className="px-2 py-0.8 text-[11px] font-mono rounded bg-emerald-950/85 border border-emerald-500/50 text-emerald-300 flex items-center gap-1 backdrop-blur-md">
-                <Sparkles className="w-3 h-3 text-emerald-400" />
-                <span>AI EXPLAINER</span>
+      {/* CapCut-style Slim Player Header Bar */}
+      <div className="h-9 px-3 border-b border-zinc-800/80 bg-[#14161b] flex items-center justify-between gap-2 shrink-0 text-xs">
+        <div className="flex items-center gap-2 min-w-0 text-zinc-400">
+          <span className="font-semibold text-zinc-200 whitespace-nowrap">Player</span>
+          {isExplainerActive && (
+            <>
+              <span className="text-zinc-700">·</span>
+              <span className="text-emerald-400 font-medium truncate">AI Explainer</span>
+            </>
+          )}
+          {layoutSettings.type !== 'solo' && (
+            <>
+              <span className="text-zinc-700">·</span>
+              <span className="text-cyan-400 capitalize truncate">
+                {layoutSettings.type.replace('-', ' ')}
               </span>
-            )}
-
-            {/* Layout Active Indicator */}
-            {layoutSettings.type !== 'solo' && (
-              <span className="px-2 py-0.8 text-[11px] font-mono rounded bg-purple-950/80 border border-purple-700/60 text-purple-300 flex items-center gap-1 backdrop-blur-md">
-                <Layers className="w-3 h-3 text-purple-400" />
-                <span className="capitalize">{layoutSettings.type.replace('-', ' ')}</span>
+            </>
+          )}
+          {activeBrollTitle && (
+            <>
+              <span className="text-zinc-700 hidden sm:inline">·</span>
+              <span className="text-amber-300 truncate hidden sm:inline">
+                B-Roll: {activeBrollTitle}
               </span>
-            )}
-          </div>
-
-          {/* Right badges */}
-          <div className="flex items-center gap-1.5">
-            {audioDucking && (
-              <span className="px-2 py-0.8 text-[11px] font-medium rounded-md bg-violet-950/80 border border-violet-700/60 text-violet-300 flex items-center gap-1 backdrop-blur-md">
-                <Layers className="w-3 h-3 text-violet-400" />
-                Ducking
-              </span>
-            )}
-            <span className="px-2 py-0.8 text-[11px] font-mono rounded bg-cyan-950/80 border border-cyan-700/60 text-cyan-300">
-              {aspectRatio}
-            </span>
-          </div>
+            </>
+          )}
         </div>
 
-        {/* FLOATING TEMPLATE CONTROLS HUD (When multi-slot layout is active) */}
-        {layoutSettings.type !== 'solo' && (
-          <div className="absolute top-12 inset-x-2 sm:inset-x-4 flex items-center justify-center pointer-events-none z-30">
-            <div className="pointer-events-auto flex items-center gap-1.5 p-1 bg-zinc-950/85 backdrop-blur-md border border-cyan-500/40 rounded-xl shadow-xl text-xs text-zinc-200">
-              {/* Swap Button (Tukar Posisi) */}
+        {/* Right: Multi-slot layout quick actions + Preview Quality Dropdown */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {layoutSettings.type !== 'solo' && (
+            <div className="hidden sm:flex items-center gap-1 mr-1">
               <button
+                type="button"
                 onClick={handleSwapSlots}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
+                className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                   layoutSettings.swapSlots
-                    ? 'bg-cyan-500 text-black shadow-md shadow-cyan-500/30'
-                    : 'bg-zinc-800 hover:bg-zinc-700 text-cyan-300 border border-cyan-500/30'
+                    ? 'bg-cyan-400 text-black'
+                    : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
                 }`}
-                title="Tukar posisi video Slot 1 & Slot 2"
+                title="Tukar posisi Slot 1 & Slot 2"
               >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-                <span>{layoutSettings.swapSlots ? 'Posisi: Ditukar 🔄' : '🔄 Tukar Posisi'}</span>
+                <ArrowLeftRight className="w-3 h-3" />
+                <span>Tukar</span>
               </button>
-
-              {/* Resize / Perbesar Button */}
               {layoutSettings.type.startsWith('split') && (
                 <button
+                  type="button"
                   onClick={handleCycleSplitRatio}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-amber-500/30 transition-all cursor-pointer font-medium"
-                  title="Ubah pembagian rasio split (Perbesar / Perkecil Slot)"
+                  className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono tabular-nums cursor-pointer"
+                  title="Ubah rasio pembagian split"
                 >
-                  <Sliders className="w-3.5 h-3.5 text-amber-400" />
-                  <span>
-                    Rasio: {Math.round(layoutSettings.splitRatio * 100)}:
-                    {100 - Math.round(layoutSettings.splitRatio * 100)}
-                  </span>
+                  {Math.round(layoutSettings.splitRatio * 100)}:{100 - Math.round(layoutSettings.splitRatio * 100)}
                 </button>
               )}
-
-              {/* PIP Scale & Position Buttons */}
               {layoutSettings.type === 'pip' && (
                 <>
                   <button
+                    type="button"
                     onClick={handleCyclePipScale}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-amber-500/30 transition-all cursor-pointer font-medium"
-                    title="Perbesar / Perkecil Ukuran Jendela PIP"
+                    className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-mono tabular-nums cursor-pointer"
+                    title="Ubah ukuran PIP"
                   >
-                    <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Ukuran PIP: {Math.round(layoutSettings.pipScale * 100)}%</span>
+                    {Math.round(layoutSettings.pipScale * 100)}%
                   </button>
-
                   <button
+                    type="button"
                     onClick={handleCyclePipPosition}
-                    className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-all cursor-pointer font-medium"
-                    title="Ganti Sudut Posisi PIP (Kanan-Bawah, Kiri-Bawah, Kanan-Atas, Kiri-Atas)"
+                    className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] cursor-pointer"
+                    title="Pindah sudut PIP"
                   >
-                    <Move className="w-3.5 h-3.5 text-cyan-400" />
-                    <span className="capitalize font-mono text-[11px]">
-                      {layoutSettings.pipPosition}
-                    </span>
+                    <Move className="w-3 h-3" />
                   </button>
                 </>
               )}
-
-              {/* Reset to Solo Fullscreen */}
               <button
-                onClick={() =>
-                  onUpdateLayoutSettings({
-                    ...layoutSettings,
-                    type: 'solo',
-                  })
-                }
-                className="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-colors cursor-pointer"
-                title="Kembali ke Fullscreen Standar"
+                type="button"
+                onClick={() => onUpdateLayoutSettings({ ...layoutSettings, type: 'solo' })}
+                className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
+                title="Kembali ke Solo"
               >
-                <Minimize2 className="w-3.5 h-3.5" />
+                <Minimize2 className="w-3 h-3" />
               </button>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Play/Pause Center Overlay on Hover or Pause */}
-        {!isPlaying && (
-          <button
+          {/* Quality Selector Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setIsQualityMenuOpen(!isQualityMenuOpen)}
+              className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded bg-[#1c1f26] hover:bg-[#252932] border border-zinc-800 text-zinc-300 transition-colors cursor-pointer whitespace-nowrap"
+              title="Kualitas Preview Video"
+            >
+              <Gauge className="w-3 h-3 text-cyan-400" />
+              <span className="font-mono tabular-nums">
+                {previewQuality === 'draft'
+                  ? 'Draft'
+                  : previewQuality === 'normal'
+                  ? '720p'
+                  : '1080p'}
+              </span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {isQualityMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-56 p-1.5 bg-[#181b22] border border-zinc-700/80 rounded-lg shadow-2xl z-50 text-xs">
+                <div className="px-2 py-1 text-[11px] text-zinc-400 font-medium border-b border-zinc-800 mb-1">
+                  Kualitas Preview
+                </div>
+                {([
+                  { id: 'draft', label: 'Draft (Ringan)', desc: 'Paling mulus untuk laptop/HP' },
+                  { id: 'normal', label: 'Normal (720p)', desc: 'Seimbang & responsif' },
+                  { id: 'high', label: 'Tinggi (1080p)', desc: 'Detail maksimal sebelum ekspor' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      onPreviewQualityChange(opt.id);
+                      setIsQualityMenuOpen(false);
+                    }}
+                    className={`w-full flex items-start gap-2 p-2 rounded-md text-left transition-colors cursor-pointer ${
+                      previewQuality === opt.id
+                        ? 'bg-cyan-500/15 text-cyan-300'
+                        : 'text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <div className="mt-0.5 w-3.5 h-3.5 shrink-0">
+                      {previewQuality === opt.id && <Check className="w-3.5 h-3.5 text-cyan-400" />}
+                    </div>
+                    <div>
+                      <div className="font-semibold text-xs">{opt.label}</div>
+                      <p className="text-[10px] text-zinc-400 leading-snug">{opt.desc}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Unobstructed Full-Fit Video Stage */}
+      <div
+        ref={stageRef}
+        className="flex-1 min-h-0 w-full flex items-center justify-center bg-[#0a0b0e] relative overflow-hidden"
+      >
+        <div
+          style={getFittedFrameStyle()}
+          className="relative bg-black rounded-md overflow-hidden shadow-2xl ring-1 ring-zinc-800/90 flex items-center justify-center"
+        >
+          <canvas
+            ref={canvasRef}
+            style={{ filter: getDraftCssFilter() }}
+            className="w-full h-full object-contain cursor-pointer block"
             onClick={onTogglePlay}
-            className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-cyan-500/90 text-black flex items-center justify-center shadow-lg shadow-cyan-500/30 hover:scale-110 active:scale-95 transition-all backdrop-blur-sm cursor-pointer z-10"
-            title="Putar Video"
-          >
-            <Play className="w-8 h-8 fill-black translate-x-0.5" />
-          </button>
-        )}
+          />
 
-        {/* Quick controls bar on video bottom */}
-        <div className="absolute bottom-2 inset-x-3 px-3 py-1.5 bg-zinc-900/85 backdrop-blur-md rounded-lg flex items-center justify-between text-xs text-zinc-300 opacity-90 hover:opacity-100 transition-opacity z-20">
-          <div className="flex items-center gap-2">
+          {/* Discreet Center Play Overlay only when paused */}
+          {!isPlaying && (
             <button
+              type="button"
               onClick={onTogglePlay}
-              className="p-1 hover:text-cyan-400 transition-colors cursor-pointer"
+              className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-black/55 hover:bg-cyan-400 text-white hover:text-black border border-white/25 hover:border-cyan-300 flex items-center justify-center shadow-xl transition-all backdrop-blur-sm cursor-pointer z-10"
+              title="Putar Video (Spasi)"
             >
-              {isPlaying ? (
-                <Pause className="w-4 h-4" />
-              ) : (
-                <Play className="w-4 h-4 fill-current" />
-              )}
+              <Play className="w-6 h-6 fill-current translate-x-0.5" />
             </button>
-            <button
-              onClick={() => setIsMuted(!isMuted)}
-              className="p-1 hover:text-cyan-400 transition-colors cursor-pointer"
-            >
-              {isMuted ? (
-                <VolumeX className="w-4 h-4 text-red-400" />
-              ) : (
-                <Volume2 className="w-4 h-4" />
-              )}
-            </button>
-            <span className="font-mono text-zinc-400">
-              {currentTime.toFixed(1)}s / {duration.toFixed(1)}s
-            </span>
-          </div>
+          )}
+        </div>
+      </div>
 
-          <div className="flex items-center gap-2 text-zinc-400">
-            {activeBrollTitle && (
-              <span className="text-cyan-400 text-[11px] font-mono">
-                🎬 B-Roll: {activeBrollTitle}
-              </span>
+      {/* CapCut-style Docked Transport & Aspect Ratio Bar (Below video — NEVER covers subtitles!) */}
+      <div className="h-10 px-3 border-t border-zinc-800/80 bg-[#14161b] flex items-center justify-between gap-2 shrink-0 text-xs">
+        {/* Left: Play/Pause + Timecode */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            className="w-7 h-7 rounded-md bg-zinc-800 hover:bg-cyan-400 text-zinc-100 hover:text-black flex items-center justify-center transition-colors cursor-pointer"
+            title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
+          >
+            {isPlaying ? (
+              <Pause className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Play className="w-3.5 h-3.5 fill-current translate-x-[1px]" />
             )}
-            {activeCaptionText && (
-              <span className="text-amber-400 text-[11px] font-mono truncate max-w-[140px]">
-                💬 {activeCaptionText}
-              </span>
-            )}
+          </button>
+
+          <div className="font-mono tabular-nums text-xs flex items-center gap-1">
+            <span className="text-cyan-400 font-semibold">{formatPlayerTime(currentTime)}</span>
+            <span className="text-zinc-600">/</span>
+            <span className="text-zinc-400">{formatPlayerTime(duration)}</span>
           </div>
+        </div>
+
+        {/* Right: Audio Mute + Aspect Ratio Segmented Switcher */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsMuted(!isMuted)}
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+              isMuted
+                ? 'bg-rose-500/15 text-rose-400'
+                : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+            }`}
+            title={isMuted ? 'Nyalakan Suara' : 'Bisukan Suara'}
+          >
+            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
+          {onSelectAspectRatio && (
+            <div className="hidden sm:flex items-center bg-[#0e1014] border border-zinc-800 rounded-md p-0.5 gap-0.5">
+              {(['16:9', '9:16', '1:1', '4:5'] as AspectRatio[]).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => onSelectAspectRatio(r)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                    aspectRatio === r
+                      ? 'bg-zinc-800 text-cyan-400 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  title={`Rasio ${r}`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
