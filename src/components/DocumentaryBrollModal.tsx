@@ -20,6 +20,12 @@ import {
   Pause,
   RotateCcw,
   Repeat,
+  MessageCircle,
+  AtSign,
+  Search,
+  ListChecks,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -27,6 +33,7 @@ import {
   DocumentaryBrollConfig,
   DocumentaryBrollTemplate,
   DocumentaryChartPoint,
+  DocumentaryChatMessage,
   DocumentaryTimelineItem,
 } from '../types/editor';
 import { generateDocumentaryBrolls } from '../services/aiDocumentaryBroll';
@@ -101,7 +108,61 @@ const TEMPLATE_CARDS: {
     desc: 'Upload foto/screenshot ala dokumenter',
     icon: <ImagePlus className="w-4 h-4 text-purple-400" />,
   },
+  {
+    id: 'chat-bubble',
+    name: 'Chat Pop-Up',
+    desc: 'Animasi bubble WA/DM + indikator mengetik',
+    icon: <MessageCircle className="w-4 h-4 text-emerald-400" />,
+  },
+  {
+    id: 'quote-tweet',
+    name: 'Post Sosmed',
+    desc: 'Kartu X/Threads verified + stabilo & likes',
+    icon: <AtSign className="w-4 h-4 text-sky-400" />,
+  },
+  {
+    id: 'search-bar',
+    name: 'Google Search',
+    desc: 'Animasi ketik pencarian + hasil instan',
+    icon: <Search className="w-4 h-4 text-amber-400" />,
+  },
+  {
+    id: 'checklist-steps',
+    name: 'Checklist Poin',
+    desc: 'Daftar langkah/kesalahan animasi centang',
+    icon: <ListChecks className="w-4 h-4 text-rose-400" />,
+  },
 ];
+
+const DEFAULT_CHAT_MESSAGES: DocumentaryChatMessage[] = [
+  {
+    sender: 'left',
+    text: 'Bro, omzet bulan ini tembus 120jt tapi kok kas kosong ya? 😭',
+    time: '09:41',
+  },
+  {
+    sender: 'right',
+    text: 'Cek HPP & potongan promo aplikasi. Biasanya bocor 28% di sana!',
+    time: '09:42',
+  },
+  {
+    sender: 'left',
+    text: 'Wah bener banget, baru sadar margin bersih cuma sisa 4%...',
+    time: '09:42',
+  },
+];
+
+const BUILTIN_DEFAULT_HEADLINES = new Set([
+  '70% Bisnis F&B Tutup di Tahun Pertama',
+  'Lonjakan Pertumbuhan Bisnis',
+  'Dampak Ekonomi Skala Nasional',
+  'Perbandingan Strategi 2026',
+  'Bukti Lapangan & Studi Kasus',
+  'Percakapan Klien',
+  'Konten bagus tanpa distribusi hanyalah buku harian. Fokus ke hook 3 detik pertama agar algoritma bekerja untukmu.',
+  'kenapa 70% bisnis baru gagal di tahun pertama?',
+  'Checklist Wajib Sebelum Scale Up',
+]);
 
 function parseChartPoints(raw: string): DocumentaryChartPoint[] {
   const parts = raw
@@ -191,7 +252,30 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     '2021|Mulai Rintis|Validasi pasar modal kecil\n2023|Scale Up|Ekspansi ke 12 kota besar\n2026|Market Leader|Profit stabil dan dominasi pasar'
   );
 
-  // Custom Photo / Screenshot Upload (used by photo-cutout & optional in newspaper-highlight)
+  // Chat Pop-Up fields
+  const [chatContactName, setChatContactName] = useState('Founder Coffee Shop');
+  const [chatStatus, setChatStatus] = useState('Online · mengetik...');
+  const [chatMessages, setChatMessages] = useState<DocumentaryChatMessage[]>(DEFAULT_CHAT_MESSAGES);
+
+  // Social Post / Quote Tweet fields
+  const [socialAuthor, setSocialAuthor] = useState('Raka Pratama');
+  const [socialHandle, setSocialHandle] = useState('@rakapratama');
+  const [socialLikes, setSocialLikes] = useState('24,8K');
+  const [socialReposts, setSocialReposts] = useState('4,2K');
+  const [socialReplies, setSocialReplies] = useState('892');
+
+  // Google Search fields
+  const [searchSuggestionsRaw, setSearchSuggestionsRaw] = useState(
+    'kenapa 70% bisnis baru gagal di tahun pertama?\ncara hitung margin bersih & HPP yang benar\nstrategi retensi pelanggan tanpa bakar uang'
+  );
+
+  // Checklist Steps fields
+  const [checklistMode, setChecklistMode] = useState<'check' | 'warning'>('check');
+  const [checklistItemsRaw, setChecklistItemsRaw] = useState(
+    'Margin bersih minimal 20% setelah semua biaya\nDana darurat operasional aman minimal 6 bulan\nRepeat order pelanggan di atas 40% per kuartal\nSOP tim berjalan rapi tanpa harus diawasi terus'
+  );
+
+  // Custom Photo / Screenshot Upload (used by photo-cutout, newspaper-highlight, quote-tweet)
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string>('');
   const imageInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -258,6 +342,25 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
           setTimelineRaw(
             mg.timelineItems.map((it) => `${it.label}|${it.title}|${it.desc}`).join('\n')
           );
+        }
+        setChatContactName(mg.chatContactName || 'Founder Coffee Shop');
+        setChatStatus(mg.chatStatus || 'Online · mengetik...');
+        if (mg.chatMessages && mg.chatMessages.length > 0) {
+          setChatMessages(mg.chatMessages);
+        } else {
+          setChatMessages(DEFAULT_CHAT_MESSAGES);
+        }
+        setSocialAuthor(mg.socialAuthor || 'Raka Pratama');
+        setSocialHandle(mg.socialHandle || '@rakapratama');
+        setSocialLikes(mg.socialLikes || '24,8K');
+        setSocialReposts(mg.socialReposts || '4,2K');
+        setSocialReplies(mg.socialReplies || '892');
+        if (mg.searchSuggestions && mg.searchSuggestions.length > 0) {
+          setSearchSuggestionsRaw(mg.searchSuggestions.join('\n'));
+        }
+        setChecklistMode(mg.checklistMode || 'check');
+        if (mg.checklistItems && mg.checklistItems.length > 0) {
+          setChecklistItemsRaw(mg.checklistItems.join('\n'));
         }
         setUploadedImageUrl(mg.imageUrl || editingBroll.url || '');
       } else {
@@ -340,6 +443,32 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 3),
+      chatContactName: chatContactName.trim() || 'Founder Coffee Shop',
+      chatStatus: chatStatus.trim() || 'Online',
+      chatMessages: chatMessages
+        .filter((m) => m.text.trim().length > 0)
+        .slice(0, 4)
+        .map((m) => ({
+          sender: m.sender,
+          text: m.text.trim(),
+          time: m.time?.trim() || undefined,
+        })),
+      socialAuthor: socialAuthor.trim() || 'Raka Pratama',
+      socialHandle: socialHandle.trim() || '@rakapratama',
+      socialLikes: socialLikes.trim() || '24,8K',
+      socialReposts: socialReposts.trim() || '4,2K',
+      socialReplies: socialReplies.trim() || '892',
+      searchSuggestions: searchSuggestionsRaw
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 3),
+      checklistMode,
+      checklistItems: checklistItemsRaw
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 4),
       imageUrl: uploadedImageUrl || undefined,
     };
   }, [
@@ -367,6 +496,17 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     vsLeftInput,
     vsRightTitle,
     vsRightInput,
+    chatContactName,
+    chatStatus,
+    chatMessages,
+    socialAuthor,
+    socialHandle,
+    socialLikes,
+    socialReposts,
+    socialReplies,
+    searchSuggestionsRaw,
+    checklistMode,
+    checklistItemsRaw,
     uploadedImageUrl,
   ]);
 
@@ -472,6 +612,71 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     const clamped = Math.max(0, Math.min(previewTotalDur, val));
     previewElapsedRef.current = clamped;
     setPreviewElapsed(clamped);
+  };
+
+  const handleSelectTemplate = (nextTemplate: DocumentaryBrollTemplate) => {
+    setTemplate(nextTemplate);
+    // Keep custom user headline when editing, otherwise adapt sample copy so preview looks authentic right away
+    if (!isEditing && BUILTIN_DEFAULT_HEADLINES.has(headline.trim())) {
+      if (nextTemplate === 'chat-bubble') {
+        setHeadline('Percakapan Klien');
+        setAccentColor('#4ade80');
+        setStampText('REAL STORY');
+      } else if (nextTemplate === 'quote-tweet') {
+        setHeadline(
+          'Konten bagus tanpa distribusi hanyalah buku harian. Fokus ke hook 3 detik pertama agar algoritma bekerja untukmu.'
+        );
+        setHighlightPhrase('hook 3 detik pertama');
+        setAccentColor('#38bdf8');
+        setStampText('VIRAL');
+      } else if (nextTemplate === 'search-bar') {
+        setHeadline('kenapa 70% bisnis baru gagal di tahun pertama?');
+        setSubheadline(
+          'Penyebab utama: cashflow tidak sehat, salah hitung HPP, dan bergantung pada diskon.'
+        );
+        setAccentColor('#facc15');
+        setStampText('TRENDING');
+      } else if (nextTemplate === 'checklist-steps') {
+        setHeadline('Checklist Wajib Sebelum Scale Up');
+        setSubheadline('Pastikan 4 fondasi ini aman sebelum tambah cabang');
+        setAccentColor('#4ade80');
+        setStampText('WAJIB CEK');
+      } else if (nextTemplate === 'newspaper-highlight') {
+        setHeadline('70% Bisnis F&B Tutup di Tahun Pertama');
+        setSubheadline('Bukan karena produknya jelek, tapi salah hitung cashflow');
+        setHighlightPhrase('margin bersih hingga minus 18%');
+        setAccentColor('#facc15');
+        setStampText('FAKTA');
+      }
+    }
+  };
+
+  const handleUpdateChatMessage = (
+    idx: number,
+    patch: Partial<DocumentaryChatMessage>
+  ) => {
+    setChatMessages((prev) =>
+      prev.map((msg, i) => (i === idx ? { ...msg, ...patch } : msg))
+    );
+  };
+
+  const handleAddChatMessage = () => {
+    setChatMessages((prev) => {
+      if (prev.length >= 4) return prev;
+      const lastSender = prev[prev.length - 1]?.sender || 'right';
+      return [
+        ...prev,
+        {
+          sender: lastSender === 'left' ? 'right' : 'left',
+          text: 'Sip, langsung eksekusi hari ini!',
+          time: '09:43',
+        },
+      ];
+    });
+  };
+
+  const handleRemoveChatMessage = (idx: number) => {
+    setChatMessages((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
   };
 
   if (!isOpen) return null;
@@ -622,8 +827,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
               </div>
               <p className="text-[11px] text-zinc-400 truncate">
                 {isEditing
-                  ? 'Ubah headline, teks stabilo, angka, data grafik, foto, atau durasi klip secara langsung'
-                  : 'Kliping koran ber-stabilo, grafik finansial, counter angka, timeline VS & kolase foto'}
+                  ? 'Ubah teks, bubble chat, post sosmed, search, checklist, grafik, atau durasi secara langsung'
+                  : 'Kliping berita, grafik, counter, timeline VS, chat pop-up, post sosmed, search & checklist'}
               </p>
             </div>
           </div>
@@ -1007,14 +1212,14 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                 <label className="text-xs font-semibold text-zinc-300 block">
                   1. Gaya Motion Graphic:
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {TEMPLATE_CARDS.map((t) => {
                     const active = template === t.id;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setTemplate(t.id)}
+                        onClick={() => handleSelectTemplate(t.id)}
                         className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                           active
                             ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-sm'
@@ -1123,7 +1328,15 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2 space-y-1">
                   <label className="text-[11px] font-semibold text-zinc-200">
-                    Judul / Headline Utama
+                    {template === 'search-bar'
+                      ? 'Kata Kunci Pencarian (Efek Ketik)'
+                      : template === 'quote-tweet'
+                      ? 'Isi Postingan / Kutipan Utama'
+                      : template === 'chat-bubble'
+                      ? 'Judul Klip (Label di Timeline)'
+                      : template === 'checklist-steps'
+                      ? 'Judul Checklist / Daftar Poin'
+                      : 'Judul / Headline Utama'}
                   </label>
                   <input
                     type="text"
@@ -1141,22 +1354,28 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                     type="text"
                     value={stampText}
                     onChange={(e) => setStampText(e.target.value)}
-                    placeholder="FAKTA / RUGI"
+                    placeholder="FAKTA / VIRAL"
                     className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none focus:border-cyan-400"
                   />
                 </div>
               </div>
 
-              {template !== 'big-counter' && (
+              {template !== 'big-counter' && template !== 'chat-bubble' && template !== 'quote-tweet' && (
                 <div className="space-y-1">
                   <label className="text-[11px] text-zinc-400">
-                    Sub-judul / Keterangan Tambahan (Opsional)
+                    {template === 'search-bar'
+                      ? 'Kartu Jawaban Instan (Opsional)'
+                      : 'Sub-judul / Keterangan Tambahan (Opsional)'}
                   </label>
                   <input
                     type="text"
                     value={subheadline}
                     onChange={(e) => setSubheadline(e.target.value)}
-                    placeholder="Keterangan singkat di bawah judul..."
+                    placeholder={
+                      template === 'search-bar'
+                        ? 'Ringkasan jawaban yang muncul di bawah hasil pencarian...'
+                        : 'Keterangan singkat di bawah judul...'
+                    }
                     className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-cyan-400"
                   />
                 </div>
@@ -1392,7 +1611,223 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                 </div>
               )}
 
-              {(template === 'photo-cutout' || template === 'newspaper-highlight') && (
+              {template === 'chat-bubble' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Nama Kontak / Pengirim</label>
+                      <input
+                        type="text"
+                        value={chatContactName}
+                        onChange={(e) => setChatContactName(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Status Header</label>
+                      <input
+                        type="text"
+                        value={chatStatus}
+                        onChange={(e) => setChatStatus(e.target.value)}
+                        placeholder="Online · mengetik..."
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-semibold text-emerald-300">
+                        Gelembung Chat (maks. 4 pesan berurutan)
+                      </label>
+                      {chatMessages.length < 4 && (
+                        <button
+                          type="button"
+                          onClick={handleAddChatMessage}
+                          className="px-2 py-1 rounded-md bg-zinc-800 hover:bg-emerald-500/20 border border-zinc-700 hover:border-emerald-400/50 text-[11px] font-semibold text-emerald-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Tambah Pesan</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {chatMessages.map((msg, idx) => (
+                        <div key={idx} className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateChatMessage(idx, {
+                                sender: msg.sender === 'left' ? 'right' : 'left',
+                              })
+                            }
+                            title="Klik untuk tukar sisi bubble (Kiri / Kanan)"
+                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border shrink-0 w-14 cursor-pointer transition-colors ${
+                              msg.sender === 'right'
+                                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                                : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                            }`}
+                          >
+                            {msg.sender === 'right' ? 'Kanan' : 'Kiri'}
+                          </button>
+                          <input
+                            type="text"
+                            value={msg.text}
+                            onChange={(e) => handleUpdateChatMessage(idx, { text: e.target.value })}
+                            placeholder="Tulis isi pesan chat..."
+                            className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                          />
+                          <input
+                            type="text"
+                            value={msg.time || ''}
+                            onChange={(e) => handleUpdateChatMessage(idx, { time: e.target.value })}
+                            placeholder="09:41"
+                            className="w-14 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-[11px] font-mono text-zinc-300 text-center shrink-0"
+                          />
+                          {chatMessages.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveChatMessage(idx)}
+                              className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 cursor-pointer shrink-0"
+                              title="Hapus pesan"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {template === 'quote-tweet' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Nama Akun</label>
+                      <input
+                        type="text"
+                        value={socialAuthor}
+                        onChange={(e) => setSocialAuthor(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Username / Handle</label>
+                      <input
+                        type="text"
+                        value={socialHandle}
+                        onChange={(e) => setSocialHandle(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-sky-300 font-semibold">
+                      Frasa yang Disapu Stabilo (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={highlightPhrase}
+                      onChange={(e) => setHighlightPhrase(e.target.value)}
+                      placeholder="Contoh: hook 3 detik pertama"
+                      className="w-full bg-zinc-900 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-xs text-sky-100"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Balasan</label>
+                      <input
+                        type="text"
+                        value={socialReplies}
+                        onChange={(e) => setSocialReplies(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Repost</label>
+                      <input
+                        type="text"
+                        value={socialReposts}
+                        onChange={(e) => setSocialReposts(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Likes</label>
+                      <input
+                        type="text"
+                        value={socialLikes}
+                        onChange={(e) => setSocialLikes(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {template === 'search-bar' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                  <label className="text-[11px] text-amber-300 font-semibold block">
+                    Saran Autocomplete Dropdown (1 baris per saran, maks. 3)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={searchSuggestionsRaw}
+                    onChange={(e) => setSearchSuggestionsRaw(e.target.value)}
+                    placeholder="kenapa bisnis baru gagal?&#10;cara hitung margin bersih&#10;strategi retensi pelanggan"
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 resize-none leading-relaxed"
+                  />
+                </div>
+              )}
+
+              {template === 'checklist-steps' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setChecklistMode('check')}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        checklistMode === 'check'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      ✓ Centang Hijau (Checklist)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChecklistMode('warning')}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        checklistMode === 'warning'
+                          ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      ✕ Silang Merah (Kesalahan)
+                    </button>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      Daftar Poin Animasi (1 baris per poin, maks. 4)
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={checklistItemsRaw}
+                      onChange={(e) => setChecklistItemsRaw(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 resize-none leading-relaxed"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(template === 'photo-cutout' ||
+                template === 'newspaper-highlight' ||
+                template === 'quote-tweet') && (
                 <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     {uploadedImageUrl ? (
@@ -1410,11 +1845,15 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                       <div className="text-xs font-semibold text-zinc-200">
                         {template === 'photo-cutout'
                           ? 'Upload Foto / Screenshot / Logo'
+                          : template === 'quote-tweet'
+                          ? 'Foto Profil Akun (Opsional)'
                           : 'Foto Thumbnail Artikel (Opsional)'}
                       </div>
                       <p className="text-[11px] text-zinc-400 truncate">
                         {uploadedImageUrl
-                          ? 'Gambar siap dianimasikan dengan efek zoom Ken Burns & selotip'
+                          ? template === 'quote-tweet'
+                            ? 'Foto profil siap tampil di avatar kartu postingan'
+                            : 'Gambar siap dianimasikan dengan efek zoom Ken Burns & selotip'
                           : 'Format JPG, PNG, WebP (langsung diproses di browser)'}
                       </p>
                     </div>

@@ -23,6 +23,10 @@ import {
   AlertTriangle,
   BarChart3,
   Megaphone,
+  MessageCircle,
+  AtSign,
+  Search,
+  ListChecks,
 } from 'lucide-react';
 import {
   BrollItem,
@@ -79,6 +83,14 @@ const renderBrollIcon = (template: DocumentaryBrollTemplate, color: string) => {
       return <Hash className="w-4 h-4 shrink-0" style={style} />;
     case 'timeline-vs':
       return <GitBranch className="w-4 h-4 shrink-0" style={style} />;
+    case 'chat-bubble':
+      return <MessageCircle className="w-4 h-4 shrink-0" style={style} />;
+    case 'quote-tweet':
+      return <AtSign className="w-4 h-4 shrink-0" style={style} />;
+    case 'search-bar':
+      return <Search className="w-4 h-4 shrink-0" style={style} />;
+    case 'checklist-steps':
+      return <ListChecks className="w-4 h-4 shrink-0" style={style} />;
     case 'photo-cutout':
     default:
       return <ImagePlus className="w-4 h-4 shrink-0" style={style} />;
@@ -453,6 +465,14 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                       ? 'Timeline/VS'
                       : tmpl === 'photo-cutout'
                       ? 'Kolase'
+                      : tmpl === 'chat-bubble'
+                      ? 'Chat'
+                      : tmpl === 'quote-tweet'
+                      ? 'Post Sosmed'
+                      : tmpl === 'search-bar'
+                      ? 'Search'
+                      : tmpl === 'checklist-steps'
+                      ? 'Checklist'
                       : 'Visual';
                   return (
                     <div

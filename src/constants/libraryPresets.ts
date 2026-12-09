@@ -53,6 +53,34 @@ export const BROLL_PRESET_CARDS: BrollPresetCard[] = [
     accentColor: '#a855f7',
     defaultDuration: 3.5,
   },
+  {
+    template: 'chat-bubble',
+    name: 'Chat Pop-Up',
+    desc: 'Animasi bubble WA/DM + indikator mengetik',
+    accentColor: '#22c55e',
+    defaultDuration: 4.5,
+  },
+  {
+    template: 'quote-tweet',
+    name: 'Post Sosmed',
+    desc: 'Kartu X/Threads verified + stabilo & likes',
+    accentColor: '#38bdf8',
+    defaultDuration: 4.0,
+  },
+  {
+    template: 'search-bar',
+    name: 'Google Search',
+    desc: 'Animasi ketik pencarian + hasil instan',
+    accentColor: '#facc15',
+    defaultDuration: 4.0,
+  },
+  {
+    template: 'checklist-steps',
+    name: 'Checklist Poin',
+    desc: 'Daftar langkah/kesalahan animasi centang',
+    accentColor: '#fb7185',
+    defaultDuration: 4.2,
+  },
 ];
 
 export interface CaptionPresetCard {
@@ -244,6 +272,73 @@ export function createDocumentaryBrollFromTemplate(
         headline: 'Bukti Lapangan & Studi Kasus',
         subheadline: 'Double-klik klip ini untuk upload foto/screenshot Anda',
         stampText: 'BUKTI',
+      };
+      break;
+    case 'chat-bubble':
+      title = 'Chat Pop-Up Klien / POV';
+      config = {
+        template: 'chat-bubble',
+        displayMode: 'cutaway',
+        accentColor: '#4ade80',
+        headline: 'Percakapan Klien',
+        chatContactName: 'Founder Coffee Shop',
+        chatStatus: 'Online · mengetik...',
+        chatMessages: [
+          { sender: 'left', text: 'Bro, omzet bulan ini tembus 120jt tapi kok kas kosong ya? 😭', time: '09:41' },
+          { sender: 'right', text: 'Cek HPP & potongan promo aplikasi. Biasanya bocor 28% di sana!', time: '09:42' },
+          { sender: 'left', text: 'Wah bener banget, baru sadar margin bersih cuma sisa 4%...', time: '09:42' },
+        ],
+        stampText: 'REAL STORY',
+      };
+      break;
+    case 'quote-tweet':
+      title = 'Post Sosmed Viral';
+      config = {
+        template: 'quote-tweet',
+        displayMode: 'cutaway',
+        accentColor: '#38bdf8',
+        headline: 'Konten bagus tanpa distribusi hanyalah buku harian. Fokus ke hook 3 detik pertama agar algoritma bekerja untukmu.',
+        highlightPhrase: 'hook 3 detik pertama',
+        socialAuthor: 'Raka Pratama',
+        socialHandle: '@rakapratama',
+        socialLikes: '24,8K',
+        socialReposts: '4,2K',
+        socialReplies: '892',
+        stampText: 'VIRAL',
+      };
+      break;
+    case 'search-bar':
+      title = 'Pencarian Google Hook';
+      config = {
+        template: 'search-bar',
+        displayMode: 'cutaway',
+        accentColor: '#facc15',
+        headline: 'kenapa 70% bisnis baru gagal di tahun pertama?',
+        subheadline: 'Penyebab utama: cashflow tidak sehat, salah hitung HPP, dan bergantung pada diskon.',
+        searchSuggestions: [
+          'kenapa 70% bisnis baru gagal di tahun pertama?',
+          'cara hitung margin bersih & HPP yang benar',
+          'strategi retensi pelanggan tanpa bakar uang',
+        ],
+        stampText: 'TRENDING',
+      };
+      break;
+    case 'checklist-steps':
+      title = '3 Kesalahan Fatal Bisnis';
+      config = {
+        template: 'checklist-steps',
+        displayMode: 'cutaway',
+        accentColor: '#4ade80',
+        headline: 'Checklist Wajib Sebelum Scale Up',
+        subheadline: 'Pastikan 4 fondasi ini aman sebelum tambah cabang',
+        checklistMode: 'check',
+        checklistItems: [
+          'Margin bersih minimal 20% setelah semua biaya',
+          'Dana darurat operasional aman minimal 6 bulan',
+          'Repeat order pelanggan di atas 40% per kuartal',
+          'SOP tim berjalan rapi tanpa harus diawasi terus',
+        ],
+        stampText: 'WAJIB CEK',
       };
       break;
     case 'newspaper-highlight':

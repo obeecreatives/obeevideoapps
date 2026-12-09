@@ -37,7 +37,11 @@ export type DocumentaryBrollTemplate =
   | 'chart-trend'
   | 'big-counter'
   | 'timeline-vs'
-  | 'photo-cutout';
+  | 'photo-cutout'
+  | 'chat-bubble'
+  | 'quote-tweet'
+  | 'search-bar'
+  | 'checklist-steps';
 
 export interface DocumentaryChartPoint {
   label: string;
@@ -48,6 +52,12 @@ export interface DocumentaryTimelineItem {
   label: string;
   title: string;
   desc: string;
+}
+
+export interface DocumentaryChatMessage {
+  sender: 'left' | 'right';
+  text: string;
+  time?: string;
 }
 
 export interface DocumentaryBrollConfig {
@@ -80,6 +90,21 @@ export interface DocumentaryBrollConfig {
   vsRightPoints?: string[];
   // Custom uploaded screenshot / photo cutout
   imageUrl?: string;
+  // Chat Bubble (WA / iMessage Pop-Up) fields
+  chatContactName?: string;
+  chatStatus?: string;
+  chatMessages?: DocumentaryChatMessage[];
+  // Social Post / Quote Tweet Card fields
+  socialAuthor?: string;
+  socialHandle?: string;
+  socialLikes?: string;
+  socialReposts?: string;
+  socialReplies?: string;
+  // Search Bar Typing Animation fields
+  searchSuggestions?: string[];
+  // Checklist / Key Points fields
+  checklistMode?: 'check' | 'warning';
+  checklistItems?: string[];
 }
 
 export interface BrollItem {

@@ -290,6 +290,63 @@ export function renderDocumentaryBroll(
         customImage
       );
       break;
+    case 'chat-bubble':
+      renderChatBubble(
+        ctx,
+        config,
+        cardX,
+        cardY,
+        safeW,
+        safeH,
+        unit,
+        accent,
+        localTime,
+        safeDur
+      );
+      break;
+    case 'quote-tweet':
+      renderQuoteTweet(
+        ctx,
+        config,
+        cardX,
+        cardY,
+        safeW,
+        safeH,
+        unit,
+        accent,
+        localTime,
+        safeDur,
+        customImage
+      );
+      break;
+    case 'search-bar':
+      renderSearchBar(
+        ctx,
+        config,
+        cardX,
+        cardY,
+        safeW,
+        safeH,
+        unit,
+        accent,
+        localTime,
+        safeDur
+      );
+      break;
+    case 'checklist-steps':
+      renderChecklistSteps(
+        ctx,
+        config,
+        cardX,
+        cardY,
+        safeW,
+        safeH,
+        unit,
+        accent,
+        localTime,
+        safeDur
+      );
+      break;
   }
 
   ctx.restore();
@@ -1281,3 +1338,893 @@ function renderPhotoCutout(
 
   ctx.restore();
 }
+
+/**
+ * TEMPLATE 6: Trending Chat Pop-Up (WA / iMessage Bubble with Animated Typing Indicator)
+ */
+function renderChatBubble(
+  ctx: CanvasRenderingContext2D,
+  config: DocumentaryBrollConfig,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  unit: number,
+  accent: string,
+  localTime: number,
+  duration: number
+) {
+  const enterT = easeOutBack(localTime / 0.4);
+  const messages = (
+    config.chatMessages && config.chatMessages.length > 0
+      ? config.chatMessages
+      : [
+          { sender: 'left' as const, text: 'Bro, omzet naik tapi kas malah menipis?', time: '09:41' },
+          { sender: 'right' as const, text: 'Cek HPP & potongan promo, biasanya bocor di sana!', time: '09:42' },
+          { sender: 'left' as const, text: 'Wah bener banget, baru sadar margin tipis...', time: '09:42' },
+        ]
+  ).slice(0, 4);
+
+  const contactName = (config.chatContactName || config.headline || 'Founder Chat').slice(0, 28);
+  const initials = contactName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((s) => s[0] || '')
+    .join('')
+    .toUpperCase() || 'FC';
+
+  // Constrain chat card to sleek phone/messenger width on landscape
+  const cardW = Math.min(w, Math.max(w * 0.72, h * 1.05));
+  const cardX = x + (w - cardW) / 2;
+
+  ctx.save();
+  ctx.translate(cardX + cardW / 2, y + h / 2 + (1 - enterT) * 28);
+  ctx.scale(0.94 + 0.06 * enterT, 0.94 + 0.06 * enterT);
+
+  // Frosted dark messenger glass frame
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = 'rgba(13, 18, 30, 0.96)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2, -h / 2, cardW, h, 20);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Clip inside card
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2, -h / 2, cardW, h, 20);
+  ctx.clip();
+
+  const headerH = Math.max(44, Math.round(h * 0.16));
+  const pad = Math.max(12, Math.round(Math.min(cardW, h) * 0.05));
+
+  // Header bar
+  ctx.fillStyle = 'rgba(24, 32, 48, 0.95)';
+  ctx.fillRect(-cardW / 2, -h / 2, cardW, headerH);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
+  ctx.fillRect(-cardW / 2, -h / 2 + headerH - 1, cardW, 1);
+
+  // Avatar circle
+  const avR = Math.max(13, Math.round(headerH * 0.32));
+  const avX = -cardW / 2 + pad + avR;
+  const avY = -h / 2 + headerH / 2;
+  const avGrad = ctx.createLinearGradient(avX - avR, avY - avR, avX + avR, avY + avR);
+  avGrad.addColorStop(0, accent);
+  avGrad.addColorStop(1, '#0ea5e9');
+  ctx.fillStyle = avGrad;
+  ctx.beginPath();
+  ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#090b10';
+  ctx.font = `900 ${Math.max(10, Math.round(avR * 0.85))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(initials, avX, avY + 0.5);
+
+  // Online green indicator dot
+  ctx.fillStyle = '#22c55e';
+  ctx.strokeStyle = '#182030';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(avX + avR * 0.72, avY + avR * 0.72, Math.max(3.5, avR * 0.25), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Contact name & status
+  const nameFs = Math.max(12, Math.round(headerH * 0.29));
+  const statusFs = Math.max(9, Math.round(nameFs * 0.75));
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = `800 ${nameFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.fillText(contactName, avX + avR + 10, avY + 1);
+
+  const stepInterval = Math.min(0.95, Math.max(0.55, (duration - 0.8) / Math.max(1, messages.length)));
+  const isSomeoneTyping = messages.some(
+    (m, i) => m.sender === 'left' && localTime >= 0.15 + i * stepInterval && localTime < 0.45 + i * stepInterval
+  );
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = isSomeoneTyping ? '#4ade80' : '#94a3b8';
+  ctx.font = `600 ${statusFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.fillText(
+    isSomeoneTyping ? 'sedang mengetik...' : (config.chatStatus || 'Online').slice(0, 26),
+    avX + avR + 10,
+    avY + 2
+  );
+
+  // Messages area
+  const msgAreaTop = -h / 2 + headerH + pad * 0.85;
+  const msgAreaH = h - headerH - pad * 1.5;
+  const msgFs = Math.max(11, Math.round(Math.min(cardW * 0.032, msgAreaH * 0.082)));
+  const lineH = msgFs * 1.32;
+  const maxBubbleW = (cardW - pad * 2) * 0.78;
+  const bubblePadX = Math.max(10, Math.round(msgFs * 0.85));
+  const bubblePadY = Math.max(7, Math.round(msgFs * 0.55));
+  const bubbleGap = Math.max(8, Math.round(msgAreaH * 0.045));
+
+  let curY = msgAreaTop;
+
+  messages.forEach((msg, idx) => {
+    const typingStart = 0.12 + idx * stepInterval;
+    const popAt = typingStart + (msg.sender === 'left' ? 0.32 : 0.14);
+
+    // Show bouncing 3-dot typing indicator briefly before incoming message appears
+    if (msg.sender === 'left' && localTime >= typingStart && localTime < popAt) {
+      const tW = 54;
+      const tH = Math.max(26, msgFs * 2);
+      const bx = -cardW / 2 + pad;
+      ctx.save();
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bx, curY, tW, tH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      for (let d = 0; d < 3; d++) {
+        const bounce = Math.sin(localTime * 14 + d * 1.2) * 3;
+        ctx.fillStyle = '#94a3b8';
+        ctx.beginPath();
+        ctx.arc(bx + 15 + d * 12, curY + tH / 2 + bounce, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (localTime < popAt) return;
+
+    const bt = easeOutBack((localTime - popAt) / 0.34);
+    ctx.font = `600 ${msgFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    const lines = wrapLines(ctx, msg.text, maxBubbleW - bubblePadX * 2, 3);
+    const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 48);
+    const timeStr = msg.time || `09:4${idx + 1}`;
+    const metaH = Math.max(10, Math.round(msgFs * 0.72));
+    const bw = Math.min(maxBubbleW, Math.max(maxLineW + bubblePadX * 2, 92));
+    const bh = lines.length * lineH + bubblePadY * 2 + metaH * 0.75;
+
+    const isRight = msg.sender === 'right';
+    const bx = isRight ? cardW / 2 - pad - bw : -cardW / 2 + pad;
+
+    if (curY + bh > h / 2 - 4) return;
+
+    ctx.save();
+    ctx.globalAlpha = clamp01(bt * 1.25);
+    const pivotX = isRight ? bx + bw : bx;
+    ctx.translate(pivotX, curY + bh / 2 + (1 - bt) * 12);
+    ctx.scale(0.86 + 0.14 * bt, 0.86 + 0.14 * bt);
+    ctx.translate(-pivotX, -(curY + bh / 2));
+
+    ctx.fillStyle = isRight ? `${accent}26` : '#1e293b';
+    ctx.strokeStyle = isRight ? `${accent}aa` : 'rgba(148, 163, 184, 0.2)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(
+      bx,
+      curY,
+      bw,
+      bh,
+      isRight ? [14, 14, 4, 14] : [14, 14, 14, 4]
+    );
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `600 ${msgFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    lines.forEach((line, li) => {
+      ctx.fillText(line, bx + bubblePadX, curY + bubblePadY + li * lineH);
+    });
+
+    // Timestamp + double checkmark
+    const metaFs = Math.max(8, Math.round(msgFs * 0.68));
+    ctx.font = `600 ${metaFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = isRight ? accent : '#94a3b8';
+    ctx.fillText(isRight ? `${timeStr} ✓✓` : timeStr, bx + bw - bubblePadX * 0.8, curY + bh - 4);
+
+    ctx.restore();
+    curY += bh + bubbleGap;
+  });
+
+  ctx.restore(); // end clip
+
+  if (config.stampText) {
+    drawStamp(
+      ctx,
+      config.stampText,
+      cardW / 2 - Math.min(cardW * 0.2, 82),
+      -h / 2 + Math.min(h * 0.18, 46),
+      unit,
+      accent,
+      localTime,
+      0.85
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * TEMPLATE 7: Trending Social Post / X Quote Card with Verified Badge & Highlighter Sweep
+ */
+function renderQuoteTweet(
+  ctx: CanvasRenderingContext2D,
+  config: DocumentaryBrollConfig,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  unit: number,
+  accent: string,
+  localTime: number,
+  _duration: number,
+  customImage?: HTMLImageElement | null
+) {
+  const enterT = easeOutBack(localTime / 0.42);
+  const floatTilt = -0.012 + Math.sin(localTime * 0.85) * 0.005;
+
+  const cardH = Math.min(h, Math.max(h * 0.78, w * 0.44));
+  const cardY = y + (h - cardH) / 2;
+
+  ctx.save();
+  ctx.translate(x + w / 2, cardY + cardH / 2 + (1 - enterT) * 30);
+  ctx.rotate(floatTilt);
+  ctx.scale(0.92 + 0.08 * enterT, 0.92 + 0.08 * enterT);
+
+  // Dark editorial social card
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 14;
+  ctx.fillStyle = 'rgba(13, 17, 26, 0.96)';
+  ctx.strokeStyle = `${accent}66`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-w / 2, -cardH / 2, w, cardH, 20);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  const pad = Math.max(16, Math.round(Math.min(w, cardH) * 0.085));
+  const innerX = -w / 2 + pad;
+  const innerY = -cardH / 2 + pad;
+  const innerW = w - pad * 2;
+
+  // Author row
+  const author = (config.socialAuthor || 'Kreator Bisnis').slice(0, 26);
+  const handle = (config.socialHandle || '@kreatorbisnis').slice(0, 26);
+  const initials = author
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((s) => s[0] || '')
+    .join('')
+    .toUpperCase() || 'KB';
+
+  const avR = Math.max(18, Math.round(Math.min(w, cardH) * 0.085));
+  const avX = innerX + avR;
+  const avY = innerY + avR;
+
+  if (customImage && customImage.complete && customImage.naturalWidth > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+    ctx.clip();
+    const r = Math.max((avR * 2) / customImage.naturalWidth, (avR * 2) / customImage.naturalHeight);
+    const dw = customImage.naturalWidth * r;
+    const dh = customImage.naturalHeight * r;
+    ctx.drawImage(customImage, avX - dw / 2, avY - dh / 2, dw, dh);
+    ctx.restore();
+  } else {
+    const g = ctx.createLinearGradient(avX - avR, avY - avR, avX + avR, avY + avR);
+    g.addColorStop(0, accent);
+    g.addColorStop(1, '#6366f1');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#090b10';
+    ctx.font = `900 ${Math.max(12, Math.round(avR * 0.8))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(initials, avX, avY + 1);
+  }
+
+  // Name + Verified Blue Checkmark
+  const nameFs = Math.max(14, Math.round(avR * 0.72));
+  const handleFs = Math.max(11, Math.round(nameFs * 0.76));
+  const textX = avX + avR + 12;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = `800 ${nameFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.fillText(author, textX, avY + 1);
+
+  const nameW = ctx.measureText(author).width;
+  const badgeR = Math.max(7, Math.round(nameFs * 0.42));
+  const badgeX = textX + nameW + badgeR + 6;
+  const badgeY = avY - nameFs * 0.42;
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1.8, badgeR * 0.24);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(badgeX - badgeR * 0.42, badgeY + 0.5);
+  ctx.lineTo(badgeX - badgeR * 0.1, badgeY + badgeR * 0.36);
+  ctx.lineTo(badgeX + badgeR * 0.45, badgeY - badgeR * 0.32);
+  ctx.stroke();
+
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `500 ${handleFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.fillText(handle, textX, avY + 3);
+
+  // Subtle X emblem top-right
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.28)';
+  ctx.font = `900 ${Math.max(16, Math.round(avR * 0.95))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('𝕏', w / 2 - pad, avY);
+
+  // Quote body with animated highlighter sweep on highlightPhrase
+  const quoteTop = avY + avR + Math.max(14, Math.round(cardH * 0.07));
+  const footerH = Math.max(32, Math.round(cardH * 0.16));
+  const quoteMaxH = cardH / 2 - pad - footerH - quoteTop;
+  const quoteFs = Math.max(14, Math.round(Math.min(w * 0.038, quoteMaxH * 0.22)));
+  const quoteLineH = quoteFs * 1.4;
+
+  ctx.font = `700 ${quoteFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  const quoteLines = wrapLines(ctx, config.headline, innerW, 4);
+  const hlPhrase = (config.highlightPhrase || '').trim().toLowerCase();
+  const sweepT = easeOutCubic((localTime - 0.45) / 0.55);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  quoteLines.forEach((line, idx) => {
+    const ly = quoteTop + idx * quoteLineH;
+    const lowerLine = line.toLowerCase();
+    const matchIdx = hlPhrase ? lowerLine.indexOf(hlPhrase) : -1;
+
+    if (matchIdx >= 0 && sweepT > 0.01) {
+      const beforeText = line.slice(0, matchIdx);
+      const matchedText = line.slice(matchIdx, matchIdx + hlPhrase.length);
+      const startOffset = ctx.measureText(beforeText).width;
+      const matchW = ctx.measureText(matchedText).width + 8;
+
+      ctx.save();
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.88;
+      ctx.beginPath();
+      ctx.roundRect(innerX + startOffset - 4, ly - 2, matchW * sweepT, quoteFs * 1.24, 4);
+      ctx.fill();
+      ctx.restore();
+
+      // Draw split segments so highlighted text is crisp dark ink
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(beforeText, innerX, ly);
+      ctx.fillStyle = sweepT > 0.35 ? '#09090b' : '#f8fafc';
+      ctx.fillText(matchedText, innerX + startOffset, ly);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(line.slice(matchIdx + hlPhrase.length), innerX + startOffset + ctx.measureText(matchedText).width, ly);
+    } else {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(line, innerX, ly);
+    }
+  });
+
+  // Footer divider + animated engagement metrics
+  const footY = cardH / 2 - pad - footerH * 0.6;
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.fillRect(innerX, footY - footerH * 0.45, innerW, 1);
+
+  const metrics = [
+    { icon: '💬', val: config.socialReplies || '892', color: '#94a3b8' },
+    { icon: '🔁', val: config.socialReposts || '4,2K', color: '#4ade80' },
+    { icon: '❤️', val: config.socialLikes || '24,8K', color: '#fb7185' },
+  ];
+  const mFs = Math.max(11, Math.round(Math.min(w * 0.026, footerH * 0.44)));
+  const mGap = Math.min(innerW * 0.28, 120);
+
+  metrics.forEach((m, idx) => {
+    const mt = easeOutBack((localTime - (0.55 + idx * 0.15)) / 0.32);
+    if (mt <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = clamp01(mt);
+    const mx = innerX + idx * mGap;
+    ctx.translate(mx, footY);
+    ctx.scale(0.85 + 0.15 * mt, 0.85 + 0.15 * mt);
+    ctx.font = `700 ${mFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = m.color;
+    ctx.fillText(`${m.icon} ${m.val}`, 0, 0);
+    ctx.restore();
+  });
+
+  if (config.stampText) {
+    drawStamp(
+      ctx,
+      config.stampText,
+      w / 2 - Math.min(w * 0.18, 92),
+      cardH / 2 - Math.min(cardH * 0.2, 42),
+      unit,
+      accent,
+      localTime,
+      0.9
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * TEMPLATE 8: Trending Google Search Typing Animation + Autocomplete & Instant Answer
+ */
+function renderSearchBar(
+  ctx: CanvasRenderingContext2D,
+  config: DocumentaryBrollConfig,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  unit: number,
+  accent: string,
+  localTime: number,
+  _duration: number
+) {
+  const enterT = easeOutBack(localTime / 0.38);
+  const query = (config.headline || 'kenapa bisnis baru gagal di tahun pertama?').trim();
+  const suggestions = (
+    config.searchSuggestions && config.searchSuggestions.length > 0
+      ? config.searchSuggestions
+      : [query, 'cara hitung margin bersih bisnis', 'strategi retensi pelanggan 2026']
+  ).slice(0, 3);
+
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2 + (1 - enterT) * 24);
+  ctx.scale(0.94 + 0.06 * enterT, 0.94 + 0.06 * enterT);
+
+  const barW = w * 0.94;
+  const barH = Math.max(42, Math.round(Math.min(h * 0.19, 64)));
+  const startTop = -h * 0.4;
+
+  // Stylized Search Brand Dots above bar
+  const dotColors = ['#38bdf8', '#f43f5e', '#facc15', '#4ade80'];
+  const dotY = startTop - Math.max(16, barH * 0.38);
+  dotColors.forEach((dc, i) => {
+    const dt = easeOutBack((localTime - i * 0.06) / 0.25);
+    ctx.save();
+    ctx.fillStyle = dc;
+    ctx.beginPath();
+    ctx.arc(-27 + i * 18, dotY, 4.5 * dt, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Crisp White Search Bar Pill with Soft Glow
+  ctx.save();
+  ctx.shadowColor = `${accent}55`;
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.roundRect(-barW / 2, startTop, barW, barH, barH / 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Magnifying glass icon on left
+  const iconCx = -barW / 2 + barH * 0.5;
+  const iconCy = startTop + barH / 2;
+  const iconR = Math.max(6, barH * 0.16);
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = Math.max(2, barH * 0.045);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(iconCx - 2, iconCy - 2, iconR, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(iconCx + iconR * 0.65 - 2, iconCy + iconR * 0.65 - 2);
+  ctx.lineTo(iconCx + iconR * 1.4 - 2, iconCy + iconR * 1.4 - 2);
+  ctx.stroke();
+
+  // Typewriter text reveal
+  const typeProgress = clamp01((localTime - 0.18) / 1.15);
+  const charCount = Math.floor(query.length * typeProgress);
+  const typedText = query.slice(0, charCount);
+
+  const qFs = Math.max(12, Math.round(Math.min(barH * 0.34, barW * 0.032)));
+  const textStartX = -barW / 2 + barH * 0.92;
+  const maxTextW = barW - barH * 2.15;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(textStartX, startTop, maxTextW, barH);
+  ctx.clip();
+
+  ctx.font = `700 ${qFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.fillStyle = '#0f172a';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const measuredW = ctx.measureText(typedText).width;
+  const scrollOffset = measuredW > maxTextW - 10 ? measuredW - (maxTextW - 10) : 0;
+  ctx.fillText(typedText, textStartX - scrollOffset, iconCy + 1);
+
+  // Blinking typing caret
+  const showCaret = Math.floor(localTime * 4) % 2 === 0 || typeProgress < 1;
+  if (showCaret) {
+    const caretX = textStartX + measuredW - scrollOffset + 2;
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(caretX, iconCy - qFs * 0.55, 2.2, qFs * 1.1);
+  }
+  ctx.restore();
+
+  // Right Accent Search Button with Pulse Ripple when typing finishes
+  const btnR = barH * 0.36;
+  const btnX = barW / 2 - barH * 0.5;
+  const btnY = iconCy;
+  const clickPulse = localTime > 1.32 ? clamp01((localTime - 1.32) / 0.35) : 0;
+
+  if (clickPulse > 0 && clickPulse < 1) {
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 1 - clickPulse;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(btnX, btnY, btnR + clickPulse * 14, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(btnX, btnY, btnR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#09090b';
+  ctx.font = `900 ${Math.max(10, Math.round(btnR * 0.95))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('→', btnX, btnY + 0.5);
+
+  // Staggered Autocomplete Dropdown
+  const dropT = easeOutCubic((localTime - 0.92) / 0.38);
+  const dropTop = startTop + barH + 10;
+  const rowH = Math.max(30, Math.round(Math.min(h * 0.13, 42)));
+  const dropH = suggestions.length * rowH + 10;
+
+  if (dropT > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = dropT;
+    ctx.translate(0, (1 - dropT) * -10);
+    ctx.fillStyle = 'rgba(15, 21, 34, 0.96)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-barW / 2, dropTop, barW, dropH, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    const sFs = Math.max(11, Math.round(Math.min(rowH * 0.36, barW * 0.026)));
+    suggestions.forEach((sug, idx) => {
+      const rt = easeOutCubic((localTime - (1.0 + idx * 0.12)) / 0.28);
+      if (rt <= 0.01) return;
+      const ry = dropTop + 5 + idx * rowH;
+      const isTop = idx === 0;
+
+      ctx.save();
+      ctx.globalAlpha = rt * dropT;
+      if (isTop) {
+        ctx.fillStyle = `${accent}24`;
+        ctx.beginPath();
+        ctx.roundRect(-barW / 2 + 6, ry + 2, barW - 12, rowH - 4, 8);
+        ctx.fill();
+        ctx.fillStyle = accent;
+        ctx.fillRect(-barW / 2 + 6, ry + 6, 3.5, rowH - 12);
+      }
+
+      ctx.fillStyle = isTop ? '#ffffff' : '#cbd5e1';
+      ctx.font = `${isTop ? '700' : '500'} ${sFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`🔍  ${sug.slice(0, 56)}`, -barW / 2 + 18, ry + rowH / 2);
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  // Optional Instant Insight Answer Card below dropdown
+  const answerText = (config.subheadline || '').trim();
+  const ansT = easeOutCubic((localTime - 1.55) / 0.38);
+  if (answerText && ansT > 0.01) {
+    const ansY = dropTop + dropH + 10;
+    const availH = h / 2 - ansY;
+    if (availH >= 38) {
+      ctx.save();
+      ctx.globalAlpha = ansT;
+      ctx.translate(0, (1 - ansT) * 14);
+      ctx.fillStyle = 'rgba(17, 24, 39, 0.94)';
+      ctx.strokeStyle = `${accent}66`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(-barW / 2, ansY, barW, availH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.fillRect(-barW / 2, ansY + 8, 4, availH - 16);
+
+      const aFs = Math.max(11, Math.round(Math.min(availH * 0.26, barW * 0.025)));
+      ctx.font = `600 ${aFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.fillStyle = '#e2e8f0';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      const aLines = wrapLines(ctx, answerText, barW - 30, 2);
+      const startAY = ansY + Math.max(8, (availH - aLines.length * aFs * 1.32) / 2);
+      aLines.forEach((l, li) => {
+        ctx.fillText(l, -barW / 2 + 16, startAY + li * aFs * 1.32);
+      });
+      ctx.restore();
+    }
+  }
+
+  if (config.stampText) {
+    drawStamp(
+      ctx,
+      config.stampText,
+      barW / 2 - 74,
+      startTop - 8,
+      unit,
+      accent,
+      localTime,
+      1.35
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * TEMPLATE 9: Kinetic Checklist / Mistakes Breakdown with Animated Checkmarks & Progress Bar
+ */
+function renderChecklistSteps(
+  ctx: CanvasRenderingContext2D,
+  config: DocumentaryBrollConfig,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  unit: number,
+  accent: string,
+  localTime: number,
+  duration: number
+) {
+  const enterT = easeOutCubic(localTime / 0.35);
+  const isWarning = config.checklistMode === 'warning';
+  const badgeColor = isWarning ? '#f43f5e' : accent;
+  const items = (
+    config.checklistItems && config.checklistItems.length > 0
+      ? config.checklistItems
+      : [
+          'Margin bersih minimal 20% setelah biaya',
+          'Dana darurat operasional aman 6 bulan',
+          'Repeat order pelanggan di atas 40%',
+        ]
+  ).slice(0, 4);
+
+  ctx.save();
+  ctx.translate(x, y + (1 - enterT) * 20);
+
+  // Dark editorial card
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
+  ctx.shadowBlur = 30;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = 'rgba(11, 15, 25, 0.95)';
+  ctx.strokeStyle = `${badgeColor}55`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, 18);
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  const pad = Math.max(14, Math.round(Math.min(w, h) * 0.068));
+  const titleFs = Math.max(15, Math.round(Math.min(w * 0.04, h * 0.074)));
+  const subFs = Math.max(10, Math.round(titleFs * 0.6));
+
+  // Header title
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = `900 ${titleFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText((config.headline || 'Checklist Utama').slice(0, 38), pad, pad);
+
+  // Dynamic counter pill on right (e.g. 3/4)
+  const stepGap = Math.min(0.65, Math.max(0.38, (duration - 0.9) / Math.max(1, items.length)));
+  let revealedCount = 0;
+  items.forEach((_, idx) => {
+    if (localTime >= 0.25 + idx * stepGap) revealedCount++;
+  });
+
+  const counterText = `${revealedCount}/${items.length}`;
+  ctx.font = `800 ${Math.max(11, Math.round(titleFs * 0.72))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  const cW = ctx.measureText(counterText).width + 18;
+  const cH = titleFs + 6;
+  ctx.fillStyle = `${badgeColor}24`;
+  ctx.strokeStyle = `${badgeColor}88`;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(w - pad - cW, pad - 2, cW, cH, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = badgeColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(counterText, w - pad - cW / 2, pad - 2 + cH / 2);
+
+  let cursorY = pad + titleFs + 6;
+  if (config.subheadline) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `500 ${subFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(config.subheadline.slice(0, 56), pad, cursorY);
+    cursorY += subFs + 10;
+  } else {
+    cursorY += 6;
+  }
+
+  // Animated progress bar across top
+  const barW = w - pad * 2;
+  const targetProg = items.length > 0 ? revealedCount / items.length : 1;
+  const smoothProg = clamp01(
+    easeOutCubic((localTime - 0.15) / Math.max(0.6, items.length * stepGap + 0.2))
+  );
+  const fillProg = Math.min(1, Math.max(smoothProg, targetProg * 0.85));
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.beginPath();
+  ctx.roundRect(pad, cursorY, barW, 5, 3);
+  ctx.fill();
+
+  ctx.fillStyle = badgeColor;
+  ctx.beginPath();
+  ctx.roundRect(pad, cursorY, barW * fillProg, 5, 3);
+  ctx.fill();
+
+  // Checklist rows
+  const listTop = cursorY + 16;
+  const listAvailH = Math.max(70, h - listTop - pad);
+  const rowGap = Math.max(8, Math.round(listAvailH * 0.055));
+  const rowH = (listAvailH - rowGap * (items.length - 1)) / items.length;
+  const itemFs = Math.max(11, Math.round(Math.min(w * 0.029, rowH * 0.34)));
+
+  items.forEach((itemText, idx) => {
+    const startAt = 0.22 + idx * stepGap;
+    const rt = easeOutCubic((localTime - startAt) / 0.34);
+    if (rt <= 0.01) return;
+
+    const ry = listTop + idx * (rowH + rowGap);
+    const isLatest = idx === revealedCount - 1;
+    const checkT = easeOutBack((localTime - (startAt + 0.16)) / 0.3);
+
+    ctx.save();
+    ctx.globalAlpha = rt;
+    ctx.translate((1 - rt) * -22, 0);
+
+    // Row card
+    ctx.fillStyle = isLatest ? `${badgeColor}1a` : 'rgba(255, 255, 255, 0.045)';
+    ctx.strokeStyle = isLatest ? `${badgeColor}99` : 'rgba(255, 255, 255, 0.1)';
+    ctx.lineWidth = isLatest ? 1.8 : 1.2;
+    ctx.beginPath();
+    ctx.roundRect(pad, ry, barW, rowH, 11);
+    ctx.fill();
+    ctx.stroke();
+
+    // Animated Check / Warning Icon Box
+    const boxSize = Math.max(20, Math.min(rowH * 0.56, 30));
+    const boxX = pad + 12;
+    const boxY = ry + (rowH - boxSize) / 2;
+
+    ctx.save();
+    ctx.translate(boxX + boxSize / 2, boxY + boxSize / 2);
+    const boxScale = checkT > 0.01 ? 0.7 + 0.3 * checkT : 0.7;
+    ctx.scale(boxScale, boxScale);
+    ctx.fillStyle = checkT > 0.1 ? badgeColor : 'rgba(148, 163, 184, 0.2)';
+    ctx.beginPath();
+    ctx.roundRect(-boxSize / 2, -boxSize / 2, boxSize, boxSize, 7);
+    ctx.fill();
+
+    if (checkT > 0.15) {
+      ctx.strokeStyle = isWarning ? '#ffffff' : '#090b10';
+      ctx.lineWidth = Math.max(2.2, boxSize * 0.12);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (isWarning) {
+        const d = boxSize * 0.22;
+        ctx.moveTo(-d, -d);
+        ctx.lineTo(d, d);
+        ctx.moveTo(d, -d);
+        ctx.lineTo(-d, d);
+      } else {
+        ctx.moveTo(-boxSize * 0.24, 0);
+        ctx.lineTo(-boxSize * 0.04, boxSize * 0.2);
+        ctx.lineTo(boxSize * 0.26, -boxSize * 0.18);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Row Text
+    ctx.fillStyle = isLatest ? '#ffffff' : '#e2e8f0';
+    ctx.font = `${isLatest ? '700' : '600'} ${itemFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const textMaxW = barW - boxSize - 34;
+    const rowLines = wrapLines(ctx, itemText, textMaxW, 2);
+    if (rowLines.length === 1) {
+      ctx.fillText(rowLines[0], boxX + boxSize + 12, ry + rowH / 2);
+    } else {
+      const lh = itemFs * 1.18;
+      const topY = ry + rowH / 2 - lh / 2;
+      rowLines.forEach((l, li) => {
+        ctx.fillText(l, boxX + boxSize + 12, topY + li * lh);
+      });
+    }
+
+    ctx.restore();
+  });
+
+  if (config.stampText) {
+    drawStamp(
+      ctx,
+      config.stampText,
+      w - pad - 74,
+      h - pad - 24,
+      unit,
+      badgeColor,
+      localTime,
+      0.95
+    );
+  }
+
+  ctx.restore();
+}
+

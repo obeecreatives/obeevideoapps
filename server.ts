@@ -736,8 +736,12 @@ Kembalikan HANYA JSON valid dengan format persis seperti ini (JANGAN tambah teks
 
 ATURAN:
 - Hasilkan tepat ${count} objek di dalam array "clips".
-- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs".
+- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs", "chat-bubble", "quote-tweet", "search-bar", "checklist-steps".
 - Untuk "timeline-vs" boleh pakai "timelineMode": "timeline" dengan "timelineItems": [{"label":"2022","title":"Fase 1","desc":"Singkat maks 5 kata"}, ...3 item] ATAU "vs".
+- Untuk "chat-bubble" isi: "chatContactName", "chatStatus" ("Online"), "chatMessages": [{"sender":"left"|"right","text":"pesan singkat","time":"09:41"}, ...2-3 item].
+- Untuk "quote-tweet" isi: "headline" (isi tweet maks 18 kata), "highlightPhrase" (frasa kunci), "socialAuthor", "socialHandle" ("@handle"), "socialLikes" ("18,4K"), "socialReposts" ("3,1K"), "socialReplies" ("640").
+- Untuk "search-bar" isi: "headline" (kata kunci pencarian), "subheadline" (ringkasan jawaban instan), "searchSuggestions": [3 saran pencarian].
+- Untuk "checklist-steps" isi: "headline", "checklistMode": "check"|"warning", "checklistItems": [3-4 poin singkat].
 - Warna accentColor pilih dari: "#facc15", "#4ade80", "#f43f5e", "#38bdf8".
 - Semua teks HARUS ringkas, padat, dan dalam Bahasa Indonesia.`;
 
@@ -815,6 +819,10 @@ ATURAN:
       'chart-trend',
       'big-counter',
       'timeline-vs',
+      'chat-bubble',
+      'quote-tweet',
+      'search-bar',
+      'checklist-steps',
     ]);
 
     // Distribute clips cleanly across the video timeline without overlapping
@@ -826,7 +834,7 @@ ATURAN:
       const adjustedDur = Number(Math.min(clipDur, Math.max(2.0, totalDur - startSec)).toFixed(2));
       const template = validTemplates.has(c.template)
         ? c.template
-        : (['newspaper-highlight', 'chart-trend', 'big-counter', 'timeline-vs'][idx % 4]);
+        : (['newspaper-highlight', 'chart-trend', 'big-counter', 'timeline-vs', 'chat-bubble', 'quote-tweet', 'search-bar', 'checklist-steps'][idx % 8]);
 
       return {
         id: `doc-broll-${Date.now()}-${idx}`,
@@ -863,6 +871,17 @@ ATURAN:
           vsLeftPoints: Array.isArray(c.vsLeftPoints) ? c.vsLeftPoints.slice(0, 3) : [],
           vsRightTitle: c.vsRightTitle || 'CARA BARU',
           vsRightPoints: Array.isArray(c.vsRightPoints) ? c.vsRightPoints.slice(0, 3) : [],
+          chatContactName: c.chatContactName || 'Klien Bisnis',
+          chatStatus: c.chatStatus || 'Online',
+          chatMessages: Array.isArray(c.chatMessages) ? c.chatMessages.slice(0, 4) : [],
+          socialAuthor: c.socialAuthor || 'Analis Konten',
+          socialHandle: c.socialHandle || '@analiskonten',
+          socialLikes: c.socialLikes || '18,4K',
+          socialReposts: c.socialReposts || '3,2K',
+          socialReplies: c.socialReplies || '640',
+          searchSuggestions: Array.isArray(c.searchSuggestions) ? c.searchSuggestions.slice(0, 3) : [],
+          checklistMode: c.checklistMode === 'warning' ? 'warning' : 'check',
+          checklistItems: Array.isArray(c.checklistItems) ? c.checklistItems.slice(0, 4) : [],
         },
       };
     });
