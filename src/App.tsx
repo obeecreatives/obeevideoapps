@@ -35,6 +35,7 @@ import {
   ExplainerProject,
 } from './types/editor';
 import { sendCommandToDirector } from './services/aiDirector';
+import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
 import { FolderOpen, Sparkles, Layers } from 'lucide-react';
 
 export default function App() {
@@ -156,6 +157,17 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const workspaceGridRef = useRef<HTMLDivElement>(null);
+
+  const handlePanelResetNotice = useCallback((msg: string) => {
+    setStatusMessage(msg);
+    setTimeout(() => setStatusMessage(''), 2500);
+  }, []);
+
+  const { panelSizes, activeResizeHandle, startResize, resetHandle } = useWorkspacePanelSizes(
+    workspaceGridRef,
+    handlePanelResetNotice
+  );
 
   // Helper: build balanced, synced captions from explainer slides (no orphan single words)
   const buildExplainerCaptions = useCallback((project: ExplainerProject): CaptionItem[] => {
@@ -1318,6 +1330,21 @@ export default function App() {
 
   const isVerticalWorkspace = workspaceLayout === 'vertical';
 
+  const desktopGridStyle: React.CSSProperties = isVerticalWorkspace
+    ? {
+        gridTemplateColumns: `minmax(180px, ${panelSizes.verticalMediaRatio}fr) 8px minmax(180px, ${Number(
+          (1 - panelSizes.verticalMediaRatio).toFixed(4)
+        )}fr) 8px ${panelSizes.verticalPlayerPct}%`,
+        gridTemplateRows: `minmax(180px, 1fr) 8px ${panelSizes.timelineHeightPct}%`,
+      }
+    : {
+        gridTemplateColumns: `${panelSizes.defaultLeftPct}% 8px minmax(220px, 1fr) 8px ${panelSizes.defaultRightPct}%`,
+        gridTemplateRows: `minmax(180px, 1fr) 8px ${panelSizes.timelineHeightPct}%`,
+      };
+
+  const primaryVerticalHandle = isVerticalWorkspace ? 'vertical-media' : 'default-left';
+  const secondaryVerticalHandle = isVerticalWorkspace ? 'vertical-player' : 'default-right';
+
   return (
     <div className="flex flex-col h-screen w-screen bg-[#0a0b0e] text-zinc-100 overflow-hidden font-sans">
       {/* 1. Slim CapCut-style Top Bar */}
@@ -1340,13 +1367,11 @@ export default function App() {
         onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* 2. CapCut Floating-Card Workspace Grid (Default Layout & Vertical Layout share one unified VideoCanvas) */}
+      {/* 2. CapCut Floating-Card Resizable Workspace Grid (Default & Vertical share one unified VideoCanvas) */}
       <div
-        className={`flex-1 min-h-0 flex flex-col lg:grid lg:p-1.5 lg:gap-1.5 overflow-hidden ${
-          isVerticalWorkspace
-            ? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_clamp(340px,32.5vw,520px)] lg:grid-rows-[minmax(0,1.32fr)_minmax(220px,1fr)]'
-            : 'lg:grid-cols-[minmax(285px,28%)_minmax(0,1fr)_minmax(275px,26%)] lg:grid-rows-[minmax(0,1.35fr)_minmax(225px,1fr)]'
-        }`}
+        ref={workspaceGridRef}
+        style={desktopGridStyle}
+        className="flex-1 min-h-0 flex flex-col lg:grid lg:p-1.5 overflow-hidden"
       >
         {/* Pane 1 (Desktop >= lg): Media, B-Roll, Teks & Script Library Card */}
         <aside className="hidden lg:flex lg:col-start-1 lg:row-start-1 min-w-0 min-h-0 rounded-xl border border-zinc-800/80 bg-[#16181d] overflow-hidden">
@@ -1377,12 +1402,38 @@ export default function App() {
           />
         </aside>
 
+        {/* Resizable Vertical Divider 1 (Media | Pemutar in Default; Media | Detail in Vertical) */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={isVerticalWorkspace ? 'Ubah lebar Media dan Detail' : 'Ubah lebar panel Media'}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            startResize(primaryVerticalHandle);
+          }}
+          onDoubleClick={() => resetHandle(primaryVerticalHandle)}
+          title={
+            isVerticalWorkspace
+              ? 'Geser untuk ubah lebar Media & Detail · Klik ganda untuk reset'
+              : 'Geser untuk ubah lebar panel Media · Klik ganda untuk reset'
+          }
+          className="hidden lg:flex lg:col-start-2 lg:row-start-1 items-center justify-center cursor-col-resize group select-none z-20"
+        >
+          <div
+            className={`w-[2px] rounded-full transition-all ${
+              activeResizeHandle === primaryVerticalHandle
+                ? 'h-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
+                : 'h-12 bg-zinc-700/50 group-hover:h-full group-hover:bg-cyan-400/75'
+            }`}
+          />
+        </div>
+
         {/* Pane 2 (HERO): Video Preview Player Card (Center in Default; Full-Height Right in Vertical!) */}
         <main
           className={`w-full h-[40vh] sm:h-[44vh] shrink-0 lg:w-auto lg:h-full lg:shrink min-w-0 min-h-0 lg:rounded-xl lg:border lg:border-zinc-800/80 bg-[#16181d] overflow-hidden ${
             isVerticalWorkspace
-              ? 'lg:col-start-3 lg:row-start-1 lg:row-span-2'
-              : 'lg:col-start-2 lg:row-start-1'
+              ? 'lg:col-start-5 lg:row-start-1 lg:row-span-3'
+              : 'lg:col-start-3 lg:row-start-1'
           }`}
         >
           <VideoCanvas
@@ -1416,12 +1467,40 @@ export default function App() {
           />
         </main>
 
+        {/* Resizable Vertical Divider 2 (Pemutar | Detail in Default; Left Workspace | Pratinjau Vertikal in Vertical) */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={isVerticalWorkspace ? 'Ubah lebar Pratinjau Vertikal' : 'Ubah lebar panel Detail'}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            startResize(secondaryVerticalHandle);
+          }}
+          onDoubleClick={() => resetHandle(secondaryVerticalHandle)}
+          title={
+            isVerticalWorkspace
+              ? 'Geser untuk ubah lebar Pratinjau Vertikal · Klik ganda untuk reset'
+              : 'Geser untuk ubah lebar panel Detail · Klik ganda untuk reset'
+          }
+          className={`hidden lg:flex lg:col-start-4 lg:row-start-1 items-center justify-center cursor-col-resize group select-none z-20 ${
+            isVerticalWorkspace ? 'lg:row-span-3' : ''
+          }`}
+        >
+          <div
+            className={`w-[2px] rounded-full transition-all ${
+              activeResizeHandle === secondaryVerticalHandle
+                ? 'h-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
+                : 'h-12 bg-zinc-700/50 group-hover:h-full group-hover:bg-cyan-400/75'
+            }`}
+          />
+        </div>
+
         {/* Pane 3 (Desktop >= lg): Detail, AI Edit, Warna & Layout Inspector Card */}
         <aside
           className={`hidden lg:flex min-w-0 min-h-0 rounded-xl border border-zinc-800/80 bg-[#16181d] overflow-hidden ${
             isVerticalWorkspace
-              ? 'lg:col-start-2 lg:row-start-1'
-              : 'lg:col-start-3 lg:row-start-1'
+              ? 'lg:col-start-3 lg:row-start-1'
+              : 'lg:col-start-5 lg:row-start-1'
           }`}
         >
           <InspectorPanel
@@ -1446,12 +1525,36 @@ export default function App() {
           />
         </aside>
 
+        {/* Resizable Horizontal Divider (Adjusts Timeline Height in both Default & Vertical) */}
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Ubah tinggi Timeline"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            startResize('timeline-height');
+          }}
+          onDoubleClick={() => resetHandle('timeline-height')}
+          title="Geser untuk ubah tinggi Timeline · Klik ganda untuk reset"
+          className={`hidden lg:flex lg:col-start-1 lg:row-start-2 items-center justify-center cursor-row-resize group select-none z-20 ${
+            isVerticalWorkspace ? 'lg:col-span-3' : 'lg:col-span-5'
+          }`}
+        >
+          <div
+            className={`h-[2px] rounded-full transition-all ${
+              activeResizeHandle === 'timeline-height'
+                ? 'w-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
+                : 'w-16 bg-zinc-700/50 group-hover:w-full group-hover:bg-cyan-400/75'
+            }`}
+          />
+        </div>
+
         {/* Pane 4 (Desktop >= lg): Multitrack Timeline Card (Full-width in Default; Left-column in Vertical) */}
         <section
           className={`hidden lg:flex min-w-0 min-h-0 rounded-xl border border-zinc-800/80 bg-[#16181d] overflow-hidden ${
             isVerticalWorkspace
-              ? 'lg:col-start-1 lg:col-span-2 lg:row-start-2'
-              : 'lg:col-start-1 lg:col-span-3 lg:row-start-2'
+              ? 'lg:col-start-1 lg:col-span-3 lg:row-start-3'
+              : 'lg:col-start-1 lg:col-span-5 lg:row-start-3'
           }`}
         >
           <Timeline
