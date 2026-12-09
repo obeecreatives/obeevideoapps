@@ -11,13 +11,19 @@ import {
   Menu,
   HelpCircle,
   Presentation,
+  LayoutPanelTop,
+  PanelRight,
 } from 'lucide-react';
 import { AspectRatio, SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
 
+export type WorkspaceLayoutMode = 'default' | 'vertical';
+
 interface HeaderProps {
   currentProject: SampleProject;
   aspectRatio: AspectRatio;
+  workspaceLayout: WorkspaceLayoutMode;
+  onChangeWorkspaceLayout: (mode: WorkspaceLayoutMode) => void;
   onSelectProject: (proj: SampleProject) => void;
   onSelectAspectRatio: (ratio: AspectRatio) => void;
   onUploadCustomVideo?: (file: File) => void;
@@ -35,6 +41,8 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   currentProject,
   aspectRatio,
+  workspaceLayout,
+  onChangeWorkspaceLayout,
   onSelectProject,
   onSelectAspectRatio,
   onUploadCustomVideo,
@@ -89,9 +97,9 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-      <header className="w-full h-11 bg-[#14161b] border-b border-zinc-800/90 px-3 sm:px-4 flex items-center justify-between gap-4 text-zinc-100 select-none shrink-0 z-40">
+      <header className="w-full h-11 bg-[#0e0f12] border-b border-zinc-800/70 px-3 sm:px-3.5 flex items-center justify-between gap-3 text-zinc-100 select-none shrink-0 z-40">
         {/* Zone 1: Brand Wordmark + Project Switcher */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
             <div className="w-7 h-7 rounded-lg bg-cyan-400 flex items-center justify-center text-black shrink-0">
               <Film className="w-4 h-4" />
@@ -110,7 +118,7 @@ export const Header: React.FC<HeaderProps> = ({
               if (p) onSelectProject(p);
             }}
             aria-label="Pilih Proyek"
-            className="hidden md:block bg-[#1c1f26] hover:bg-[#242831] border border-zinc-800 text-zinc-200 text-xs rounded-md px-2.5 py-1 outline-none cursor-pointer truncate max-w-[220px]"
+            className="hidden md:block bg-[#181a1f] hover:bg-[#22252c] border border-zinc-800 text-zinc-200 text-xs rounded-md px-2.5 py-1 outline-none cursor-pointer truncate max-w-[200px]"
           >
             {SAMPLE_PROJECTS.map((p) => (
               <option key={p.id} value={p.id} className="bg-zinc-900">
@@ -130,46 +138,82 @@ export const Header: React.FC<HeaderProps> = ({
           className="hidden"
         />
 
-        {/* Zone 2: Clean Desktop Quick Links (single-line, never wraps) */}
-        <nav className="hidden lg:flex items-center gap-5 text-xs font-medium text-zinc-400">
-          <button
-            type="button"
-            onClick={onOpenExplainer}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              hasActiveExplainer ? 'text-cyan-400' : ''
-            }`}
+        {/* Zone 2: CapCut-style Workspace Layout Switcher + Quick Tools */}
+        <div className="hidden lg:flex items-center gap-4 min-w-0">
+          {/* Default vs Vertical Layout Toggle (CapCut style) */}
+          <div
+            className="flex items-center bg-[#181a1f] border border-zinc-800/90 rounded-lg p-0.5 gap-0.5 shrink-0"
+            role="group"
+            aria-label="Tata Letak Workspace"
           >
-            {hasActiveExplainer ? 'Edit Explainer' : 'Buat dari Prompt'}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenDocumentaryBroll}
-            className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            B-Roll Pro
-          </button>
-          <button
-            type="button"
-            onClick={onOpenGuide}
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Panduan
-          </button>
-          <button
-            type="button"
-            onClick={onOpenArchitecture}
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Arsitektur
-          </button>
-          <button
-            type="button"
-            onClick={handleInstallApp}
-            className="hidden xl:inline-block hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Install App
-          </button>
-        </nav>
+            <button
+              type="button"
+              onClick={() => onChangeWorkspaceLayout('default')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                workspaceLayout === 'default'
+                  ? 'bg-zinc-700/90 text-white shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Tata Letak Default (3 panel atas + timeline penuh di bawah)"
+            >
+              <LayoutPanelTop className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Default</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeWorkspaceLayout('vertical')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                workspaceLayout === 'vertical'
+                  ? 'bg-zinc-700/90 text-white shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Tata Letak Vertikal (Pemutar tinggi penuh di sisi kanan — ideal untuk 9:16 Reels/TikTok)"
+            >
+              <PanelRight className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Vertikal</span>
+            </button>
+          </div>
+
+          <nav className="flex items-center gap-4 text-xs font-medium text-zinc-400">
+            <button
+              type="button"
+              onClick={onOpenExplainer}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                hasActiveExplainer ? 'text-cyan-400' : ''
+              }`}
+            >
+              {hasActiveExplainer ? 'Edit Explainer' : 'Buat dari Prompt'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDocumentaryBroll}
+              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              B-Roll Pro
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Panduan
+            </button>
+            <button
+              type="button"
+              onClick={onOpenArchitecture}
+              className="hidden xl:inline-block hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Arsitektur
+            </button>
+            <button
+              type="button"
+              onClick={handleInstallApp}
+              className="hidden 2xl:inline-block hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Install App
+            </button>
+          </nav>
+        </div>
 
         {/* Zone 3: Mobile Aspect Ratio + Primary Export CTA (Always visible, never clipped) */}
         <div className="flex items-center gap-2 shrink-0">

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Header } from './components/Header';
+import { Header, WorkspaceLayoutMode } from './components/Header';
 import { VideoCanvas } from './components/VideoCanvas';
 import { LeftLibraryPanel } from './components/LeftLibraryPanel';
 import { Timeline, TimelineSelection } from './components/Timeline';
@@ -105,6 +105,26 @@ export default function App() {
 
   // Mobile Workspace Active Tab ('director' | 'studio' | 'timeline')
   const [mobileTab, setMobileTab] = useState<'director' | 'studio' | 'timeline'>('director');
+
+  // Desktop CapCut Workspace Mode ('default' | 'vertical') persisted in localStorage
+  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayoutMode>(() => {
+    try {
+      const saved = localStorage.getItem('obee_workspace_layout');
+      if (saved === 'vertical' || saved === 'default') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'default';
+  });
+
+  const handleChangeWorkspaceLayout = useCallback((mode: WorkspaceLayoutMode) => {
+    setWorkspaceLayout(mode);
+    try {
+      localStorage.setItem('obee_workspace_layout', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // AI Motion Explainer Project State (Free-tier Prompt-to-Explainer)
   const [explainerProject, setExplainerProject] = useState<ExplainerProject | null>(null);
@@ -1070,12 +1090,16 @@ export default function App() {
     duration,
   ]);
 
+  const isVerticalWorkspace = workspaceLayout === 'vertical';
+
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#0c0d10] text-zinc-100 overflow-hidden font-sans">
+    <div className="flex flex-col h-screen w-screen bg-[#0a0b0e] text-zinc-100 overflow-hidden font-sans">
       {/* 1. Slim CapCut-style Top Bar */}
       <Header
         currentProject={currentProject}
         aspectRatio={aspectRatio}
+        workspaceLayout={workspaceLayout}
+        onChangeWorkspaceLayout={handleChangeWorkspaceLayout}
         onSelectProject={handleSelectProject}
         onSelectAspectRatio={setAspectRatio}
         onUploadCustomVideo={handleUploadCustomVideo}
@@ -1090,10 +1114,16 @@ export default function App() {
         onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* 2. Upper CapCut 3-Pane Workspace (Left Library | Large Center Video Player | Right Inspector) */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Pane 1 (Desktop >= lg): Left Media, B-Roll, Teks & Script Library */}
-        <aside className="hidden lg:flex w-[264px] xl:w-[292px] shrink-0 h-full border-r border-zinc-800/90 overflow-hidden">
+      {/* 2. CapCut Floating-Card Workspace Grid (Default Layout & Vertical Layout share one unified VideoCanvas) */}
+      <div
+        className={`flex-1 min-h-0 flex flex-col lg:grid lg:p-1.5 lg:gap-1.5 overflow-hidden ${
+          isVerticalWorkspace
+            ? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_clamp(340px,32.5vw,520px)] lg:grid-rows-[minmax(0,1.32fr)_minmax(220px,1fr)]'
+            : 'lg:grid-cols-[minmax(285px,28%)_minmax(0,1fr)_minmax(275px,26%)] lg:grid-rows-[minmax(0,1.35fr)_minmax(225px,1fr)]'
+        }`}
+      >
+        {/* Pane 1 (Desktop >= lg): Media, B-Roll, Teks & Script Library Card */}
+        <aside className="hidden lg:flex lg:col-start-1 lg:row-start-1 min-w-0 min-h-0 rounded-xl border border-zinc-800/80 bg-[#16181d] overflow-hidden">
           <LeftLibraryPanel
             videoClips={videoClips}
             captions={captions}
@@ -1115,8 +1145,14 @@ export default function App() {
           />
         </aside>
 
-        {/* Pane 2 (Center HERO): Maximum-Size Video Preview Player */}
-        <main className="w-full h-[40vh] sm:h-[44vh] lg:h-full lg:flex-1 min-w-0 shrink-0 lg:shrink overflow-hidden">
+        {/* Pane 2 (HERO): Video Preview Player Card (Center in Default; Full-Height Right in Vertical!) */}
+        <main
+          className={`w-full h-[40vh] sm:h-[44vh] shrink-0 lg:w-auto lg:h-full lg:shrink min-w-0 min-h-0 lg:rounded-xl lg:border lg:border-zinc-800/80 bg-[#16181d] overflow-hidden ${
+            isVerticalWorkspace
+              ? 'lg:col-start-3 lg:row-start-1 lg:row-span-2'
+              : 'lg:col-start-2 lg:row-start-1'
+          }`}
+        >
           <VideoCanvas
             videoUrl={videoUrl}
             videoClips={videoClips}
@@ -1124,6 +1160,8 @@ export default function App() {
             currentTime={currentTime}
             duration={duration}
             aspectRatio={aspectRatio}
+            workspaceLayout={workspaceLayout}
+            onChangeWorkspaceLayout={handleChangeWorkspaceLayout}
             filterSettings={filterSettings}
             captions={captions}
             brolls={brolls}
@@ -1146,9 +1184,21 @@ export default function App() {
           />
         </main>
 
-        {/* Pane 3 (Desktop >= lg): Right Properties & AI Edit Inspector */}
-        <aside className="hidden lg:flex w-[272px] xl:w-[300px] shrink-0 h-full border-l border-zinc-800/90 overflow-hidden">
+        {/* Pane 3 (Desktop >= lg): Detail, AI Edit, Warna & Layout Inspector Card */}
+        <aside
+          className={`hidden lg:flex min-w-0 min-h-0 rounded-xl border border-zinc-800/80 bg-[#16181d] overflow-hidden ${
+            isVerticalWorkspace
+              ? 'lg:col-start-2 lg:row-start-1'
+              : 'lg:col-start-3 lg:row-start-1'
+          }`}
+        >
           <InspectorPanel
+            projectTitle={currentProject.title}
+            duration={duration}
+            aspectRatio={aspectRatio}
+            videoClipsCount={videoClips.length}
+            brollsCount={brolls.length}
+            captionsCount={captions.length}
             filterSettings={filterSettings}
             actionLogs={actionLogs}
             layoutSettings={layoutSettings}
@@ -1159,12 +1209,54 @@ export default function App() {
             onUpdateLayoutSettings={setLayoutSettings}
             onPreviewQualityChange={setPreviewQuality}
             onUpdateFilter={setFilterSettings}
+            onSelectAspectRatio={setAspectRatio}
           />
         </aside>
 
+        {/* Pane 4 (Desktop >= lg): Multitrack Timeline Card (Full-width in Default; Left-column in Vertical) */}
+        <section
+          className={`hidden lg:flex min-w-0 min-h-0 rounded-xl border border-zinc-800/80 bg-[#16181d] overflow-hidden ${
+            isVerticalWorkspace
+              ? 'lg:col-start-1 lg:col-span-2 lg:row-start-2'
+              : 'lg:col-start-1 lg:col-span-3 lg:row-start-2'
+          }`}
+        >
+          <Timeline
+            duration={duration}
+            currentTime={currentTime}
+            isPlaying={isPlaying}
+            captions={captions}
+            brolls={brolls}
+            videoClips={videoClips}
+            audioDucking={audioDucking}
+            selectedItem={selectedTimelineItem}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            onSelectItem={setSelectedTimelineItem}
+            onSeek={setCurrentTime}
+            onTogglePlay={handleTogglePlay}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onCommitHistory={commitTimelineHistory}
+            onSplitAtPlayhead={handleSplitAtPlayhead}
+            onTrimToPlayhead={handleTrimToPlayhead}
+            onDuplicateSelected={handleDuplicateSelected}
+            onDeleteSelected={handleDeleteSelected}
+            onUpdateBrolls={setBrolls}
+            onUpdateCaptions={setCaptions}
+            onUpdateVideoClips={handleUpdateVideoClips}
+            onQuickAddCaption={handleQuickAddCaption}
+            onQuickAddBroll={handleOpenNewDocumentaryBroll}
+            onEditBroll={handleOpenEditBroll}
+            onDeleteBroll={handleDeleteBroll}
+            onDeleteCaption={handleDeleteCaption}
+            onDeleteClip={handleDeleteClip}
+          />
+        </section>
+
         {/* Mobile Control Dock (< lg only): 3 Clean Tabs */}
-        <div className="lg:hidden flex-1 min-h-0 flex flex-col border-t border-zinc-800/90 bg-[#14161b] overflow-hidden">
-          <div className="grid grid-cols-3 border-b border-zinc-800/90 bg-[#111318] shrink-0 text-xs">
+        <div className="lg:hidden flex-1 min-h-0 flex flex-col border-t border-zinc-800/90 bg-[#16181d] overflow-hidden">
+          <div className="grid grid-cols-3 border-b border-zinc-800/90 bg-[#14161b] shrink-0 text-xs">
             <button
               type="button"
               onClick={() => setMobileTab('studio')}
@@ -1228,6 +1320,12 @@ export default function App() {
 
             {mobileTab === 'director' && (
               <InspectorPanel
+                projectTitle={currentProject.title}
+                duration={duration}
+                aspectRatio={aspectRatio}
+                videoClipsCount={videoClips.length}
+                brollsCount={brolls.length}
+                captionsCount={captions.length}
                 filterSettings={filterSettings}
                 actionLogs={actionLogs}
                 layoutSettings={layoutSettings}
@@ -1238,6 +1336,7 @@ export default function App() {
                 onUpdateLayoutSettings={setLayoutSettings}
                 onPreviewQualityChange={setPreviewQuality}
                 onUpdateFilter={setFilterSettings}
+                onSelectAspectRatio={setAspectRatio}
               />
             )}
 
@@ -1276,41 +1375,6 @@ export default function App() {
             )}
           </div>
         </div>
-      </div>
-
-      {/* 3. Full-Width Compact Bottom Multitrack Timeline (Desktop >= lg) */}
-      <div className="hidden lg:block h-[204px] shrink-0 border-t border-zinc-800/90">
-        <Timeline
-          duration={duration}
-          currentTime={currentTime}
-          isPlaying={isPlaying}
-          captions={captions}
-          brolls={brolls}
-          videoClips={videoClips}
-          audioDucking={audioDucking}
-          selectedItem={selectedTimelineItem}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
-          onSelectItem={setSelectedTimelineItem}
-          onSeek={setCurrentTime}
-          onTogglePlay={handleTogglePlay}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          onCommitHistory={commitTimelineHistory}
-          onSplitAtPlayhead={handleSplitAtPlayhead}
-          onTrimToPlayhead={handleTrimToPlayhead}
-          onDuplicateSelected={handleDuplicateSelected}
-          onDeleteSelected={handleDeleteSelected}
-          onUpdateBrolls={setBrolls}
-          onUpdateCaptions={setCaptions}
-          onUpdateVideoClips={handleUpdateVideoClips}
-          onQuickAddCaption={handleQuickAddCaption}
-          onQuickAddBroll={handleOpenNewDocumentaryBroll}
-          onEditBroll={handleOpenEditBroll}
-          onDeleteBroll={handleDeleteBroll}
-          onDeleteCaption={handleDeleteCaption}
-          onDeleteClip={handleDeleteClip}
-        />
       </div>
 
       {/* Modals */}

@@ -150,9 +150,9 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   ];
 
   return (
-    <div className="w-full h-full bg-[#14161b] flex flex-col overflow-hidden text-zinc-100">
+    <div className="w-full h-full bg-[#16181d] flex flex-col overflow-hidden text-zinc-100">
       {/* CapCut-style Top Icon+Label Tab Bar */}
-      <div className="grid grid-cols-4 border-b border-zinc-800/90 bg-[#111318] shrink-0">
+      <div className="grid grid-cols-4 border-b border-zinc-800/80 bg-[#14161b] shrink-0">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;

@@ -448,9 +448,9 @@ export const Timeline: React.FC<TimelineProps> = ({
   );
 
   return (
-    <div className="w-full h-full bg-[#14161b] flex flex-col overflow-hidden select-none">
+    <div className="w-full h-full bg-[#16181d] flex flex-col overflow-hidden select-none">
       {/* CapCut-style NLE Editing Toolbar */}
-      <div className="h-9 px-2.5 sm:px-3 border-b border-zinc-800/90 bg-[#111318] flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto no-scrollbar">
+      <div className="h-9 px-2.5 sm:px-3 border-b border-zinc-800/80 bg-[#14161b] flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto no-scrollbar">
         {/* Left: Core NLE Editing Tools */}
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -612,7 +612,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <span className="hidden sm:inline">Snap</span>
           </button>
 
-          <div className="flex items-center gap-1 bg-[#1c1f26] px-1.5 py-0.5 rounded border border-zinc-800">
+          <div className="flex items-center gap-1.5 bg-[#1c1f26] px-2 py-0.5 rounded border border-zinc-800">
             <button
               type="button"
               onClick={() => setZoomLevel((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
@@ -621,10 +621,20 @@ export const Timeline: React.FC<TimelineProps> = ({
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
+            <input
+              type="range"
+              min={1}
+              max={4}
+              step={0.1}
+              value={zoomLevel}
+              onChange={(e) => setZoomLevel(parseFloat(e.target.value))}
+              aria-label="Zoom Timeline"
+              className="hidden sm:block w-16 md:w-20 accent-cyan-400 cursor-pointer h-1"
+            />
             <button
               type="button"
               onClick={() => setZoomLevel(1)}
-              className="font-mono tabular-nums text-[10px] text-zinc-300 hover:text-cyan-400 w-9 text-center cursor-pointer"
+              className="font-mono tabular-nums text-[10px] text-zinc-300 hover:text-cyan-400 w-8 text-center cursor-pointer"
               title="Reset zoom ke 100%"
             >
               {Math.round(zoomLevel * 100)}%
@@ -941,8 +951,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                       }}
                       className={`absolute top-1 bottom-1 rounded border px-2.5 flex items-center justify-between overflow-hidden group cursor-pointer transition-colors ${
                         isSelected
-                          ? 'bg-indigo-600/45 border-white ring-1 ring-white/80 text-white z-20'
-                          : 'bg-indigo-900/40 border-indigo-500/55 hover:border-indigo-400 text-indigo-100 z-10'
+                          ? 'bg-teal-700/55 border-white ring-1 ring-white/80 text-white z-20'
+                          : 'bg-teal-900/45 border-teal-500/60 hover:border-cyan-400 text-teal-50 z-10'
                       }`}
                       style={{
                         left: `${leftPercent}%`,

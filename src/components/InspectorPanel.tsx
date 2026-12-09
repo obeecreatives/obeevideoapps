@@ -12,8 +12,10 @@ import {
   Layers,
   History,
   RotateCcw,
+  Info,
 } from 'lucide-react';
 import {
+  AspectRatio,
   VideoFilterSettings,
   FilterType,
   DirectorActionLog,
@@ -25,6 +27,12 @@ import { FILTER_PRESETS, LAYOUT_TEMPLATES } from '../constants/presets';
 import { MultimodalCommandBar } from './MultimodalCommandBar';
 
 interface InspectorPanelProps {
+  projectTitle?: string;
+  duration?: number;
+  aspectRatio?: AspectRatio;
+  videoClipsCount?: number;
+  brollsCount?: number;
+  captionsCount?: number;
   filterSettings: VideoFilterSettings;
   actionLogs: DirectorActionLog[];
   layoutSettings: LayoutSettings;
@@ -35,9 +43,16 @@ interface InspectorPanelProps {
   onUpdateLayoutSettings: (settings: LayoutSettings) => void;
   onPreviewQualityChange: (quality: PreviewQuality) => void;
   onUpdateFilter: (settings: VideoFilterSettings) => void;
+  onSelectAspectRatio?: (ratio: AspectRatio) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+  projectTitle = 'Proyek obeeVideo',
+  duration = 15,
+  aspectRatio = '16:9',
+  videoClipsCount = 1,
+  brollsCount = 0,
+  captionsCount = 0,
   filterSettings,
   actionLogs,
   layoutSettings,
@@ -48,8 +63,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateLayoutSettings,
   onPreviewQualityChange,
   onUpdateFilter,
+  onSelectAspectRatio,
 }) => {
-  const [activeTab, setActiveTab] = useState<'ai' | 'color' | 'layout'>('ai');
+  const [activeTab, setActiveTab] = useState<'ai' | 'color' | 'layout' | 'detail'>('ai');
 
   const handleSelectFilterPreset = (type: FilterType) => {
     onUpdateFilter(FILTER_PRESETS[type]);
@@ -59,12 +75,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     { id: 'ai' as const, label: 'AI Edit', icon: Sparkles },
     { id: 'color' as const, label: 'Warna', icon: Palette },
     { id: 'layout' as const, label: 'Layout', icon: Columns2 },
+    { id: 'detail' as const, label: 'Detail', icon: Info },
   ];
 
   return (
-    <div className="w-full h-full bg-[#14161b] flex flex-col overflow-hidden text-zinc-100">
+    <div className="w-full h-full bg-[#16181d] flex flex-col overflow-hidden text-zinc-100">
       {/* CapCut Right Panel Header Tabs */}
-      <div className="grid grid-cols-3 border-b border-zinc-800/90 bg-[#111318] shrink-0">
+      <div className="grid grid-cols-4 border-b border-zinc-800/80 bg-[#14161b] shrink-0">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -416,6 +433,68 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     {q.label}
                   </button>
                 ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: DETAIL PROYEK (CapCut Style) */}
+        {activeTab === 'detail' && (
+          <div className="space-y-4 text-xs">
+            <div className="text-cyan-400 font-semibold text-xs pb-1 border-b border-zinc-800/80">
+              Detail Proyek
+            </div>
+            <div className="space-y-3">
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-start">
+                <span className="text-zinc-400">Nama</span>
+                <span className="text-zinc-100 font-medium break-words">{projectTitle}</span>
+              </div>
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
+                <span className="text-zinc-400">Durasi</span>
+                <span className="text-zinc-100 font-mono tabular-nums">{duration.toFixed(1)} detik</span>
+              </div>
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
+                <span className="text-zinc-400">Rasio aspek</span>
+                {onSelectAspectRatio ? (
+                  <div className="flex flex-wrap gap-1">
+                    {(['16:9', '9:16', '1:1', '4:5'] as AspectRatio[]).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => onSelectAspectRatio(r)}
+                        className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer transition-colors ${
+                          aspectRatio === r
+                            ? 'bg-cyan-500/15 border-cyan-400 text-cyan-300 font-semibold'
+                            : 'bg-[#1a1d24] border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-zinc-100 font-mono">{aspectRatio}</span>
+                )}
+              </div>
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
+                <span className="text-zinc-400">Ruang warna</span>
+                <span className="text-zinc-100">Rec. 709 SDR</span>
+              </div>
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
+                <span className="text-zinc-400">Resolusi</span>
+                <span className="text-zinc-100">
+                  {previewQuality === 'draft'
+                    ? 'Draft (Ringan)'
+                    : previewQuality === 'normal'
+                    ? 'HD 720p'
+                    : 'Full HD 1080p'}
+                </span>
+              </div>
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
+                <span className="text-zinc-400">Track aktif</span>
+                <span className="text-zinc-200">
+                  {videoClipsCount} Video · {brollsCount} B-Roll · {captionsCount} Teks
+                </span>
               </div>
             </div>
           </div>

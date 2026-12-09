@@ -32,7 +32,10 @@ import {
   Rows2,
   PictureInPicture2,
   Move,
+  LayoutPanelTop,
+  PanelRight,
 } from 'lucide-react';
+import { WorkspaceLayoutMode } from './Header';
 
 interface VideoCanvasProps {
   videoUrl: string;
@@ -41,6 +44,8 @@ interface VideoCanvasProps {
   currentTime: number;
   duration: number;
   aspectRatio: AspectRatio;
+  workspaceLayout?: WorkspaceLayoutMode;
+  onChangeWorkspaceLayout?: (mode: WorkspaceLayoutMode) => void;
   filterSettings: VideoFilterSettings;
   captions: CaptionItem[];
   brolls: BrollItem[];
@@ -69,6 +74,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   currentTime,
   duration,
   aspectRatio,
+  workspaceLayout = 'default',
+  onChangeWorkspaceLayout,
   filterSettings,
   captions,
   brolls,
@@ -1105,9 +1112,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     return `contrast(${contrast * 100}%) saturate(${saturation * 100}%) brightness(${brightness * 100}%)`;
   };
 
-  // Compute exact maximum-fit pixel box for the chosen aspect ratio inside the stage
+  // Compute exact maximum-fit pixel box for the chosen aspect ratio inside the stage (CapCut-style full height)
   const getFittedFrameStyle = (): React.CSSProperties => {
-    const pad = 16;
+    const pad = 4;
     const availW = Math.max(120, stageSize.width - pad);
     const availH = Math.max(90, stageSize.height - pad);
     const targetRatio =
@@ -1142,7 +1149,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   };
 
   return (
-    <div className="flex flex-col w-full h-full bg-[#111318] select-none overflow-hidden">
+    <div className="flex flex-col w-full h-full bg-[#16181d] select-none overflow-hidden">
       {/* Hidden Source Video Element (sync engine) */}
       <video
         ref={videoRef}
@@ -1170,10 +1177,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         />
       )}
 
-      {/* CapCut-style Slim Player Header Bar */}
-      <div className="h-9 px-3 border-b border-zinc-800/80 bg-[#14161b] flex items-center justify-between gap-2 shrink-0 text-xs">
+      {/* CapCut-style Slim Pemutar Header Bar */}
+      <div className="h-9 px-3 bg-[#16181d] flex items-center justify-between gap-2 shrink-0 text-xs">
         <div className="flex items-center gap-2 min-w-0 text-zinc-400">
-          <span className="font-semibold text-zinc-200 whitespace-nowrap">Player</span>
+          <span className="font-semibold text-zinc-200 whitespace-nowrap">Pemutar</span>
           {isExplainerActive && (
             <>
               <span className="text-zinc-700">·</span>
@@ -1316,11 +1323,11 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       {/* Main Unobstructed Full-Fit Video Stage */}
       <div
         ref={stageRef}
-        className="flex-1 min-h-0 w-full flex items-center justify-center bg-[#0a0b0e] relative overflow-hidden"
+        className="flex-1 min-h-0 w-full flex items-center justify-center bg-[#121317] relative overflow-hidden"
       >
         <div
           style={getFittedFrameStyle()}
-          className="relative bg-black rounded-md overflow-hidden shadow-2xl ring-1 ring-zinc-800/90 flex items-center justify-center"
+          className="relative bg-black rounded-sm overflow-hidden shadow-2xl ring-1 ring-zinc-800/70 flex items-center justify-center"
         >
           <canvas
             ref={canvasRef}
@@ -1334,7 +1341,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             <button
               type="button"
               onClick={onTogglePlay}
-              className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-black/55 hover:bg-cyan-400 text-white hover:text-black border border-white/25 hover:border-cyan-300 flex items-center justify-center shadow-xl transition-all backdrop-blur-sm cursor-pointer z-10"
+              className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-black/50 hover:bg-cyan-400 text-white hover:text-black border border-white/20 hover:border-cyan-300 flex items-center justify-center shadow-xl transition-all backdrop-blur-sm cursor-pointer z-10"
               title="Putar Video (Spasi)"
             >
               <Play className="w-6 h-6 fill-current translate-x-0.5" />
@@ -1343,32 +1350,31 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         </div>
       </div>
 
-      {/* CapCut-style Docked Transport & Aspect Ratio Bar (Below video — NEVER covers subtitles!) */}
-      <div className="h-10 px-3 border-t border-zinc-800/80 bg-[#14161b] flex items-center justify-between gap-2 shrink-0 text-xs">
-        {/* Left: Play/Pause + Timecode */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            className="w-7 h-7 rounded-md bg-zinc-800 hover:bg-cyan-400 text-zinc-100 hover:text-black flex items-center justify-center transition-colors cursor-pointer"
-            title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
-          >
-            {isPlaying ? (
-              <Pause className="w-3.5 h-3.5 fill-current" />
-            ) : (
-              <Play className="w-3.5 h-3.5 fill-current translate-x-[1px]" />
-            )}
-          </button>
-
-          <div className="font-mono tabular-nums text-xs flex items-center gap-1">
-            <span className="text-cyan-400 font-semibold">{formatPlayerTime(currentTime)}</span>
-            <span className="text-zinc-600">/</span>
-            <span className="text-zinc-400">{formatPlayerTime(duration)}</span>
-          </div>
+      {/* CapCut-style 3-Zone Bottom Transport Bar (Left Timecode | Center Play | Right Ratio & Layout) */}
+      <div className="h-10 px-3 bg-[#16181d] flex items-center justify-between gap-2 shrink-0 text-xs relative">
+        {/* Left: Timecode */}
+        <div className="font-mono tabular-nums text-[11px] flex items-center gap-1 shrink-0">
+          <span className="text-cyan-400 font-semibold">{formatPlayerTime(currentTime)}</span>
+          <span className="text-zinc-600">/</span>
+          <span className="text-zinc-400">{formatPlayerTime(duration)}</span>
         </div>
 
-        {/* Right: Audio Mute + Aspect Ratio Segmented Switcher */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Center: Play / Pause (matching CapCut center transport button) */}
+        <button
+          type="button"
+          onClick={onTogglePlay}
+          className="w-7 h-7 rounded-md hover:bg-zinc-800 text-zinc-100 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
+        >
+          {isPlaying ? (
+            <Pause className="w-4 h-4 fill-current" />
+          ) : (
+            <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+          )}
+        </button>
+
+        {/* Right: Audio Mute + Aspect Ratio + Quick Default/Vertical Toggle */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setIsMuted(!isMuted)}
@@ -1379,27 +1385,43 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             }`}
             title={isMuted ? 'Nyalakan Suara' : 'Bisukan Suara'}
           >
-            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
 
           {onSelectAspectRatio && (
-            <div className="hidden sm:flex items-center bg-[#0e1014] border border-zinc-800 rounded-md p-0.5 gap-0.5">
-              {(['16:9', '9:16', '1:1', '4:5'] as AspectRatio[]).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => onSelectAspectRatio(r)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                    aspectRatio === r
-                      ? 'bg-zinc-800 text-cyan-400 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                  title={`Rasio ${r}`}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
+            <select
+              value={aspectRatio}
+              onChange={(e) => onSelectAspectRatio(e.target.value as AspectRatio)}
+              aria-label="Rasio Aspek"
+              title="Ubah Rasio Aspek Video"
+              className="bg-[#0e1014] hover:bg-zinc-800 border border-zinc-700/80 rounded px-1.5 py-0.5 text-[11px] font-mono text-cyan-400 font-semibold outline-none cursor-pointer"
+            >
+              <option value="16:9" className="bg-zinc-900 text-zinc-100">16:9</option>
+              <option value="9:16" className="bg-zinc-900 text-zinc-100">9:16</option>
+              <option value="1:1" className="bg-zinc-900 text-zinc-100">1:1</option>
+              <option value="4:5" className="bg-zinc-900 text-zinc-100">4:5</option>
+            </select>
+          )}
+
+          {onChangeWorkspaceLayout && (
+            <button
+              type="button"
+              onClick={() =>
+                onChangeWorkspaceLayout(workspaceLayout === 'default' ? 'vertical' : 'default')
+              }
+              className="hidden lg:flex p-1.5 rounded-md bg-[#0e1014] hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-cyan-400 transition-colors cursor-pointer"
+              title={
+                workspaceLayout === 'default'
+                  ? 'Pindah ke Tata Letak Vertikal (Pemutar tinggi penuh)'
+                  : 'Kembali ke Tata Letak Default'
+              }
+            >
+              {workspaceLayout === 'default' ? (
+                <PanelRight className="w-3.5 h-3.5" />
+              ) : (
+                <LayoutPanelTop className="w-3.5 h-3.5" />
+              )}
+            </button>
           )}
         </div>
       </div>
