@@ -36,6 +36,14 @@ import {
 } from './types/editor';
 import { sendCommandToDirector } from './services/aiDirector';
 import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
+import {
+  saveMediaBlob,
+  getMediaBlob,
+  pruneUnusedMediaBlobs,
+  saveProjectSnapshot,
+  loadProjectSnapshot,
+  formatSavedTime,
+} from './utils/projectStorage';
 import { FolderOpen, Sparkles, Layers } from 'lucide-react';
 
 export default function App() {
@@ -60,11 +68,34 @@ export default function App() {
     },
   ]);
 
-  // Playback & Preview Quality State
+  // Playback & Preview Quality State (Default: Draft / Ringan for smooth playback)
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(SAMPLE_PROJECTS[0].duration || 15);
-  const [previewQuality, setPreviewQuality] = useState<PreviewQuality>('normal');
+  const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(() => {
+    try {
+      const saved = localStorage.getItem('obee_preview_quality');
+      if (saved === 'draft' || saved === 'normal' || saved === 'high') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'draft';
+  });
+
+  const handlePreviewQualityChange = useCallback((quality: PreviewQuality) => {
+    setPreviewQuality(quality);
+    try {
+      localStorage.setItem('obee_preview_quality', quality);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Auto-save & Manual Save State (IndexedDB local persistence for footage + edits)
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const hasHydratedRef = useRef<boolean>(false);
+  const explainerAudioMediaIdRef = useRef<string | undefined>(undefined);
 
   // Video Layout Template State (Solo, Split-Vertical, Split-Horizontal, PIP)
   const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>(DEFAULT_LAYOUT_SETTINGS);
@@ -237,6 +268,18 @@ export default function App() {
       setZoomKeyframes([]);
       setCaptions(buildExplainerCaptions(project));
 
+      // Persist AI Explainer voiceover WAV blob in IndexedDB if available
+      if (project.audioUrl && project.audioUrl.startsWith('blob:')) {
+        const audioId = `explainer-audio-${Date.now()}`;
+        explainerAudioMediaIdRef.current = audioId;
+        fetch(project.audioUrl)
+          .then((res) => res.blob())
+          .then((blob) => saveMediaBlob(audioId, blob, `${project.title}.wav`))
+          .catch(() => {});
+      } else {
+        explainerAudioMediaIdRef.current = undefined;
+      }
+
       if (options.compositionMode === 'split-presenter') {
         setLayoutSettings((prev) => ({
           ...prev,
@@ -365,56 +408,86 @@ export default function App() {
     ]);
   };
 
-  // Upload Multiple Custom User Videos at once
+  // Upload Multiple Custom User Videos at once (and persist raw files in IndexedDB)
   const handleUploadCustomVideos = async (files: File[]) => {
     if (!files || files.length === 0) return;
 
-    setStatusMessage(`Memproses ${files.length} video terpilih...`);
+    setStatusMessage(`Memproses & menyimpan ${files.length} video terpilih...`);
     setIsProcessingCommand(true);
 
     try {
       const newClips: VideoClip[] = [];
       let cumulativeTime = 0;
+      let detectedAspectRatio: AspectRatio | null = null;
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const url = URL.createObjectURL(file);
+        const mediaId = `media-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
 
-        // Calculate actual duration via hidden video element
-        const dur = await new Promise<number>((resolve) => {
+        // Save binary file into browser IndexedDB so it survives refresh / hard reload
+        await saveMediaBlob(mediaId, file, file.name);
+
+        // Calculate actual duration & natural aspect ratio via hidden video element
+        const meta = await new Promise<{ dur: number; width: number; height: number }>((resolve) => {
           const tempVid = document.createElement('video');
           tempVid.preload = 'metadata';
           tempVid.src = url;
           tempVid.onloadedmetadata = () => {
-            resolve(tempVid.duration > 0 ? tempVid.duration : 10);
+            resolve({
+              dur: tempVid.duration > 0 && Number.isFinite(tempVid.duration) ? tempVid.duration : 10,
+              width: tempVid.videoWidth || 0,
+              height: tempVid.videoHeight || 0,
+            });
           };
           tempVid.onerror = () => {
-            resolve(10);
+            resolve({ dur: 10, width: 0, height: 0 });
           };
         });
 
+        if (i === 0 && meta.width > 0 && meta.height > 0) {
+          if (meta.height > meta.width * 1.15) {
+            detectedAspectRatio = '9:16';
+          } else if (Math.abs(meta.width - meta.height) <= meta.width * 0.1) {
+            detectedAspectRatio = '1:1';
+          } else {
+            detectedAspectRatio = '16:9';
+          }
+        }
+
         newClips.push({
           id: `clip-${Date.now()}-${i}`,
+          mediaId,
           sourceUrl: url,
-          title: file.name.replace(/\.[^/.]+$/, '').slice(0, 24),
+          title: file.name.replace(/\.[^/.]+$/, '').slice(0, 28),
           startSec: cumulativeTime,
-          duration: dur,
+          duration: meta.dur,
           sourceStartSec: 0,
-          sourceDuration: dur,
+          sourceDuration: meta.dur,
           speed: 1,
           volume: 1,
           muted: false,
         });
 
-        cumulativeTime += dur;
+        cumulativeTime += meta.dur;
       }
 
       const totalDuration = cumulativeTime;
       const keepExplainerSplit = Boolean(explainerProject?.active && layoutSettings.type !== 'solo');
+      const nextRatio = detectedAspectRatio || aspectRatio;
+      const projectTitle =
+        files.length === 1
+          ? newClips[0].title
+          : `${files.length} Video (${newClips[0].title.slice(0, 14)})`;
+
       setVideoClips(newClips);
       setVideoUrl(newClips[0].sourceUrl);
+      if (detectedAspectRatio) {
+        setAspectRatio(detectedAspectRatio);
+      }
       if (!keepExplainerSplit) {
         setExplainerProject(null);
+        explainerAudioMediaIdRef.current = undefined;
         setDuration(totalDuration);
         setCaptions([]);
       }
@@ -423,26 +496,60 @@ export default function App() {
       setBrolls([]);
       setZoomKeyframes([]);
 
-      setCurrentProject({
+      const nextProject: SampleProject = {
         id: `custom-multi-${Date.now()}`,
-        title: `${files.length} Video Tergabung`,
-        category: 'Rangkaian Video',
-        aspectRatio: '16:9',
+        title: projectTitle,
+        category: 'Proyek Lokal',
+        aspectRatio: nextRatio,
         videoUrl: newClips[0].sourceUrl,
         duration: totalDuration,
         thumbnail: '',
         defaultFilter: filterSettings,
         defaultCaptions: [],
         defaultBroll: [],
+      };
+      setCurrentProject(nextProject);
+
+      // Immediately commit snapshot to IndexedDB so even an instant refresh restores imported footage
+      const immediateSave = await saveProjectSnapshot({
+        currentProject: nextProject,
+        aspectRatio: nextRatio,
+        duration: keepExplainerSplit ? duration : totalDuration,
+        previewQuality,
+        layoutSettings,
+        filterSettings,
+        videoClips: newClips,
+        captions: keepExplainerSplit ? captions : [],
+        brolls: [],
+        scripts,
+        stickers,
+        zoomKeyframes: [],
+        audioDucking,
+        explainerProject: keepExplainerSplit ? explainerProject : null,
+        explainerAudioMediaId: explainerAudioMediaIdRef.current,
       });
+      if (immediateSave.ok) {
+        setLastSavedAt(immediateSave.savedAt);
+        setSaveStatus('saved');
+      }
+
+      // Prune orphaned media blobs from previous projects so IndexedDB stays tidy
+      const activeIds = new Set<string>();
+      newClips.forEach((c) => {
+        if (c.mediaId) activeIds.add(c.mediaId);
+      });
+      if (explainerAudioMediaIdRef.current) {
+        activeIds.add(explainerAudioMediaIdRef.current);
+      }
+      pruneUnusedMediaBlobs(activeIds).catch(() => {});
 
       setActionLogs((prev) => [
         {
           id: `upload-multi-${Date.now()}`,
           timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
           command: `Unggah ${files.length} Video Sekaligus`,
-          actionSummary: `Berhasil menggabungkan ${files.length} klip video ke timeline dengan durasi total ${totalDuration.toFixed(1)} detik.`,
-          directorTip: 'Klip tersusun berurutan di track V1. Anda dapat menyunting atau memberi instruksi suara ke AI Director.',
+          actionSummary: `Berhasil memuat & menyimpan ${files.length} klip video (${totalDuration.toFixed(1)} dtk) ke penyimpanan lokal browser.`,
+          directorTip: 'Footage otomatis tersimpan di browser agar tidak hilang saat halaman di-refresh.',
           source: 'text',
         },
         ...prev,
@@ -925,6 +1032,7 @@ export default function App() {
         const clipDur = baseClip ? baseClip.duration : Math.max(2, payload.sourceDuration || 5);
         const newClip: VideoClip = {
           id: `clip-drop-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          mediaId: baseClip?.mediaId,
           sourceUrl: payload.sourceUrl,
           title: payload.title,
           startSec: duration,
@@ -1278,9 +1386,181 @@ export default function App() {
     }
   };
 
-  // Keyboard Shortcuts: Space (Play/Pause), Arrows (Seek), Ctrl+Z/Y (Undo/Redo), S/Ctrl+B (Split), Del/Backspace (Delete)
+  // Hydrate previously saved workspace & local uploaded footage from IndexedDB on startup
+  useEffect(() => {
+    let cancelled = false;
+
+    const hydrateWorkspace = async () => {
+      try {
+        const snapshot = await loadProjectSnapshot();
+        if (cancelled || !snapshot?.data) {
+          hasHydratedRef.current = true;
+          return;
+        }
+
+        const saved = snapshot.data;
+        const urlByMediaId = new Map<string, string>();
+
+        // Reconstruct object URLs for each saved local video file in IndexedDB
+        const restoredClips: VideoClip[] = [];
+        for (const clip of saved.videoClips || []) {
+          if (clip.mediaId) {
+            let restoredUrl = urlByMediaId.get(clip.mediaId);
+            if (!restoredUrl) {
+              const storedMedia = await getMediaBlob(clip.mediaId);
+              if (storedMedia?.blob) {
+                restoredUrl = URL.createObjectURL(storedMedia.blob);
+                urlByMediaId.set(clip.mediaId, restoredUrl);
+              }
+            }
+            if (restoredUrl) {
+              restoredClips.push({ ...clip, sourceUrl: restoredUrl });
+            }
+          } else if (clip.sourceUrl && !clip.sourceUrl.startsWith('blob:')) {
+            restoredClips.push(clip);
+          }
+        }
+
+        // Restore AI Explainer voiceover blob if saved
+        let restoredExplainer = saved.explainerProject || null;
+        if (restoredExplainer && saved.explainerAudioMediaId) {
+          const audioRecord = await getMediaBlob(saved.explainerAudioMediaId);
+          if (audioRecord?.blob) {
+            explainerAudioMediaIdRef.current = saved.explainerAudioMediaId;
+            restoredExplainer = {
+              ...restoredExplainer,
+              audioUrl: URL.createObjectURL(audioRecord.blob),
+            };
+          }
+        }
+
+        if (cancelled) return;
+
+        if (restoredClips.length > 0 || restoredExplainer?.active) {
+          const primaryUrl =
+            restoredClips[0]?.sourceUrl ||
+            (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
+              ? saved.currentProject.videoUrl
+              : SAMPLE_PROJECTS[0].videoUrl);
+
+          if (restoredClips.length > 0) {
+            setVideoClips(restoredClips);
+          }
+          setVideoUrl(primaryUrl);
+          setCurrentProject({
+            ...saved.currentProject,
+            videoUrl: primaryUrl,
+          });
+          if (saved.aspectRatio) setAspectRatio(saved.aspectRatio);
+          if (saved.duration > 0) setDuration(saved.duration);
+          if (saved.layoutSettings) setLayoutSettings(saved.layoutSettings);
+          if (saved.filterSettings) setFilterSettings(saved.filterSettings);
+          if (Array.isArray(saved.captions)) setCaptions(saved.captions);
+          if (Array.isArray(saved.brolls)) setBrolls(saved.brolls);
+          if (Array.isArray(saved.scripts)) setScripts(saved.scripts);
+          if (Array.isArray(saved.stickers)) setStickers(saved.stickers);
+          if (Array.isArray(saved.zoomKeyframes)) setZoomKeyframes(saved.zoomKeyframes);
+          setAudioDucking(Boolean(saved.audioDucking));
+          setExplainerProject(restoredExplainer);
+          setLastSavedAt(snapshot.savedAt);
+          setSaveStatus('saved');
+        }
+      } catch (err) {
+        console.warn('[App] Could not hydrate workspace from IndexedDB:', err);
+      } finally {
+        if (!cancelled) {
+          hasHydratedRef.current = true;
+        }
+      }
+    };
+
+    hydrateWorkspace();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Core save routine (used by both debounced auto-save and manual Save button / Ctrl+S)
+  const persistWorkspaceNow = useCallback(
+    async (isManual = false) => {
+      if (!hasHydratedRef.current && !isManual) return;
+      setSaveStatus('saving');
+      const result = await saveProjectSnapshot({
+        currentProject,
+        aspectRatio,
+        duration,
+        previewQuality,
+        layoutSettings,
+        filterSettings,
+        videoClips,
+        captions,
+        brolls,
+        scripts,
+        stickers,
+        zoomKeyframes,
+        audioDucking,
+        explainerProject,
+        explainerAudioMediaId: explainerAudioMediaIdRef.current,
+      });
+
+      if (result.ok) {
+        setLastSavedAt(result.savedAt);
+        setSaveStatus('saved');
+        if (isManual) {
+          setStatusMessage('Proyek & file footage berhasil disimpan di browser.');
+          setTimeout(() => setStatusMessage(''), 2800);
+        }
+      } else {
+        setSaveStatus('error');
+        if (isManual) {
+          setStatusMessage('Gagal menyimpan proyek ke penyimpanan browser.');
+          setTimeout(() => setStatusMessage(''), 3200);
+        }
+      }
+    },
+    [
+      currentProject,
+      aspectRatio,
+      duration,
+      previewQuality,
+      layoutSettings,
+      filterSettings,
+      videoClips,
+      captions,
+      brolls,
+      scripts,
+      stickers,
+      zoomKeyframes,
+      audioDucking,
+      explainerProject,
+    ]
+  );
+
+  // Automatic debounced auto-save whenever project edits or media clips change
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      persistWorkspaceNow(false);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [persistWorkspaceNow]);
+
+  const handleManualSave = useCallback(() => {
+    persistWorkspaceNow(true);
+  }, [persistWorkspaceNow]);
+
+  // Keyboard Shortcuts: Ctrl+S (Save), Space (Play/Pause), Arrows (Seek), Ctrl+Z/Y (Undo/Redo), S/Ctrl+B (Split), Del/Backspace (Delete)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+
+      // Allow Ctrl+S / Cmd+S even when focused inside inputs
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleManualSave();
+        return;
+      }
+
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1289,7 +1569,6 @@ export default function App() {
         return;
       }
 
-      const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -1319,6 +1598,7 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    handleManualSave,
     handleTogglePlay,
     handleUndo,
     handleRedo,
@@ -1359,6 +1639,9 @@ export default function App() {
         onUploadCustomVideos={handleUploadCustomVideos}
         videoClipsCount={videoClips.length}
         hasActiveExplainer={Boolean(explainerProject?.active)}
+        saveStatus={saveStatus}
+        lastSavedLabel={lastSavedAt ? formatSavedTime(lastSavedAt) : ''}
+        onManualSave={handleManualSave}
         onOpenExplainer={() => setIsExplainerOpen(true)}
         onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
         onOpenRecorder={() => setIsRecorderOpen(true)}
@@ -1456,7 +1739,7 @@ export default function App() {
             explainerProject={explainerProject}
             onExplainerAudioDuration={handleExplainerAudioDuration}
             onSelectAspectRatio={setAspectRatio}
-            onPreviewQualityChange={setPreviewQuality}
+            onPreviewQualityChange={handlePreviewQualityChange}
             onUpdateLayoutSettings={setLayoutSettings}
             onTimeUpdate={setCurrentTime}
             onDurationChange={setDuration}
@@ -1519,7 +1802,7 @@ export default function App() {
             statusMessage={statusMessage}
             onExecuteCommand={handleExecuteCommand}
             onUpdateLayoutSettings={setLayoutSettings}
-            onPreviewQualityChange={setPreviewQuality}
+            onPreviewQualityChange={handlePreviewQualityChange}
             onUpdateFilter={setFilterSettings}
             onSelectAspectRatio={setAspectRatio}
           />
@@ -1686,7 +1969,7 @@ export default function App() {
                 statusMessage={statusMessage}
                 onExecuteCommand={handleExecuteCommand}
                 onUpdateLayoutSettings={setLayoutSettings}
-                onPreviewQualityChange={setPreviewQuality}
+                onPreviewQualityChange={handlePreviewQualityChange}
                 onUpdateFilter={setFilterSettings}
                 onSelectAspectRatio={setAspectRatio}
               />

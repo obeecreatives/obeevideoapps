@@ -21,6 +21,7 @@ export interface VideoFilterSettings {
 
 export interface VideoClip {
   id: string;
+  mediaId?: string;
   sourceUrl: string;
   title: string;
   startSec: number;

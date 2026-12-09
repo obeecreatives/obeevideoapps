@@ -13,6 +13,9 @@ import {
   Presentation,
   LayoutPanelTop,
   PanelRight,
+  Save,
+  Check,
+  Loader2,
 } from 'lucide-react';
 import { AspectRatio, SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
@@ -30,6 +33,9 @@ interface HeaderProps {
   onUploadCustomVideos: (files: File[]) => void;
   videoClipsCount?: number;
   hasActiveExplainer?: boolean;
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  lastSavedLabel?: string;
+  onManualSave?: () => void;
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
   onOpenRecorder: () => void;
@@ -49,6 +55,9 @@ export const Header: React.FC<HeaderProps> = ({
   onUploadCustomVideos,
   videoClipsCount = 1,
   hasActiveExplainer = false,
+  saveStatus = 'idle',
+  lastSavedLabel = '',
+  onManualSave,
   onOpenExplainer,
   onOpenDocumentaryBroll,
   onOpenRecorder,
@@ -120,6 +129,11 @@ export const Header: React.FC<HeaderProps> = ({
             aria-label="Pilih Proyek"
             className="hidden md:block bg-[#181a1f] hover:bg-[#22252c] border border-zinc-800 text-zinc-200 text-xs rounded-md px-2.5 py-1 outline-none cursor-pointer truncate max-w-[200px]"
           >
+            {!SAMPLE_PROJECTS.some((p) => p.id === currentProject.id) && (
+              <option value={currentProject.id} className="bg-zinc-900">
+                {currentProject.title}
+              </option>
+            )}
             {SAMPLE_PROJECTS.map((p) => (
               <option key={p.id} value={p.id} className="bg-zinc-900">
                 {p.title}
@@ -229,6 +243,34 @@ export const Header: React.FC<HeaderProps> = ({
             <option value="4:5" className="bg-zinc-900 text-zinc-100">4:5</option>
           </select>
 
+          {onManualSave && (
+            <button
+              type="button"
+              onClick={onManualSave}
+              disabled={saveStatus === 'saving'}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181a1f] hover:bg-[#242832] border border-zinc-700/80 text-zinc-200 hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+              title={
+                lastSavedLabel
+                  ? `Auto-save aktif · Tersimpan pukul ${lastSavedLabel} · Klik atau tekan Ctrl+S untuk simpan sekarang`
+                  : 'Simpan proyek & footage lokal ke browser (Ctrl+S)'
+              }
+            >
+              {saveStatus === 'saving' ? (
+                <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+              ) : saveStatus === 'saved' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Save className="w-3.5 h-3.5 text-cyan-400" />
+              )}
+              <span>{saveStatus === 'saving' ? 'Menyimpan...' : 'Simpan'}</span>
+              {saveStatus === 'saved' && lastSavedLabel && (
+                <span className="hidden xl:inline text-[10px] font-mono tabular-nums text-zinc-400">
+                  {lastSavedLabel}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenExport}
@@ -303,6 +345,11 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className="w-full bg-zinc-950 border border-zinc-800 text-zinc-200 text-xs rounded-xl p-3 outline-none cursor-pointer"
               >
+                {!SAMPLE_PROJECTS.some((p) => p.id === currentProject.id) && (
+                  <option value={currentProject.id}>
+                    {currentProject.title} ({currentProject.category})
+                  </option>
+                )}
                 {SAMPLE_PROJECTS.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title} ({p.category})

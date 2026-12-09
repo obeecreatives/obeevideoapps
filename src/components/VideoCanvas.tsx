@@ -123,22 +123,31 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   const [isMuted, setIsMuted] = useState(false);
   const [activeBrollTitle, setActiveBrollTitle] = useState<string | null>(null);
-  const [activeCaptionText, setActiveCaptionText] = useState<string | null>(null);
   const [loadedImages, setLoadedImages] = useState<Map<string, HTMLImageElement>>(new Map());
 
-  // Quality menu and Layout quick menu dropdown states
+  // Quality menu dropdown state & click-outside ref
   const [isQualityMenuOpen, setIsQualityMenuOpen] = useState(false);
-  const [isLayoutMenuOpen, setIsLayoutMenuOpen] = useState(false);
+  const qualityMenuRef = useRef<HTMLDivElement>(null);
 
-  // Cached video elements for multi-clip / multi-slot playback
+  useEffect(() => {
+    if (!isQualityMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (qualityMenuRef.current && !qualityMenuRef.current.contains(e.target as Node)) {
+        setIsQualityMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [isQualityMenuOpen]);
+
+  // Cached video elements for multi-clip / multi-slot playback (distinct URLs only)
   const clipVideosMap = useRef<Map<string, HTMLVideoElement>>(new Map());
   const currentTimeRef = useRef<number>(currentTime);
+  const lastEmittedTimeRef = useRef<number>(currentTime);
   const lastStateUpdateTimeRef = useRef<number>(0);
-
-  // Keep internal ref in sync with prop
-  useEffect(() => {
-    currentTimeRef.current = currentTime;
-  }, [currentTime]);
+  const lastBrollTitleRef = useRef<string | null>(null);
+  const activeClipIdRef = useRef<string | null>(null);
+  const drawFrameRef = useRef<() => void>(() => {});
 
   // Normalize clips to use
   const clipsToUse: VideoClip[] = useMemo(() => {
@@ -159,7 +168,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     ];
   }, [videoClips, videoUrl, duration]);
 
-  // Find active clip based on currentTime
+  // Helper to resolve clip at any timeline timestamp without waiting for React state
+  const findClipAtTime = useCallback(
+    (t: number): { clip: VideoClip; index: number } => {
+      const idx = clipsToUse.findIndex(
+        (c) => t >= c.startSec && t < c.startSec + c.duration
+      );
+      const safeIdx = idx !== -1 ? idx : Math.max(0, clipsToUse.length - 1);
+      return { clip: clipsToUse[safeIdx] || clipsToUse[0], index: safeIdx };
+    },
+    [clipsToUse]
+  );
+
+  // Active clip based on current prop time
   const activeClipIndex = useMemo(() => {
     const idx = clipsToUse.findIndex(
       (c) => currentTime >= c.startSec && currentTime < c.startSec + c.duration
@@ -169,14 +190,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   const activeClip = clipsToUse[activeClipIndex] || clipsToUse[0];
 
-  // Secondary clip for multi-slot templates (Split / PIP)
+  // Secondary clip for multi-slot templates (only used when layoutSettings.type !== 'solo')
   const secondaryClip = useMemo(() => {
+    if (layoutSettings.type === 'solo') return null;
     if (clipsToUse.length > 1) {
-      // Find clip other than activeClip or take clip 1
-      const otherIdx = clipsToUse.findIndex((_, i) => i !== activeClipIndex);
-      return otherIdx !== -1 ? clipsToUse[otherIdx] : clipsToUse[1] || clipsToUse[0];
+      const otherIdx = clipsToUse.findIndex(
+        (c, i) => i !== activeClipIndex && c.sourceUrl !== activeClip.sourceUrl
+      );
+      if (otherIdx !== -1) return clipsToUse[otherIdx];
     }
-    // Fallback secondary video stream so split/PIP preview works immediately
     return {
       id: 'secondary-sample',
       sourceUrl:
@@ -190,46 +212,77 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       volume: 0,
       muted: true,
     };
-  }, [clipsToUse, activeClipIndex, duration]);
+  }, [layoutSettings.type, clipsToUse, activeClipIndex, activeClip.sourceUrl, duration]);
 
-  // Pre-instantiate and buffer video elements for each clip
+  // Pre-instantiate video elements ONLY for distinct URLs (never duplicate videoUrl or preload unused secondary HD streams)
   useEffect(() => {
-    const allUrls = [
-      ...clipsToUse.map((c) => c.sourceUrl),
-      secondaryClip.sourceUrl,
-      videoUrl,
-    ];
+    const extraUrls: string[] = [];
+    clipsToUse.forEach((c) => {
+      if (c.sourceUrl && c.sourceUrl !== videoUrl) {
+        extraUrls.push(c.sourceUrl);
+      }
+    });
+    if (secondaryClip && secondaryClip.sourceUrl && secondaryClip.sourceUrl !== videoUrl) {
+      extraUrls.push(secondaryClip.sourceUrl);
+    }
 
-    allUrls.forEach((url) => {
-      if (url && !clipVideosMap.current.has(url)) {
+    const triggerDraw = () => drawFrameRef.current();
+
+    extraUrls.forEach((url) => {
+      if (!clipVideosMap.current.has(url)) {
         const v = document.createElement('video');
-        v.crossOrigin = 'anonymous';
+        if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+          v.crossOrigin = 'anonymous';
+        }
         v.playsInline = true;
         v.muted = isMuted;
+        v.preload = 'metadata';
         v.src = url;
-        v.preload = 'auto';
+        v.addEventListener('loadeddata', triggerDraw);
+        v.addEventListener('seeked', triggerDraw);
         clipVideosMap.current.set(url, v);
-      } else if (url) {
+      } else {
         const v = clipVideosMap.current.get(url);
         if (v) v.muted = isMuted;
       }
     });
+
+    // Clean up stale cached video elements that are no longer referenced
+    const validSet = new Set(extraUrls);
+    clipVideosMap.current.forEach((vid, key) => {
+      if (!validSet.has(key)) {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+        clipVideosMap.current.delete(key);
+      }
+    });
   }, [clipsToUse, secondaryClip, videoUrl, isMuted]);
 
-  // Helper to get active video element
+  // Helper to get the video element for a specific clip (always reuse videoRef for primary URL!)
+  const getVideoForClip = useCallback(
+    (clip: VideoClip | undefined): HTMLVideoElement | null => {
+      if (!clip) return videoRef.current;
+      if (clip.sourceUrl === videoUrl) return videoRef.current;
+      return clipVideosMap.current.get(clip.sourceUrl) || videoRef.current;
+    },
+    [videoUrl, videoRef]
+  );
+
+  // Helper to get active video element at currentTimeRef
   const getActiveVideo = useCallback((): HTMLVideoElement | null => {
-    if (clipsToUse.length > 1) {
-      return clipVideosMap.current.get(activeClip.sourceUrl) || videoRef.current;
-    }
-    return videoRef.current;
-  }, [clipsToUse, activeClip, videoRef]);
+    const { clip } = findClipAtTime(currentTimeRef.current);
+    return getVideoForClip(clip);
+  }, [findClipAtTime, getVideoForClip]);
 
-  // Helper to get secondary video element for layouts
+  // Helper to get secondary video element for multi-slot layouts
   const getSecondaryVideo = useCallback((): HTMLVideoElement | null => {
+    if (!secondaryClip || layoutSettings.type === 'solo') return null;
+    if (secondaryClip.sourceUrl === videoUrl) return videoRef.current;
     return clipVideosMap.current.get(secondaryClip.sourceUrl) || null;
-  }, [secondaryClip]);
+  }, [secondaryClip, layoutSettings.type, videoUrl, videoRef]);
 
-  // Cache B-roll images (both standard image B-rolls and custom photo/newspaper images inside documentary B-rolls)
+  // Cache B-roll images (standard image B-rolls and custom photo/newspaper images inside documentary B-rolls)
   useEffect(() => {
     brolls.forEach((b) => {
       const targetUrl =
@@ -240,7 +293,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           : undefined;
       if (targetUrl && !loadedImages.has(targetUrl)) {
         const img = new Image();
-        if (!targetUrl.startsWith('data:')) {
+        if (!targetUrl.startsWith('data:') && !targetUrl.startsWith('blob:')) {
           img.crossOrigin = 'anonymous';
         }
         img.src = targetUrl;
@@ -253,19 +306,48 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   // Synchronize play/pause for videos and AI Explainer voiceover audio
   useEffect(() => {
-    const activeVid = getActiveVideo();
+    const { clip } = findClipAtTime(currentTimeRef.current);
+    const activeVid = getVideoForClip(clip);
     const secVid = getSecondaryVideo();
     const expAudio = audioRef.current;
 
     if (isPlaying) {
+      // Pause any other cached video elements first
+      clipVideosMap.current.forEach((v) => {
+        if (v !== activeVid && v !== secVid && !v.paused) {
+          v.pause();
+        }
+      });
+
       if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
+        const speed = clip.speed || 1;
+        activeVid.playbackRate = speed;
+        const targetLocalTime = Math.max(
+          0,
+          (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
+        );
+        const clampedLocal =
+          Number.isFinite(activeVid.duration) && activeVid.duration > 0
+            ? Math.min(targetLocalTime, Math.max(0, activeVid.duration - 0.05))
+            : targetLocalTime;
+
+        if (activeVid.readyState >= 1 && Math.abs(activeVid.currentTime - clampedLocal) > 0.15) {
+          try {
+            activeVid.currentTime = clampedLocal;
+          } catch {
+            // ignore seek errors before metadata
+          }
+        }
+        activeClipIdRef.current = clip.id;
         activeVid.play().catch(() => {});
       }
+
       if (secVid && layoutSettings.type !== 'solo' && !isExplainerActive) {
         secVid.play().catch(() => {});
       }
+
       if (expAudio && isExplainerActive && explainerProject?.audioUrl) {
-        if (Math.abs(expAudio.currentTime - currentTimeRef.current) > 0.35) {
+        if (Math.abs(expAudio.currentTime - currentTimeRef.current) > 0.25) {
           expAudio.currentTime = Math.min(
             currentTimeRef.current,
             Math.max(0, (expAudio.duration || duration) - 0.1)
@@ -274,8 +356,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         expAudio.play().catch(() => {});
       }
     } else {
-      if (activeVid) activeVid.pause();
-      if (secVid) secVid.pause();
+      if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+      if (secVid && !secVid.paused) secVid.pause();
       if (expAudio && !expAudio.paused) expAudio.pause();
       clipVideosMap.current.forEach((v) => {
         if (!v.paused) v.pause();
@@ -283,156 +365,117 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
   }, [
     isPlaying,
-    activeClip.sourceUrl,
     layoutSettings.type,
     isExplainerActive,
     explainerProject?.audioUrl,
     duration,
-    getActiveVideo,
+    findClipAtTime,
+    getVideoForClip,
     getSecondaryVideo,
+    videoRef,
     audioRef,
   ]);
 
-  // Synchronize seek/time
+  // Synchronize explicit seek/scrub ONLY when paused or when user jumps playhead (NEVER fight decoder mid-playback!)
   useEffect(() => {
-    const activeVid = getActiveVideo();
+    const isPlaybackTick =
+      isPlaying && Math.abs(currentTime - lastEmittedTimeRef.current) < 0.35;
+
+    if (isPlaybackTick) {
+      return;
+    }
+
+    currentTimeRef.current = currentTime;
+    lastEmittedTimeRef.current = currentTime;
+
+    const { clip } = findClipAtTime(currentTime);
+    const activeVid = getVideoForClip(clip);
     const secVid = getSecondaryVideo();
     const expAudio = audioRef.current;
 
     if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
+      const speed = clip.speed || 1;
       const clipLocalTime = Math.max(
         0,
-        (currentTime - activeClip.startSec) * (activeClip.speed || 1) +
-          (activeClip.sourceStartSec || 0)
+        (currentTime - clip.startSec) * speed + (clip.sourceStartSec || 0)
       );
-      if (Math.abs(activeVid.currentTime - clipLocalTime) > 0.3) {
-        activeVid.currentTime = clipLocalTime;
+      const clampedLocal =
+        Number.isFinite(activeVid.duration) && activeVid.duration > 0
+          ? Math.min(clipLocalTime, Math.max(0, activeVid.duration - 0.05))
+          : clipLocalTime;
+
+      if (activeVid.readyState >= 1 && Math.abs(activeVid.currentTime - clampedLocal) > 0.06) {
+        try {
+          activeVid.currentTime = clampedLocal;
+        } catch {
+          // ignore if metadata not yet loaded
+        }
       }
     }
 
-    if (secVid && layoutSettings.type !== 'solo' && !isExplainerActive) {
+    if (secVid && layoutSettings.type !== 'solo' && !isExplainerActive && secVid.readyState >= 1) {
       const secLocalTime = (currentTime * 1.05) % (secVid.duration || 15);
-      if (Math.abs(secVid.currentTime - secLocalTime) > 0.5) {
-        secVid.currentTime = secLocalTime;
+      if (Math.abs(secVid.currentTime - secLocalTime) > 0.35) {
+        try {
+          secVid.currentTime = secLocalTime;
+        } catch {
+          // ignore
+        }
       }
     }
 
-    if (expAudio && isExplainerActive && explainerProject?.audioUrl) {
+    if (expAudio && isExplainerActive && explainerProject?.audioUrl && expAudio.readyState >= 1) {
       const targetAudioTime = Math.min(
         Math.max(0, currentTime),
         Math.max(0, (expAudio.duration || duration) - 0.05)
       );
-      if (Math.abs(expAudio.currentTime - targetAudioTime) > 0.35) {
-        expAudio.currentTime = targetAudioTime;
+      if (Math.abs(expAudio.currentTime - targetAudioTime) > 0.2) {
+        try {
+          expAudio.currentTime = targetAudioTime;
+        } catch {
+          // ignore
+        }
       }
     }
+
+    drawFrameRef.current();
   }, [
     currentTime,
-    activeClip,
+    isPlaying,
     layoutSettings.type,
     isExplainerActive,
     explainerProject?.audioUrl,
     duration,
-    getActiveVideo,
+    findClipAtTime,
+    getVideoForClip,
     getSecondaryVideo,
     audioRef,
   ]);
 
-  // Video event handlers for single master video
+  // Video event handlers for master video element
   const handleLoadedMetadata = () => {
     if (!isExplainerActive && clipsToUse.length <= 1 && videoRef.current) {
-      const dur = videoRef.current.duration || 15;
-      onDurationChange(dur);
-    }
-  };
-
-  const handleTimeUpdate = () => {
-    if (!isExplainerActive && clipsToUse.length <= 1 && videoRef.current) {
-      const now = performance.now();
-      // Throttle state update to max 20Hz (50ms) to prevent UI stutter
-      if (now - lastStateUpdateTimeRef.current >= 45) {
-        lastStateUpdateTimeRef.current = now;
-        onTimeUpdate(videoRef.current.currentTime);
+      const dur = videoRef.current.duration;
+      if (Number.isFinite(dur) && dur > 0 && Math.abs(dur - duration) > 0.25) {
+        onDurationChange(dur);
       }
     }
+    drawFrameRef.current();
   };
-
-  // High performance, stutter-free playback timer loop
-  useEffect(() => {
-    if (!isPlaying) return;
-
-    let lastTimestamp = performance.now();
-    let frameId: number;
-    const throttleMs = previewQuality === 'draft' ? 65 : 45;
-
-    const step = (now: number) => {
-      const deltaSec = (now - lastTimestamp) / 1000;
-      lastTimestamp = now;
-
-      // When AI Explainer voiceover audio is actively playing, lock timeline directly to audio clock for zero drift!
-      const expAudio = audioRef.current;
-      let nextTime: number;
-      if (
-        isExplainerActive &&
-        explainerProject?.audioUrl &&
-        expAudio &&
-        !expAudio.paused &&
-        !expAudio.ended &&
-        expAudio.currentTime > 0
-      ) {
-        nextTime = expAudio.currentTime;
-      } else {
-        nextTime = currentTimeRef.current + deltaSec;
-      }
-
-      if (nextTime >= duration) {
-        currentTimeRef.current = 0;
-        onTimeUpdate(0);
-        onTogglePlay();
-        return;
-      }
-
-      currentTimeRef.current = nextTime;
-
-      // Throttle React state update to avoid overwhelming the React render tree
-      if (now - lastStateUpdateTimeRef.current >= throttleMs) {
-        lastStateUpdateTimeRef.current = now;
-        onTimeUpdate(nextTime);
-      }
-
-      frameId = requestAnimationFrame(step);
-    };
-
-    frameId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frameId);
-  }, [
-    isPlaying,
-    duration,
-    previewQuality,
-    isExplainerActive,
-    explainerProject?.audioUrl,
-    audioRef,
-    onTimeUpdate,
-    onTogglePlay,
-  ]);
 
   // Canvas dimensions based on aspect ratio AND preview quality mode
   const getCanvasDimensions = useCallback((): { width: number; height: number } => {
-    // Quality multipliers:
-    // Draft: low-res canvas for ultra-smooth 60fps even on low-end devices
-    // Normal: 720p balanced crisp & fast
-    // High: full 1080p studio
     if (previewQuality === 'draft') {
       switch (aspectRatio) {
         case '9:16':
-          return { width: 450, height: 800 };
+          return { width: 360, height: 640 };
         case '1:1':
-          return { width: 500, height: 500 };
+          return { width: 480, height: 480 };
         case '4:5':
-          return { width: 480, height: 600 };
+          return { width: 432, height: 540 };
         case '16:9':
         default:
-          return { width: 720, height: 405 };
+          return { width: 640, height: 360 };
       }
     }
 
@@ -475,8 +518,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       dHeight: number,
       roundedRadius = 0
     ) => {
-      if (!video || video.readyState < 2) {
-        ctx.fillStyle = '#18181b';
+      if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+        ctx.fillStyle = '#14161b';
         if (roundedRadius > 0) {
           ctx.beginPath();
           ctx.roundRect(dx, dy, dWidth, dHeight, roundedRadius);
@@ -487,8 +530,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         return;
       }
 
-      const vWidth = video.videoWidth || 1920;
-      const vHeight = video.videoHeight || 1080;
+      const vWidth = video.videoWidth;
+      const vHeight = video.videoHeight;
       const hRatio = dWidth / vWidth;
       const vRatio = dHeight / vHeight;
       const ratio = Math.max(hRatio, vRatio);
@@ -512,518 +555,455 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     []
   );
 
-  // Main high-performance render loop
-  useEffect(() => {
-    let animId: number;
+  // Pure single-frame renderer (no GPU-readback ctx.filter, no Skia black-screen color-burn!)
+  const drawFrame = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
 
-    const render = () => {
-      const canvas = canvasRef.current;
-      const activeVideo = getActiveVideo();
-      const secVideo = getSecondaryVideo();
-      const primaryVideo = activeVideo || videoRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-      if (!canvas) {
-        animId = requestAnimationFrame(render);
-        return;
-      }
+    const activeVideo = getActiveVideo();
+    const secVideo = getSecondaryVideo();
+    const primaryVideo = activeVideo || videoRef.current;
 
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) {
-        animId = requestAnimationFrame(render);
-        return;
-      }
+    const { width, height } = getCanvasDimensions();
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
 
-      const { width, height } = getCanvasDimensions();
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
+    const currTime = currentTimeRef.current;
 
-      const currTime = currentTimeRef.current;
+    // Check zoom keyframe
+    let currentZoom = 1;
+    const activeZoom = zoomKeyframes.find(
+      (z) => currTime >= z.startSec && currTime <= z.endSec
+    );
+    if (activeZoom) {
+      currentZoom = activeZoom.scale;
+    }
 
-      // Check zoom keyframe
-      let currentZoom = 1;
-      const activeZoom = zoomKeyframes.find(
-        (z) => currTime >= z.startSec && currTime <= z.endSec
-      );
-      if (activeZoom) {
-        currentZoom = activeZoom.scale;
-      }
+    // Solid dark canvas backdrop (safe across all browsers/GPUs without alpha:false bugs)
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.filter = 'none';
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, width, height);
 
-      // Clear canvas
-      ctx.clearRect(0, 0, width, height);
-      ctx.save();
+    ctx.save();
 
-      // Apply zoom if active
-      if (currentZoom !== 1) {
-        ctx.translate(width / 2, height / 2);
-        ctx.scale(currentZoom, currentZoom);
-        ctx.translate(-width / 2, -height / 2);
-      }
+    // Apply zoom if active
+    if (currentZoom !== 1) {
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(currentZoom, currentZoom);
+      ctx.translate(-width / 2, -height / 2);
+    }
 
-      // Apply filter: In Draft mode, filters are applied via CSS on the wrapper to keep canvas draw 100% lag-free
-      if (previewQuality !== 'draft') {
-        const { contrast, saturation, brightness } = filterSettings;
-        const filterParts: string[] = [
-          `contrast(${contrast * 100}%)`,
-          `saturate(${saturation * 100}%)`,
-          `brightness(${brightness * 100}%)`,
-        ];
-        if (filterSettings.filter === 'noir') {
-          filterParts.push('grayscale(100%)');
-        }
-        ctx.filter = filterParts.join(' ');
-      } else {
-        ctx.filter = 'none';
-      }
+    // Determine which source fills Slot 1 and Slot 2 based on swapSlots and Explainer mode
+    const isSwapped = layoutSettings.swapSlots;
+    const vidSlot1 = isSwapped ? secVideo || primaryVideo : primaryVideo;
+    const vidSlot2 = isSwapped ? primaryVideo : secVideo || primaryVideo;
 
-      // Determine which source fills Slot 1 and Slot 2 based on swapSlots and Explainer mode
-      const isSwapped = layoutSettings.swapSlots;
-      const vidSlot1 = isSwapped ? secVideo || primaryVideo : primaryVideo;
-      const vidSlot2 = isSwapped ? primaryVideo : secVideo || primaryVideo;
-
-      const drawSlot = (
-        slotIndex: 1 | 2,
-        dx: number,
-        dy: number,
-        dWidth: number,
-        dHeight: number,
-        roundedRadius = 0
-      ) => {
-        if (isExplainerActive && explainerProject) {
-          // When Explainer is paired in multi-slot layout:
-          // Default (not swapped): Slot 1 = Presenter Video, Slot 2 = AI Motion Explainer Board
-          // Swapped: Slot 1 = AI Motion Explainer Board, Slot 2 = Presenter Video
-          const showBoardHere =
-            (slotIndex === 2 && !isSwapped) || (slotIndex === 1 && isSwapped);
-          if (showBoardHere) {
-            ctx.save();
-            ctx.filter = 'none';
-            renderExplainerBoard(
-              ctx,
-              explainerProject,
-              currTime,
-              dx,
-              dy,
-              dWidth,
-              dHeight,
-              roundedRadius
-            );
-            ctx.restore();
-            return;
-          }
-          drawVideoCover(ctx, primaryVideo, dx, dy, dWidth, dHeight, roundedRadius);
-          return;
-        }
-        drawVideoCover(
-          ctx,
-          slotIndex === 1 ? vidSlot1 : vidSlot2,
-          dx,
-          dy,
-          dWidth,
-          dHeight,
-          roundedRadius
-        );
-      };
-
-      // RENDER TEMPLATE LAYOUTS
-      if (layoutSettings.type === 'split-vertical') {
-        // TOP / BOTTOM SPLIT SCREEN
-        const splitRatio = layoutSettings.splitRatio || 0.5;
-        const splitY = Math.round(height * splitRatio);
-
-        // Top Slot (Slot 1)
-        drawSlot(1, 0, 0, width, splitY);
-
-        // Bottom Slot (Slot 2)
-        drawSlot(2, 0, splitY, width, height - splitY);
-
-        // Neon Divider Bar
-        if (layoutSettings.showDivider) {
+    const drawSlot = (
+      slotIndex: 1 | 2,
+      dx: number,
+      dy: number,
+      dWidth: number,
+      dHeight: number,
+      roundedRadius = 0
+    ) => {
+      if (isExplainerActive && explainerProject) {
+        const showBoardHere =
+          (slotIndex === 2 && !isSwapped) || (slotIndex === 1 && isSwapped);
+        if (showBoardHere) {
           ctx.save();
-          ctx.strokeStyle = layoutSettings.dividerColor || '#06b6d4';
-          ctx.lineWidth = 4;
-          ctx.beginPath();
-          ctx.moveTo(0, splitY);
-          ctx.lineTo(width, splitY);
-          ctx.stroke();
-
-          // Subtle divider center badge
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-          ctx.strokeStyle = '#06b6d4';
-          ctx.lineWidth = 1.5;
-          const badgeW = 90;
-          const badgeH = 20;
-          ctx.beginPath();
-          ctx.roundRect((width - badgeW) / 2, splitY - badgeH / 2, badgeW, badgeH, 6);
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = `bold 10px 'Plus Jakarta Sans', sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(
-            `SPLIT ${Math.round(splitRatio * 100)}:${100 - Math.round(splitRatio * 100)}`,
-            width / 2,
-            splitY
+          ctx.filter = 'none';
+          renderExplainerBoard(
+            ctx,
+            explainerProject,
+            currTime,
+            dx,
+            dy,
+            dWidth,
+            dHeight,
+            roundedRadius
           );
           ctx.restore();
+          return;
         }
-      } else if (layoutSettings.type === 'split-horizontal') {
-        // LEFT / RIGHT SPLIT SCREEN
-        const splitRatio = layoutSettings.splitRatio || 0.5;
-        const splitX = Math.round(width * splitRatio);
+        drawVideoCover(ctx, primaryVideo, dx, dy, dWidth, dHeight, roundedRadius);
+        return;
+      }
+      drawVideoCover(
+        ctx,
+        slotIndex === 1 ? vidSlot1 : vidSlot2,
+        dx,
+        dy,
+        dWidth,
+        dHeight,
+        roundedRadius
+      );
+    };
 
-        // Left Slot (Slot 1)
-        drawSlot(1, 0, 0, splitX, height);
+    // RENDER TEMPLATE LAYOUTS
+    if (layoutSettings.type === 'split-vertical') {
+      const splitRatio = layoutSettings.splitRatio || 0.5;
+      const splitY = Math.round(height * splitRatio);
 
-        // Right Slot (Slot 2)
-        drawSlot(2, splitX, 0, width - splitX, height);
+      drawSlot(1, 0, 0, width, splitY);
+      drawSlot(2, 0, splitY, width, height - splitY);
 
-        // Neon Divider Bar
-        if (layoutSettings.showDivider) {
-          ctx.save();
-          ctx.strokeStyle = layoutSettings.dividerColor || '#06b6d4';
-          ctx.lineWidth = 4;
-          ctx.beginPath();
-          ctx.moveTo(splitX, 0);
-          ctx.lineTo(splitX, height);
-          ctx.stroke();
-          ctx.restore();
-        }
-      } else if (layoutSettings.type === 'pip') {
-        // PICTURE-IN-PICTURE (PIP)
-        // Background (Slot 1)
-        drawSlot(1, 0, 0, width, height);
-
-        // Floating PIP Window (Slot 2)
-        const pipScale = layoutSettings.pipScale || 0.35;
-        const pipW = Math.round(width * pipScale);
-        const pipH = Math.round(pipW * (aspectRatio === '9:16' ? 1.3 : 0.65));
-        const margin = Math.round(width * 0.04);
-
-        let pipX = width - pipW - margin;
-        let pipY = height - pipH - margin - 50;
-
-        switch (layoutSettings.pipPosition) {
-          case 'top-right':
-            pipX = width - pipW - margin;
-            pipY = margin + 45;
-            break;
-          case 'top-left':
-            pipX = margin;
-            pipY = margin + 45;
-            break;
-          case 'bottom-left':
-            pipX = margin;
-            pipY = height - pipH - margin - 50;
-            break;
-          case 'bottom-right':
-            pipX = width - pipW - margin;
-            pipY = height - pipH - margin - 50;
-            break;
-          case 'center':
-            pipX = (width - pipW) / 2;
-            pipY = (height - pipH) / 2;
-            break;
-        }
-
-        // Draw PIP with shadow, rounded clip, and neon border
-        ctx.save();
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
-        ctx.shadowBlur = 18;
-        ctx.shadowOffsetY = 6;
-        ctx.fillStyle = '#000000';
-        ctx.beginPath();
-        ctx.roundRect(pipX, pipY, pipW, pipH, 12);
-        ctx.fill();
-        ctx.restore();
-
-        // Draw PIP Content
-        drawSlot(2, pipX, pipY, pipW, pipH, 12);
-
-        // Draw PIP Border & Badge
+      if (layoutSettings.showDivider) {
         ctx.save();
         ctx.strokeStyle = layoutSettings.dividerColor || '#06b6d4';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.roundRect(pipX, pipY, pipW, pipH, 12);
-        ctx.stroke();
-
-        // Small tag
-        ctx.fillStyle = 'rgba(6, 182, 212, 0.9)';
-        ctx.beginPath();
-        ctx.roundRect(pipX + 8, pipY + 8, 56, 16, 4);
-        ctx.fill();
-        ctx.fillStyle = '#000000';
-        ctx.font = `bold 9px 'Plus Jakarta Sans', sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(isExplainerActive ? 'EXPLAINER' : 'PIP CAM', pipX + 36, pipY + 16);
-        ctx.restore();
-      } else if (layoutSettings.type === 'reaction-frame') {
-        // REACTION FRAME (Top 58% Content, Bottom 42% Reaction)
-        const splitY = Math.round(height * 0.58);
-        drawSlot(1, 0, 0, width, splitY);
-        drawSlot(2, 0, splitY, width, height - splitY);
-
-        // Studio divider line
-        ctx.save();
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, splitY - 14, width, 28);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(0, splitY);
         ctx.lineTo(width, splitY);
         ctx.stroke();
 
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.strokeStyle = '#06b6d4';
+        ctx.lineWidth = 1.5;
+        const badgeW = 90;
+        const badgeH = 20;
+        ctx.beginPath();
+        ctx.roundRect((width - badgeW) / 2, splitY - badgeH / 2, badgeW, badgeH, 6);
+        ctx.fill();
+        ctx.stroke();
+
         ctx.fillStyle = '#38bdf8';
-        ctx.font = `bold 11px 'Plus Jakarta Sans', sans-serif`;
+        ctx.font = `bold 10px 'Plus Jakarta Sans', sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-          isExplainerActive ? '📊 AI MOTION EXPLAINER & PRESENTER' : '🎙️ REAKSI & ULASAN KONTEN',
+          `SPLIT ${Math.round(splitRatio * 100)}:${100 - Math.round(splitRatio * 100)}`,
           width / 2,
           splitY
         );
         ctx.restore();
-      } else if (isExplainerActive && explainerProject) {
-        // FULLSCREEN AI MOTION EXPLAINER
+      }
+    } else if (layoutSettings.type === 'split-horizontal') {
+      const splitRatio = layoutSettings.splitRatio || 0.5;
+      const splitX = Math.round(width * splitRatio);
+
+      drawSlot(1, 0, 0, splitX, height);
+      drawSlot(2, splitX, 0, width - splitX, height);
+
+      if (layoutSettings.showDivider) {
         ctx.save();
-        ctx.filter = 'none';
-        renderExplainerBoard(ctx, explainerProject, currTime, 0, 0, width, height);
+        ctx.strokeStyle = layoutSettings.dividerColor || '#06b6d4';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(splitX, 0);
+        ctx.lineTo(splitX, height);
+        ctx.stroke();
         ctx.restore();
-      } else {
-        // STANDARD SOLO FULLSCREEN
-        drawVideoCover(ctx, primaryVideo, 0, 0, width, height);
+      }
+    } else if (layoutSettings.type === 'pip') {
+      drawSlot(1, 0, 0, width, height);
+
+      const pipScale = layoutSettings.pipScale || 0.35;
+      const pipW = Math.round(width * pipScale);
+      const pipH = Math.round(pipW * (aspectRatio === '9:16' ? 1.3 : 0.65));
+      const margin = Math.round(width * 0.04);
+
+      let pipX = width - pipW - margin;
+      let pipY = height - pipH - margin - 50;
+
+      switch (layoutSettings.pipPosition) {
+        case 'top-right':
+          pipX = width - pipW - margin;
+          pipY = margin + 45;
+          break;
+        case 'top-left':
+          pipX = margin;
+          pipY = margin + 45;
+          break;
+        case 'bottom-left':
+          pipX = margin;
+          pipY = height - pipH - margin - 50;
+          break;
+        case 'bottom-right':
+          pipX = width - pipW - margin;
+          pipY = height - pipH - margin - 50;
+          break;
+        case 'center':
+          pipX = (width - pipW) / 2;
+          pipY = (height - pipH) / 2;
+          break;
       }
 
-      // Reset filter
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      ctx.roundRect(pipX, pipY, pipW, pipH, 12);
+      ctx.fill();
+      ctx.restore();
+
+      drawSlot(2, pipX, pipY, pipW, pipH, 12);
+
+      ctx.save();
+      ctx.strokeStyle = layoutSettings.dividerColor || '#06b6d4';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(pipX, pipY, pipW, pipH, 12);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(6, 182, 212, 0.9)';
+      ctx.beginPath();
+      ctx.roundRect(pipX + 8, pipY + 8, 56, 16, 4);
+      ctx.fill();
+      ctx.fillStyle = '#000000';
+      ctx.font = `bold 9px 'Plus Jakarta Sans', sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isExplainerActive ? 'EXPLAINER' : 'PIP CAM', pipX + 36, pipY + 16);
+      ctx.restore();
+    } else if (layoutSettings.type === 'reaction-frame') {
+      const splitY = Math.round(height * 0.58);
+      drawSlot(1, 0, 0, width, splitY);
+      drawSlot(2, 0, splitY, width, height - splitY);
+
+      ctx.save();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, splitY - 14, width, 28);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, splitY);
+      ctx.lineTo(width, splitY);
+      ctx.stroke();
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = `bold 11px 'Plus Jakarta Sans', sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        isExplainerActive ? 'AI MOTION EXPLAINER & PRESENTER' : 'REAKSI & ULASAN KONTEN',
+        width / 2,
+        splitY
+      );
+      ctx.restore();
+    } else if (isExplainerActive && explainerProject) {
+      ctx.save();
       ctx.filter = 'none';
+      renderExplainerBoard(ctx, explainerProject, currTime, 0, 0, width, height);
+      ctx.restore();
+    } else {
+      drawVideoCover(ctx, primaryVideo, 0, 0, width, height);
+    }
 
-      // Specialized visual tints (only active in normal and high quality)
-      if (previewQuality !== 'draft') {
-        if (filterSettings.filter === 'cinematic-teal') {
-          ctx.fillStyle = 'rgba(6, 182, 212, 0.10)';
-          ctx.globalCompositeOperation = 'color-burn';
-          ctx.fillRect(0, 0, width, height);
-          ctx.globalCompositeOperation = 'source-over';
-        } else if (filterSettings.filter === 'cyberpunk') {
-          ctx.fillStyle = 'rgba(168, 85, 247, 0.14)';
-          ctx.globalCompositeOperation = 'overlay';
-          ctx.fillRect(0, 0, width, height);
-          ctx.globalCompositeOperation = 'source-over';
-        } else if (filterSettings.filter === 'vintage') {
-          ctx.fillStyle = 'rgba(251, 191, 36, 0.12)';
-          ctx.globalCompositeOperation = 'multiply';
-          ctx.fillRect(0, 0, width, height);
-          ctx.globalCompositeOperation = 'source-over';
-        }
+    // Safe translucent color-grading tints (source-over only — never triggers Skia black-screen bug!)
+    if (!isExplainerActive || layoutSettings.type !== 'solo') {
+      ctx.globalCompositeOperation = 'source-over';
+      if (filterSettings.filter === 'cinematic-teal') {
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.06)';
+        ctx.fillRect(0, 0, width, height);
+      } else if (filterSettings.filter === 'cyberpunk') {
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.11)';
+        ctx.fillRect(0, 0, width, height);
+      } else if (filterSettings.filter === 'vintage') {
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.09)';
+        ctx.fillRect(0, 0, width, height);
+      } else if (filterSettings.filter === 'warm') {
+        ctx.fillStyle = 'rgba(251, 146, 60, 0.08)';
+        ctx.fillRect(0, 0, width, height);
+      }
 
-        // Vignette effect
-        if (filterSettings.vignette > 0) {
-          const radius = Math.max(width, height) * 0.7;
-          const radial = ctx.createRadialGradient(
-            width / 2,
-            height / 2,
-            radius * 0.4,
-            width / 2,
-            height / 2,
-            radius
-          );
-          radial.addColorStop(0, 'rgba(0,0,0,0)');
-          radial.addColorStop(1, `rgba(0,0,0,${filterSettings.vignette})`);
-          ctx.fillStyle = radial;
+      // Vignette effect
+      if (filterSettings.vignette > 0) {
+        const radius = Math.max(width, height) * 0.72;
+        const radial = ctx.createRadialGradient(
+          width / 2,
+          height / 2,
+          radius * 0.42,
+          width / 2,
+          height / 2,
+          radius
+        );
+        radial.addColorStop(0, 'rgba(0,0,0,0)');
+        radial.addColorStop(1, `rgba(0,0,0,${Math.min(0.75, filterSettings.vignette)})`);
+        ctx.fillStyle = radial;
+        ctx.fillRect(0, 0, width, height);
+      }
+    }
+
+    ctx.restore();
+
+    // LAYER 2: B-ROLL OVERLAYS
+    const activeBroll = brolls.find(
+      (b) => currTime >= b.startSec && currTime <= b.startSec + b.duration
+    );
+
+    const nextBrollTitle = activeBroll ? activeBroll.title : null;
+    if (lastBrollTitleRef.current !== nextBrollTitle) {
+      lastBrollTitleRef.current = nextBrollTitle;
+      setActiveBrollTitle(nextBrollTitle);
+    }
+
+    if (activeBroll) {
+      ctx.save();
+
+      if (activeBroll.type === 'documentary' && activeBroll.motionGraphic) {
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        const localTime = Math.max(0, currTime - activeBroll.startSec);
+        const customImg = activeBroll.motionGraphic.imageUrl
+          ? loadedImages.get(activeBroll.motionGraphic.imageUrl) || null
+          : null;
+        renderDocumentaryBroll(
+          ctx,
+          activeBroll.motionGraphic,
+          localTime,
+          Math.max(0.5, activeBroll.duration),
+          width,
+          height,
+          customImg
+        );
+      } else {
+        ctx.globalAlpha = activeBroll.opacity || 0.9;
+        ctx.globalCompositeOperation = activeBroll.blendMode || 'source-over';
+
+        if (activeBroll.type === 'image' && loadedImages.has(activeBroll.url)) {
+          const img = loadedImages.get(activeBroll.url)!;
+          const hRatio = width / img.width;
+          const vRatio = height / img.height;
+          const ratio = Math.max(hRatio, vRatio);
+          const shiftX = (width - img.width * ratio) / 2;
+          const shiftY = (height - img.height * ratio) / 2;
+          ctx.drawImage(img, shiftX, shiftY, img.width * ratio, img.height * ratio);
+        } else {
+          const bGrad = ctx.createLinearGradient(0, 0, width, height);
+          bGrad.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
+          bGrad.addColorStop(1, 'rgba(30, 27, 75, 0.95)');
+          ctx.fillStyle = bGrad;
           ctx.fillRect(0, 0, width, height);
+
+          ctx.fillStyle = '#38bdf8';
+          ctx.font = `bold ${Math.round(width * 0.045)}px 'Plus Jakarta Sans', sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(`[ AI B-ROLL: ${activeBroll.title.toUpperCase()} ]`, width / 2, height / 2);
         }
       }
 
       ctx.restore();
+    }
 
-      // LAYER 2: B-ROLL OVERLAYS
-      const activeBroll = brolls.find(
-        (b) => currTime >= b.startSec && currTime <= b.startSec + b.duration
+    // LAYER 3: RESPONSIVE WRAPPED CAPTIONS (Zero clipping & safe bottom margin)
+    const activeCap = captions.find(
+      (c) => currTime >= c.startSec && currTime <= c.endSec
+    );
+
+    if (activeCap) {
+      ctx.save();
+
+      const isClean = activeCap.style === 'clean-minimal';
+      const baseUnit = Math.min(width, height);
+      const fontSize = Math.max(
+        14,
+        Math.round(
+          isClean
+            ? baseUnit * (aspectRatio === '9:16' ? 0.044 : 0.042)
+            : baseUnit * 0.056
+        )
       );
+      ctx.font = `${isClean ? 700 : 900} ${fontSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-      if (activeBroll) {
-        setActiveBrollTitle(activeBroll.title);
-        ctx.save();
-
-        if (activeBroll.type === 'documentary' && activeBroll.motionGraphic) {
-          ctx.globalAlpha = 1;
-          ctx.globalCompositeOperation = 'source-over';
-          const localTime = Math.max(0, currTime - activeBroll.startSec);
-          const customImg = activeBroll.motionGraphic.imageUrl
-            ? loadedImages.get(activeBroll.motionGraphic.imageUrl) || null
-            : null;
-          renderDocumentaryBroll(
-            ctx,
-            activeBroll.motionGraphic,
-            localTime,
-            Math.max(0.5, activeBroll.duration),
-            width,
-            height,
-            customImg
-          );
+      const maxCapWidth = width * 0.84;
+      const words = activeCap.text.trim().split(/\s+/);
+      const capLines: string[] = [];
+      let lineBuf = '';
+      for (const w of words) {
+        const test = lineBuf ? `${lineBuf} ${w}` : w;
+        if (ctx.measureText(test).width <= maxCapWidth) {
+          lineBuf = test;
         } else {
-          ctx.globalAlpha = activeBroll.opacity || 0.9;
-          ctx.globalCompositeOperation = activeBroll.blendMode || 'source-over';
-
-          if (activeBroll.type === 'image' && loadedImages.has(activeBroll.url)) {
-            const img = loadedImages.get(activeBroll.url)!;
-            const hRatio = width / img.width;
-            const vRatio = height / img.height;
-            const ratio = Math.max(hRatio, vRatio);
-            const shiftX = (width - img.width * ratio) / 2;
-            const shiftY = (height - img.height * ratio) / 2;
-            ctx.drawImage(img, shiftX, shiftY, img.width * ratio, img.height * ratio);
-          } else {
-            // Animated procedural AI B-roll card
-            const bGrad = ctx.createLinearGradient(0, 0, width, height);
-            bGrad.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
-            bGrad.addColorStop(1, 'rgba(30, 27, 75, 0.95)');
-            ctx.fillStyle = bGrad;
-            ctx.fillRect(0, 0, width, height);
-
-            ctx.fillStyle = '#38bdf8';
-            ctx.font = `bold ${Math.round(width * 0.045)}px 'Plus Jakarta Sans', sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.fillText(`[ AI B-ROLL: ${activeBroll.title.toUpperCase()} ]`, width / 2, height / 2);
-          }
+          if (lineBuf) capLines.push(lineBuf);
+          lineBuf = w;
         }
-
-        ctx.restore();
-      } else {
-        setActiveBrollTitle(null);
       }
+      if (lineBuf) capLines.push(lineBuf);
+      const displayLines = capLines.slice(0, 2);
 
-      // LAYER 3: RESPONSIVE WRAPPED CAPTIONS (Zero clipping & safe bottom margin)
-      const activeCap = captions.find(
-        (c) => currTime >= c.startSec && currTime <= c.endSec
+      const maxMeasuredLineW = displayLines.reduce(
+        (max, l) => Math.max(max, ctx.measureText(l).width),
+        0
       );
+      const lineHeight = fontSize * 1.28;
+      const boxPadX = fontSize * 0.8;
+      const boxPadY = fontSize * 0.42;
+      const boxW = Math.min(width * 0.92, maxMeasuredLineW + boxPadX * 2);
+      const boxH = displayLines.length * lineHeight + boxPadY * 2;
 
-      if (activeCap) {
-        setActiveCaptionText(activeCap.text);
+      const capY = isExplainerActive
+        ? height - boxH / 2 - Math.round(height * 0.045)
+        : aspectRatio === '9:16'
+        ? height * 0.74
+        : height * 0.85;
+
+      ctx.translate(width / 2, capY);
+
+      ctx.fillStyle = isClean ? 'rgba(6, 12, 24, 0.88)' : 'rgba(0, 0, 0, 0.85)';
+      ctx.beginPath();
+      ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 12);
+      ctx.fill();
+
+      ctx.strokeStyle = isClean
+        ? `${activeCap.color || '#38bdf8'}aa`
+        : activeCap.color || '#FACC15';
+      ctx.lineWidth = isClean ? 2 : 3.2;
+      ctx.stroke();
+
+      const firstLineY = -((displayLines.length - 1) * lineHeight) / 2;
+      displayLines.forEach((line, idx) => {
+        const ly = firstLineY + idx * lineHeight;
+        if (!isClean) {
+          ctx.strokeStyle = '#000000';
+          ctx.lineWidth = fontSize * 0.14;
+          ctx.lineJoin = 'round';
+          ctx.strokeText(line, 0, ly);
+        }
+        ctx.fillStyle = isClean ? '#f8fafc' : activeCap.color || '#FACC15';
+        ctx.fillText(line, 0, ly);
+      });
+
+      ctx.restore();
+    }
+
+    // LAYER 4: STICKERS
+    stickers.forEach((st) => {
+      if (currTime >= st.startSec && currTime <= st.endSec) {
         ctx.save();
+        const stX = (width * st.xPercent) / 100;
+        const stY = (height * st.yPercent) / 100;
 
-        const isClean = activeCap.style === 'clean-minimal';
-        const baseUnit = Math.min(width, height);
-        const fontSize = Math.max(
-          16,
-          Math.round(
-            isClean
-              ? baseUnit * (aspectRatio === '9:16' ? 0.044 : 0.042)
-              : baseUnit * 0.056
-          )
-        );
-        ctx.font = `${isClean ? 700 : 900} ${fontSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+        ctx.fillStyle = '#ef4444';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.font = `bold 20px 'Plus Jakarta Sans', sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        // Word wrap inside safe 84% canvas width (max 2 lines)
-        const maxCapWidth = width * 0.84;
-        const words = activeCap.text.trim().split(/\s+/);
-        const capLines: string[] = [];
-        let lineBuf = '';
-        for (const w of words) {
-          const test = lineBuf ? `${lineBuf} ${w}` : w;
-          if (ctx.measureText(test).width <= maxCapWidth) {
-            lineBuf = test;
-          } else {
-            if (lineBuf) capLines.push(lineBuf);
-            lineBuf = w;
-          }
-        }
-        if (lineBuf) capLines.push(lineBuf);
-        const displayLines = capLines.slice(0, 2);
-
-        const maxMeasuredLineW = displayLines.reduce(
-          (max, l) => Math.max(max, ctx.measureText(l).width),
-          0
-        );
-        const lineHeight = fontSize * 1.28;
-        const boxPadX = fontSize * 0.8;
-        const boxPadY = fontSize * 0.42;
-        const boxW = Math.min(width * 0.92, maxMeasuredLineW + boxPadX * 2);
-        const boxH = displayLines.length * lineHeight + boxPadY * 2;
-
-        // Safe lower-third position that stays below Explainer cards
-        const capY =
-          isExplainerActive
-            ? height - boxH / 2 - Math.round(height * 0.045)
-            : aspectRatio === '9:16'
-            ? height * 0.74
-            : height * 0.85;
-
-        ctx.translate(width / 2, capY);
-
-        // Clean studio pill background
-        ctx.fillStyle = isClean ? 'rgba(6, 12, 24, 0.88)' : 'rgba(0, 0, 0, 0.85)';
+        const sWidth = ctx.measureText(st.text).width + 24;
         ctx.beginPath();
-        ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 12);
+        ctx.roundRect(stX - sWidth / 2, stY - 18, sWidth, 36, 8);
         ctx.fill();
-
-        ctx.strokeStyle = isClean
-          ? `${activeCap.color || '#38bdf8'}aa`
-          : activeCap.color || '#FACC15';
-        ctx.lineWidth = isClean ? 2 : 3.2;
         ctx.stroke();
 
-        // Draw each wrapped line centered inside box
-        const firstLineY = -((displayLines.length - 1) * lineHeight) / 2;
-        displayLines.forEach((line, idx) => {
-          const ly = firstLineY + idx * lineHeight;
-          if (!isClean) {
-            ctx.strokeStyle = '#000000';
-            ctx.lineWidth = fontSize * 0.14;
-            ctx.lineJoin = 'round';
-            ctx.strokeText(line, 0, ly);
-          }
-          ctx.fillStyle = isClean ? '#f8fafc' : activeCap.color || '#FACC15';
-          ctx.fillText(line, 0, ly);
-        });
-
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(st.text, stX, stY);
         ctx.restore();
-      } else {
-        setActiveCaptionText(null);
       }
-
-      // LAYER 4: STICKERS
-      stickers.forEach((st) => {
-        if (currTime >= st.startSec && currTime <= st.endSec) {
-          ctx.save();
-          const stX = (width * st.xPercent) / 100;
-          const stY = (height * st.yPercent) / 100;
-
-          ctx.fillStyle = '#ef4444';
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2.5;
-          ctx.font = `bold 20px 'Plus Jakarta Sans', sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-
-          const sWidth = ctx.measureText(st.text).width + 24;
-          ctx.beginPath();
-          ctx.roundRect(stX - sWidth / 2, stY - 18, sWidth, 36, 8);
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = '#ffffff';
-          ctx.fillText(st.text, stX, stY);
-          ctx.restore();
-        }
-      });
-
-      animId = requestAnimationFrame(render);
-    };
-
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
+    });
   }, [
     aspectRatio,
-    previewQuality,
     filterSettings,
     layoutSettings,
     captions,
@@ -1041,16 +1021,138 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     videoRef,
   ]);
 
+  // Keep drawFrameRef always pointing to the latest closure
+  drawFrameRef.current = drawFrame;
+
+  // Render immediately whenever paused state, quality, aspect ratio, filter, or overlays change
+  useEffect(() => {
+    drawFrame();
+  }, [drawFrame, previewQuality, videoUrl, clipsToUse]);
+
+  // Unified stutter-free playback & canvas render loop (ONLY runs while isPlaying === true!)
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    let lastTimestamp = performance.now();
+    let frameId: number;
+    const uiThrottleMs = previewQuality === 'draft' ? 75 : 55;
+
+    const tick = (now: number) => {
+      const deltaSec = Math.min(0.1, Math.max(0, (now - lastTimestamp) / 1000));
+      lastTimestamp = now;
+
+      const expAudio = audioRef.current;
+      let nextTime = currentTimeRef.current;
+
+      if (
+        isExplainerActive &&
+        explainerProject?.audioUrl &&
+        expAudio &&
+        !expAudio.paused &&
+        !expAudio.ended &&
+        expAudio.currentTime > 0
+      ) {
+        // Lock timeline to AI Explainer voiceover clock
+        nextTime = expAudio.currentTime;
+      } else if (!(isExplainerActive && layoutSettings.type === 'solo')) {
+        // Lock timeline to hardware-decoded <video> element clock — ZERO mid-playback seek fights!
+        const { clip, index } = findClipAtTime(currentTimeRef.current);
+        const vid = getVideoForClip(clip);
+        const speed = clip.speed || 1;
+
+        if (vid && !vid.paused && !vid.ended && vid.readyState >= 2) {
+          const derivedTime =
+            clip.startSec + (vid.currentTime - (clip.sourceStartSec || 0)) / speed;
+          // Guard against brief stale video currentTime right after clip switch
+          if (derivedTime >= clip.startSec - 0.15) {
+            nextTime = Math.max(clip.startSec, derivedTime);
+          } else {
+            nextTime = currentTimeRef.current + deltaSec;
+          }
+
+          // Smooth multi-clip boundary handover
+          const clipEnd = clip.startSec + clip.duration;
+          if (nextTime >= clipEnd - 0.035 && index + 1 < clipsToUse.length) {
+            const nextClip = clipsToUse[index + 1];
+            const nextVid = getVideoForClip(nextClip);
+            nextTime = nextClip.startSec;
+            if (nextVid && nextVid !== vid) {
+              vid.pause();
+            }
+            if (nextVid) {
+              nextVid.playbackRate = nextClip.speed || 1;
+              if (nextVid.readyState >= 1) {
+                try {
+                  nextVid.currentTime = nextClip.sourceStartSec || 0;
+                } catch {
+                  // ignore
+                }
+              }
+              if (nextVid.paused) {
+                nextVid.play().catch(() => {});
+              }
+            }
+            activeClipIdRef.current = nextClip.id;
+          }
+        } else if (vid && vid.ended) {
+          nextTime = currentTimeRef.current + deltaSec;
+        } else {
+          // Video is still buffering; advance softly only if it has no valid source
+          if (!vid || !vid.src) {
+            nextTime = currentTimeRef.current + deltaSec;
+          }
+        }
+      } else {
+        // Explainer without audio
+        nextTime = currentTimeRef.current + deltaSec;
+      }
+
+      if (nextTime >= duration) {
+        currentTimeRef.current = 0;
+        lastEmittedTimeRef.current = 0;
+        onTimeUpdate(0);
+        onTogglePlay();
+        drawFrameRef.current();
+        return;
+      }
+
+      currentTimeRef.current = nextTime;
+
+      // Paint synchronized video + overlays frame
+      drawFrameRef.current();
+
+      // Throttle React timeline/timecode updates so the UI tree never stutters video decode
+      if (now - lastStateUpdateTimeRef.current >= uiThrottleMs) {
+        lastStateUpdateTimeRef.current = now;
+        lastEmittedTimeRef.current = nextTime;
+        onTimeUpdate(nextTime);
+      }
+
+      frameId = requestAnimationFrame(tick);
+    };
+
+    frameId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameId);
+  }, [
+    isPlaying,
+    duration,
+    previewQuality,
+    isExplainerActive,
+    explainerProject?.audioUrl,
+    layoutSettings.type,
+    clipsToUse,
+    findClipAtTime,
+    getVideoForClip,
+    audioRef,
+    onTimeUpdate,
+    onTogglePlay,
+  ]);
+
   // Handle Audio Ducking
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-
-    if (audioDucking) {
-      video.volume = 0.35;
-    } else {
-      video.volume = 1.0;
-    }
+    video.volume = audioDucking ? 0.35 : 1.0;
   }, [audioDucking, videoRef]);
 
   // Handle swapping slots
@@ -1105,11 +1207,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     });
   };
 
-  // CSS Filter string for GPU hardware acceleration in Draft mode
-  const getDraftCssFilter = () => {
-    if (previewQuality !== 'draft') return undefined;
-    const { contrast, saturation, brightness } = filterSettings;
-    return `contrast(${contrast * 100}%) saturate(${saturation * 100}%) brightness(${brightness * 100}%)`;
+  // Hardware-accelerated CSS filter applied uniformly across ALL preview qualities (Draft / 720p / 1080p)
+  const getCanvasCssFilter = (): string | undefined => {
+    if (isExplainerActive && layoutSettings.type === 'solo') return undefined;
+    const { contrast, saturation, brightness, filter } = filterSettings;
+    const parts: string[] = [];
+    if (contrast !== 1) parts.push(`contrast(${Math.round(contrast * 100)}%)`);
+    if (saturation !== 1) parts.push(`saturate(${Math.round(saturation * 100)}%)`);
+    if (brightness !== 1) parts.push(`brightness(${Math.round(brightness * 100)}%)`);
+    if (filter === 'noir') parts.push('grayscale(100%)');
+    return parts.length > 0 ? parts.join(' ') : undefined;
   };
 
   // Compute exact maximum-fit pixel box for the chosen aspect ratio inside the stage (CapCut-style full height)
@@ -1148,17 +1255,22 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${ms}`;
   };
 
+  const isLocalSource = videoUrl.startsWith('blob:') || videoUrl.startsWith('data:');
+
   return (
     <div className="flex flex-col w-full h-full bg-[#16181d] select-none overflow-hidden">
       {/* Hidden Source Video Element (sync engine) */}
       <video
         ref={videoRef}
         src={videoUrl}
-        crossOrigin="anonymous"
+        crossOrigin={isLocalSource ? undefined : 'anonymous'}
         playsInline
+        preload="auto"
         muted={isMuted || (isExplainerActive && Boolean(explainerProject?.audioUrl))}
         onLoadedMetadata={handleLoadedMetadata}
-        onTimeUpdate={handleTimeUpdate}
+        onLoadedData={() => drawFrameRef.current()}
+        onCanPlay={() => drawFrameRef.current()}
+        onSeeked={() => drawFrameRef.current()}
         className="hidden"
       />
 
@@ -1264,7 +1376,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           )}
 
           {/* Quality Selector Dropdown */}
-          <div className="relative">
+          <div ref={qualityMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setIsQualityMenuOpen(!isQualityMenuOpen)}
@@ -1331,7 +1443,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         >
           <canvas
             ref={canvasRef}
-            style={{ filter: getDraftCssFilter() }}
+            style={{ filter: getCanvasCssFilter() }}
             className="w-full h-full object-contain cursor-pointer block"
             onClick={onTogglePlay}
           />
