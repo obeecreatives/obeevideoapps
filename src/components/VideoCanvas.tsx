@@ -18,6 +18,8 @@ import { renderDocumentaryBroll } from '../utils/documentaryBrollRenderer';
 import {
   Play,
   Pause,
+  Rewind,
+  FastForward,
   Volume2,
   VolumeX,
   Sparkles,
@@ -1617,19 +1619,40 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           <span className="text-zinc-400">{formatPlayerTime(duration)}</span>
         </div>
 
-        {/* Center: Play / Pause (matching CapCut center transport button) */}
-        <button
-          type="button"
-          onClick={onTogglePlay}
-          className="w-7 h-7 rounded-md hover:bg-zinc-800 text-zinc-100 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-          title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
-        >
-          {isPlaying ? (
-            <Pause className="w-4 h-4 fill-current" />
-          ) : (
-            <Play className="w-4 h-4 fill-current translate-x-[1px]" />
-          )}
-        </button>
+        {/* Center: Rewind / Play-Pause / FastForward (matching CapCut center transport bar) */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => onTimeUpdate(Math.max(0, Number((currentTime - 5).toFixed(2))))}
+            className="w-7 h-7 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            title="Mundur 5 detik"
+            aria-label="Mundur 5 detik"
+          >
+            <Rewind className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            className="w-8 h-8 rounded-md hover:bg-zinc-800 text-zinc-100 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
+            aria-label={isPlaying ? 'Jeda' : 'Putar'}
+          >
+            {isPlaying ? (
+              <Pause className="w-4 h-4 fill-current" />
+            ) : (
+              <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onTimeUpdate(Math.min(duration || 15, Number((currentTime + 5).toFixed(2))))}
+            className="w-7 h-7 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            title="Maju 5 detik"
+            aria-label="Maju 5 detik"
+          >
+            <FastForward className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         {/* Right: Audio Mute + Aspect Ratio + Quick Default/Vertical Toggle */}
         <div className="flex items-center gap-1.5 shrink-0">

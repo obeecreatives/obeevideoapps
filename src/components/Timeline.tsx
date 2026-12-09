@@ -3,6 +3,8 @@ import {
   Play,
   Pause,
   RotateCcw,
+  Rewind,
+  FastForward,
   Scissors,
   ZoomIn,
   ZoomOut,
@@ -446,17 +448,44 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
   };
 
-  // Start scrubbing playhead (clicking ruler or empty track background)
-  const handleBackgroundMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    onSelectItem(null);
+  // Start scrubbing playhead (clicking/touching ruler, playhead needle, or empty track background)
+  const startScrubAtPointer = (
+    e: React.PointerEvent,
+    options?: { keepSelection?: boolean }
+  ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!options?.keepSelection) {
+      onSelectItem(null);
+    }
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
     setIsScrubbing(true);
     onSeek(clientXToTime(e.clientX));
   };
 
-  // Start moving or edge-trimming a clip
+  const handleBackgroundPointerDown = (e: React.PointerEvent) => {
+    // On touch devices when zoomed in > 100%, allow horizontal pan on empty tracks;
+    // ruler & playhead handle ALWAYS scrub directly.
+    if (e.pointerType === 'touch' && zoomLevel > 1) {
+      onSelectItem(null);
+      onSeek(clientXToTime(e.clientX));
+      return;
+    }
+    startScrubAtPointer(e);
+  };
+
+  const handlePlayheadPointerDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    startScrubAtPointer(e, { keepSelection: true });
+  };
+
+  // Start moving or edge-trimming a clip (works with mouse, touch, and stylus)
   const startClipDrag = (
-    e: React.MouseEvent,
+    e: React.PointerEvent,
     track: 'script' | 'broll' | 'caption' | 'video',
     id: string,
     mode: 'move' | 'trim-left' | 'trim-right',
@@ -466,8 +495,13 @@ export const Timeline: React.FC<TimelineProps> = ({
     origSourceDuration = origDuration
   ) => {
     e.stopPropagation();
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
-    if (e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
 
     onSelectItem({ track, id });
     dragCommittedRef.current = false;
@@ -483,11 +517,11 @@ export const Timeline: React.FC<TimelineProps> = ({
     });
   };
 
-  // Global mousemove / mouseup listeners for smooth scrubbing, dragging, and trimming
+  // Global pointermove / pointerup listeners for smooth mouse & mobile touch scrubbing, dragging, and trimming
   useEffect(() => {
     if (!isScrubbing && !dragState) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handlePointerMove = (e: PointerEvent) => {
       if (isScrubbing) {
         onSeek(clientXToTime(e.clientX));
         return;
@@ -692,17 +726,20 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
     };
 
-    const handleMouseUp = () => {
+    const handlePointerUp = () => {
       setIsScrubbing(false);
       setDragState(null);
       setDragTooltip(null);
+      dragCommittedRef.current = false;
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, [
     isScrubbing,
@@ -890,21 +927,32 @@ export const Timeline: React.FC<TimelineProps> = ({
           </button>
         </div>
 
-        {/* Center: Play Controls + Timecode + Live Drag/Selection Info */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Center: Play / Rewind / FastForward Controls + Timecode + Live Drag/Selection Info */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onSeek(0)}
-            className="p-1 rounded bg-[#1c1f26] hover:bg-zinc-700 text-zinc-300 hover:text-white cursor-pointer"
+            className="p-1.5 rounded bg-[#1c1f26] hover:bg-zinc-700 text-zinc-300 hover:text-white cursor-pointer transition-colors"
             title="Ke awal (00:00)"
+            aria-label="Ke awal"
           >
             <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onSeek(Math.max(0, Number((currentTime - 5).toFixed(2))))}
+            className="p-1.5 rounded bg-[#1c1f26] hover:bg-zinc-700 text-zinc-200 hover:text-cyan-300 cursor-pointer transition-colors"
+            title="Mundur 5 detik"
+            aria-label="Mundur 5 detik"
+          >
+            <Rewind className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={onTogglePlay}
             className="w-7 h-7 rounded bg-cyan-400 hover:bg-cyan-300 text-black flex items-center justify-center transition-colors cursor-pointer"
             title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
+            aria-label={isPlaying ? 'Jeda' : 'Putar'}
           >
             {isPlaying ? (
               <Pause className="w-3.5 h-3.5 fill-black" />
@@ -912,7 +960,16 @@ export const Timeline: React.FC<TimelineProps> = ({
               <Play className="w-3.5 h-3.5 fill-black translate-x-[0.5px]" />
             )}
           </button>
-          <div className="font-mono tabular-nums text-xs flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onSeek(Math.min(totalDuration, Number((currentTime + 5).toFixed(2))))}
+            className="p-1.5 rounded bg-[#1c1f26] hover:bg-zinc-700 text-zinc-200 hover:text-cyan-300 cursor-pointer transition-colors"
+            title="Maju 5 detik"
+            aria-label="Maju 5 detik"
+          >
+            <FastForward className="w-3.5 h-3.5" />
+          </button>
+          <div className="font-mono tabular-nums text-xs flex items-center gap-1 ml-0.5">
             <span className="text-cyan-400 font-semibold">{formatTime(currentTime)}</span>
             <span className="text-zinc-600">/</span>
             <span className="text-zinc-400">{formatTime(totalDuration)}</span>
@@ -1003,7 +1060,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         <div className="flex min-h-full w-full">
           {/* Track Headers (with quick + add buttons) */}
           <div className="w-24 sm:w-28 shrink-0 bg-[#111318] border-r border-zinc-800/90 flex flex-col text-[11px] text-zinc-400">
-            <div className="h-5 border-b border-zinc-800/70 px-2.5 flex items-center font-mono text-zinc-500 text-[10px]">
+            <div className="h-6 border-b border-zinc-800/70 px-2.5 flex items-center font-mono text-zinc-500 text-[10px]">
               Time
             </div>
             {/* Script Track Header */}
@@ -1130,12 +1187,18 @@ export const Timeline: React.FC<TimelineProps> = ({
           >
             <div
               ref={trackContentRef}
-              onMouseDown={handleBackgroundMouseDown}
-              className="relative min-h-full min-w-full cursor-default"
+              onPointerDown={handleBackgroundPointerDown}
+              className={`relative min-h-full min-w-full cursor-default ${
+                zoomLevel <= 1 ? 'touch-none' : ''
+              }`}
               style={{ width: `${zoomLevel * 100}%` }}
             >
-              {/* Ruler (click/drag to scrub playhead) */}
-              <div className="h-5 w-full border-b border-zinc-800/80 bg-[#111318] relative cursor-pointer">
+              {/* Ruler (click/touch-drag to scrub playhead smoothly on mobile & desktop) */}
+              <div
+                onPointerDown={handlePlayheadPointerDown}
+                className="h-6 w-full border-b border-zinc-800/80 bg-[#111318] relative cursor-ew-resize touch-none"
+                title="Geser kiri/kanan untuk memindahkan garis waktu"
+              >
                 {ticks.map((t) => (
                   <div
                     key={t}
@@ -1165,7 +1228,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   return (
                     <div
                       key={sc.id}
-                      onMouseDown={(e) =>
+                      onPointerDown={(e) =>
                         startClipDrag(e, 'script', sc.id, 'move', sc.startSec, scDur)
                       }
                       onDoubleClick={(e) => {
@@ -1185,7 +1248,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     >
                       {/* Left Trim Handle */}
                       <div
-                        onMouseDown={(e) =>
+                        onPointerDown={(e) =>
                           startClipDrag(e, 'script', sc.id, 'trim-left', sc.startSec, scDur)
                         }
                         className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
@@ -1202,7 +1265,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {onEditScript && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onEditScript(sc);
@@ -1216,7 +1279,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {onDeleteScript && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onDeleteScript(sc.id);
@@ -1231,7 +1294,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
                       {/* Right Trim Handle */}
                       <div
-                        onMouseDown={(e) =>
+                        onPointerDown={(e) =>
                           startClipDrag(e, 'script', sc.id, 'trim-right', sc.startSec, scDur)
                         }
                         className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
@@ -1262,7 +1325,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   return (
                     <div
                       key={cap.id}
-                      onMouseDown={(e) =>
+                      onPointerDown={(e) =>
                         startClipDrag(e, 'caption', cap.id, 'move', cap.startSec, capDur)
                       }
                       onDoubleClick={(e) => {
@@ -1282,7 +1345,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     >
                       {/* Left Trim Handle */}
                       <div
-                        onMouseDown={(e) =>
+                        onPointerDown={(e) =>
                           startClipDrag(e, 'caption', cap.id, 'trim-left', cap.startSec, capDur)
                         }
                         className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
@@ -1301,7 +1364,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {onEditCaption && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onEditCaption(cap);
@@ -1315,7 +1378,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {onDeleteCaption && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onDeleteCaption(cap.id);
@@ -1330,7 +1393,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
                       {/* Right Trim Handle */}
                       <div
-                        onMouseDown={(e) =>
+                        onPointerDown={(e) =>
                           startClipDrag(e, 'caption', cap.id, 'trim-right', cap.startSec, capDur)
                         }
                         className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
@@ -1363,7 +1426,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   return (
                     <div
                       key={b.id}
-                      onMouseDown={(e) =>
+                      onPointerDown={(e) =>
                         startClipDrag(e, 'broll', b.id, 'move', b.startSec, b.duration)
                       }
                       onDoubleClick={(e) => {
@@ -1389,7 +1452,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     >
                       {/* Left Trim Handle */}
                       <div
-                        onMouseDown={(e) =>
+                        onPointerDown={(e) =>
                           startClipDrag(e, 'broll', b.id, 'trim-left', b.startSec, b.duration)
                         }
                         className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
@@ -1408,7 +1471,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {onEditBroll && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onEditBroll(b);
@@ -1422,7 +1485,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {onDeleteBroll && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onDeleteBroll(b.id);
@@ -1437,7 +1500,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
                       {/* Right Trim Handle */}
                       <div
-                        onMouseDown={(e) =>
+                        onPointerDown={(e) =>
                           startClipDrag(e, 'broll', b.id, 'trim-right', b.startSec, b.duration)
                         }
                         className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
@@ -1470,10 +1533,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                     return (
                       <div
                         key={clip.id}
-                        onMouseDown={(e) => {
+                        onPointerDown={(e) => {
                           e.stopPropagation();
                           onSelectItem({ track: 'video', id: clip.id });
-                          onSeek(clientXToTime(e.clientX));
+                          if (e.pointerType !== 'touch' || zoomLevel <= 1) {
+                            startScrubAtPointer(e, { keepSelection: true });
+                          } else {
+                            onSeek(clientXToTime(e.clientX));
+                          }
                         }}
                         className={`absolute top-1 bottom-1 rounded border px-2.5 flex items-center justify-between overflow-hidden group cursor-pointer transition-colors ${
                           isSelected
@@ -1488,7 +1555,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                       >
                         {/* Left Trim Handle */}
                         <div
-                          onMouseDown={(e) =>
+                          onPointerDown={(e) =>
                             startClipDrag(
                               e,
                               'video',
@@ -1519,7 +1586,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {videoClips.length > 1 && onDeleteClip && (
                           <button
                             type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
                               onDeleteClip(clip.id);
@@ -1533,7 +1600,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
                         {/* Right Trim Handle */}
                         <div
-                          onMouseDown={(e) =>
+                          onPointerDown={(e) =>
                             startClipDrag(
                               e,
                               'video',
@@ -1566,7 +1633,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               <div className="h-7 w-full relative">
                 {bgmTrack ? (
                   <div
-                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
                     className={`absolute top-0.5 bottom-0.5 left-0 rounded border flex items-center justify-between gap-2 px-2 text-[10px] transition-colors ${
                       bgmTrack.muted
                         ? 'bg-zinc-900/70 border-zinc-700/60 text-zinc-400'
@@ -1632,7 +1699,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => bgmFileInputRef.current?.click()}
                     className="absolute inset-0.5 rounded bg-emerald-950/20 hover:bg-emerald-950/40 border border-dashed border-emerald-800/45 hover:border-emerald-500/60 flex items-center justify-between px-2.5 text-[10px] text-zinc-400 hover:text-emerald-300 transition-colors cursor-pointer"
                     title="Klik untuk mengimpor file musik latar MP3/WAV ke Track A1 Audio"
@@ -1662,12 +1729,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                 </div>
               )}
 
-              {/* CapCut-style Vertical Playhead */}
+              {/* CapCut-style Draggable Vertical Playhead (Wide Touch Target for Mobile + Precision Line) */}
               <div
-                className="absolute top-0 bottom-0 w-[2px] bg-white z-30 pointer-events-none"
+                onPointerDown={handlePlayheadPointerDown}
+                className="absolute top-0 bottom-0 w-7 -ml-[14px] z-30 flex flex-col items-center cursor-ew-resize touch-none group"
                 style={{ left: `${playheadPercent}%` }}
+                title="Tarik kiri atau kanan untuk geser posisi video"
               >
-                <div className="w-2.5 h-3 -ml-[4px] bg-white rounded-b-sm shadow" />
+                <div className="w-3.5 h-4 bg-white group-active:bg-cyan-300 rounded-b-md shadow-md border border-zinc-900/40 shrink-0 transition-colors" />
+                <div className="w-[2px] flex-1 bg-white group-active:bg-cyan-300 shadow-[0_0_6px_rgba(255,255,255,0.6)] pointer-events-none" />
               </div>
             </div>
           </div>
