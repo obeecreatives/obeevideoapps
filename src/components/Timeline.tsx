@@ -7,6 +7,7 @@ import {
   ZoomIn,
   ZoomOut,
   Volume2,
+  VolumeX,
   Subtitles,
   Film,
   Layers,
@@ -20,8 +21,11 @@ import {
   ArrowRightToLine,
   Plus,
   Pencil,
+  Music,
+  Repeat,
 } from 'lucide-react';
 import {
+  BgmTrack,
   CaptionItem,
   BrollItem,
   VideoClip,
@@ -43,6 +47,7 @@ interface TimelineProps {
   captions: CaptionItem[];
   brolls: BrollItem[];
   videoClips?: VideoClip[];
+  bgmTrack?: BgmTrack | null;
   audioDucking: boolean;
   selectedItem: TimelineSelection | null;
   activeDragKind?: LibraryDragPayload['kind'] | null;
@@ -72,6 +77,9 @@ interface TimelineProps {
   onDeleteBroll?: (id: string) => void;
   onDeleteCaption?: (id: string) => void;
   onDeleteClip?: (id: string) => void;
+  onUploadBgm?: (file: File) => void;
+  onUpdateBgm?: (updated: BgmTrack) => void;
+  onRemoveBgm?: () => void;
   onDropLibraryItem?: (payload: LibraryDragPayload, dropTimeSec: number) => void;
   onLibraryDragEnd?: () => void;
 }
@@ -95,6 +103,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   captions,
   brolls,
   videoClips = [],
+  bgmTrack = null,
   audioDucking,
   selectedItem,
   activeDragKind = null,
@@ -124,9 +133,13 @@ export const Timeline: React.FC<TimelineProps> = ({
   onDeleteBroll,
   onDeleteCaption,
   onDeleteClip,
+  onUploadBgm,
+  onUpdateBgm,
+  onRemoveBgm,
   onDropLibraryItem,
   onLibraryDragEnd,
 }) => {
+  const bgmFileInputRef = useRef<HTMLInputElement>(null);
   const timelineViewportRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const trackContentRef = useRef<HTMLDivElement>(null);
@@ -1074,9 +1087,36 @@ export const Timeline: React.FC<TimelineProps> = ({
               <span className="truncate">V1 Video</span>
             </div>
             {/* A1 Audio Track Header */}
-            <div className="h-7 px-2 flex items-center gap-1.5 text-zinc-300">
-              <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className="truncate">A1 Audio</span>
+            <div className="h-7 px-2 flex items-center justify-between text-zinc-300">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">A1 Audio</span>
+              </div>
+              {onUploadBgm && (
+                <>
+                  <input
+                    ref={bgmFileInputRef}
+                    type="file"
+                    accept="audio/*,.mp3,.wav,.m4a,.ogg"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        onUploadBgm(f);
+                        e.target.value = '';
+                      }
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => bgmFileInputRef.current?.click()}
+                    className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-emerald-300 cursor-pointer shrink-0"
+                    title={bgmTrack ? 'Ganti musik latar BGM (MP3/WAV)' : 'Impor musik latar BGM (MP3/WAV)'}
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -1522,14 +1562,90 @@ export const Timeline: React.FC<TimelineProps> = ({
                 )}
               </div>
 
-              {/* TRACK 5: A1 AUDIO */}
+              {/* TRACK 5: A1 AUDIO (Real BGM Music Track) */}
               <div className="h-7 w-full relative">
-                <div className="absolute inset-0.5 rounded bg-emerald-950/50 border border-emerald-700/45 flex items-center justify-between px-2.5 text-[10px] text-emerald-300 pointer-events-none">
-                  <span className="truncate">BGM: Synthwave Cyber Pulse</span>
-                  {audioDucking && (
-                    <span className="font-mono text-cyan-300 shrink-0">Ducking -14dB</span>
-                  )}
-                </div>
+                {bgmTrack ? (
+                  <div
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className={`absolute top-0.5 bottom-0.5 left-0 rounded border flex items-center justify-between gap-2 px-2 text-[10px] transition-colors ${
+                      bgmTrack.muted
+                        ? 'bg-zinc-900/70 border-zinc-700/60 text-zinc-400'
+                        : 'bg-emerald-950/60 border-emerald-600/55 text-emerald-200'
+                    }`}
+                    style={{
+                      width: bgmTrack.loop
+                        ? '100%'
+                        : `${Math.min(100, Math.max(8, (bgmTrack.duration / totalDuration) * 100))}%`,
+                    }}
+                    title={`BGM: ${bgmTrack.title} · Volume ${Math.round(bgmTrack.volume * 100)}%`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Music className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span className="truncate font-medium">
+                        {bgmTrack.title}
+                      </span>
+                      <span className="font-mono tabular-nums text-[9px] text-emerald-300/80 shrink-0">
+                        {bgmTrack.muted ? 'MUTE' : `${Math.round(bgmTrack.volume * 100)}%`}
+                      </span>
+                      {bgmTrack.loop && (
+                        <Repeat className="w-2.5 h-2.5 text-emerald-400/80 shrink-0" />
+                      )}
+                      {audioDucking && (
+                        <span className="font-mono text-cyan-300 shrink-0 hidden sm:inline">
+                          Ducking
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onUpdateBgm && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateBgm({ ...bgmTrack, muted: !bgmTrack.muted });
+                          }}
+                          className="p-0.5 rounded hover:bg-zinc-800/80 text-emerald-300 hover:text-white cursor-pointer"
+                          title={bgmTrack.muted ? 'Nyalakan BGM' : 'Bisukan BGM'}
+                        >
+                          {bgmTrack.muted ? (
+                            <VolumeX className="w-3 h-3 text-rose-400" />
+                          ) : (
+                            <Volume2 className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
+                      {onRemoveBgm && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveBgm();
+                          }}
+                          className="p-0.5 rounded hover:bg-zinc-800/80 text-zinc-300 hover:text-rose-400 cursor-pointer"
+                          title="Hapus musik BGM"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={() => bgmFileInputRef.current?.click()}
+                    className="absolute inset-0.5 rounded bg-emerald-950/20 hover:bg-emerald-950/40 border border-dashed border-emerald-800/45 hover:border-emerald-500/60 flex items-center justify-between px-2.5 text-[10px] text-zinc-400 hover:text-emerald-300 transition-colors cursor-pointer"
+                    title="Klik untuk mengimpor file musik latar MP3/WAV ke Track A1 Audio"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Music className="w-3 h-3 text-emerald-500/70 shrink-0" />
+                      <span className="truncate">Klik + untuk impor musik latar BGM (MP3 / WAV)</span>
+                    </span>
+                    {audioDucking && (
+                      <span className="font-mono text-cyan-300 shrink-0">Ducking aktif</span>
+                    )}
+                  </button>
+                )}
               </div>
 
               {/* Live Drop-Zone Guide Line */}

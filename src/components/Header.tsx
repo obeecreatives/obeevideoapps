@@ -16,9 +16,12 @@ import {
   Save,
   Check,
   Loader2,
+  FilePlus2,
+  Trash2,
 } from 'lucide-react';
 import { AspectRatio, SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
+import { getWorkspaceStorageSummary } from '../utils/projectStorage';
 
 export type WorkspaceLayoutMode = 'default' | 'vertical';
 
@@ -36,6 +39,7 @@ interface HeaderProps {
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
   lastSavedLabel?: string;
   onManualSave?: () => void;
+  onResetNewProject?: () => Promise<void> | void;
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
   onOpenRecorder: () => void;
@@ -58,6 +62,7 @@ export const Header: React.FC<HeaderProps> = ({
   saveStatus = 'idle',
   lastSavedLabel = '',
   onManualSave,
+  onResetNewProject,
   onOpenExplainer,
   onOpenDocumentaryBroll,
   onOpenRecorder,
@@ -69,6 +74,36 @@ export const Header: React.FC<HeaderProps> = ({
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [storageInfo, setStorageInfo] = useState<{ totalBytes: number; mediaCount: number }>({
+    totalBytes: 0,
+    mediaCount: 0,
+  });
+
+  const openResetDialog = async () => {
+    setIsMobileMenuOpen(false);
+    setShowResetModal(true);
+    const summary = await getWorkspaceStorageSummary();
+    setStorageInfo(summary);
+  };
+
+  const handleConfirmReset = async () => {
+    if (!onResetNewProject || isResetting) return;
+    setIsResetting(true);
+    try {
+      await onResetNewProject();
+      setShowResetModal(false);
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
+  const formatMb = (bytes: number) => {
+    if (!bytes || bytes <= 0) return '0 MB';
+    const mb = bytes / (1024 * 1024);
+    return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
 
   useEffect(() => {
     const handler = (e: any) => {
@@ -242,6 +277,18 @@ export const Header: React.FC<HeaderProps> = ({
             <option value="1:1" className="bg-zinc-900 text-zinc-100">1:1</option>
             <option value="4:5" className="bg-zinc-900 text-zinc-100">4:5</option>
           </select>
+
+          {onResetNewProject && (
+            <button
+              type="button"
+              onClick={openResetDialog}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181a1f] hover:bg-[#242832] border border-zinc-800 text-zinc-300 hover:text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Mulai proyek baru & bersihkan cache penyimpanan lokal browser"
+            >
+              <FilePlus2 className="w-3.5 h-3.5 text-zinc-400" />
+              <span className="hidden xl:inline">Baru</span>
+            </button>
+          )}
 
           {onManualSave && (
             <button
@@ -463,7 +510,17 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </div>
 
-            <div className="pt-1">
+            <div className="pt-1 space-y-2">
+              {onResetNewProject && (
+                <button
+                  type="button"
+                  onClick={openResetDialog}
+                  className="w-full flex items-center justify-center gap-2 p-2.5 rounded-xl bg-rose-950/30 hover:bg-rose-950/50 border border-rose-800/40 text-xs text-rose-300 font-semibold transition-colors cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <span>Proyek Baru & Bersihkan Cache Lokal</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -527,6 +584,82 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       )}
+
+      {/* New Project & Clear Local Cache Modal */}
+      {showResetModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isResetting) setShowResetModal(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-5 shadow-2xl relative text-zinc-100 space-y-4 z-50"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/30">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-sm text-zinc-100">Proyek Baru & Bersihkan Cache</h4>
+                  <p className="text-[11px] text-zinc-400">Mulai ruang kerja bersih dari awal</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={() => setShowResetModal(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between text-xs">
+              <span className="text-zinc-400">Penyimpanan lokal browser</span>
+              <span className="font-mono tabular-nums font-semibold text-cyan-300">
+                {storageInfo.mediaCount} file · {formatMb(storageInfo.totalBytes)}
+              </span>
+            </div>
+
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Tindakan ini akan menghapus seluruh timeline, subtitle, B-Roll, musik BGM, serta file video yang tersimpan di cache browser agar ruang penyimpanan perangkat tetap lega.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={() => setShowResetModal(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={handleConfirmReset}
+                className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isResetting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Membersihkan...</span>
+                  </>
+                ) : (
+                  <>
+                    <FilePlus2 className="w-3.5 h-3.5" />
+                    <span>Mulai Proyek Baru</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };
+

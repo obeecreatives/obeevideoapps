@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   AspectRatio,
+  BgmTrack,
   ExplainerProject,
   PreviewQuality,
   VideoFilterSettings,
@@ -29,6 +30,8 @@ interface ExportModalProps {
   duration: number;
   currentTime?: number;
   filterSettings: VideoFilterSettings;
+  bgmTrack?: BgmTrack | null;
+  audioDucking?: boolean;
   explainerProject?: ExplainerProject | null;
   exportEndedSignal?: number;
   onStartExportMode?: (quality: PreviewQuality) => void;
@@ -148,6 +151,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   duration,
   currentTime = 0,
   filterSettings,
+  bgmTrack = null,
+  audioDucking = false,
   explainerProject,
   exportEndedSignal = 0,
   onStartExportMode,
@@ -174,6 +179,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const explainerSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const intervalRef = useRef<number | null>(null);
   const isCancelledRef = useRef<boolean>(false);
   const lastEndedSignalRef = useRef<number>(exportEndedSignal);
@@ -190,6 +196,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         // ignore
       }
       explainerSourceRef.current = null;
+    }
+    if (bgmSourceRef.current) {
+      try {
+        bgmSourceRef.current.stop();
+      } catch {
+        // ignore
+      }
+      bgmSourceRef.current = null;
     }
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
@@ -426,12 +440,56 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
       }
 
+      // Attach Real BGM Audio Track if loaded & audible
+      let bgmBufferSource: AudioBufferSourceNode | null = null;
+      let bgmAttached = false;
+      if (bgmTrack?.url && !bgmTrack.muted && bgmTrack.volume > 0) {
+        try {
+          const resp = await fetch(bgmTrack.url);
+          const arrayBuf = await resp.arrayBuffer();
+          const decodedBgm = await exportAudioCtx.decodeAudioData(arrayBuf);
+          bgmBufferSource = exportAudioCtx.createBufferSource();
+          bgmBufferSource.buffer = decodedBgm;
+          bgmBufferSource.loop = Boolean(bgmTrack.loop);
+
+          const bgmGain = exportAudioCtx.createGain();
+          const effectiveBgmVol = Math.max(
+            0,
+            Math.min(1, bgmTrack.volume * (audioDucking ? 0.35 : 1.0))
+          );
+          bgmGain.gain.value = effectiveBgmVol;
+
+          bgmBufferSource.connect(bgmGain);
+          bgmGain.connect(audioDest);
+          bgmSourceRef.current = bgmBufferSource;
+          audioSourcesConnected += 1;
+          bgmAttached = true;
+        } catch (bgmErr) {
+          console.warn('[ExportModal] Could not mux BGM audio into export:', bgmErr);
+        }
+      }
+
+      // If Safari fallback produced direct tracks, also route them into exportAudioCtx so BGM + speech mix cleanly
+      if (extraDirectAudioTracks.length > 0 && bgmAttached) {
+        try {
+          const fallbackSrc = exportAudioCtx.createMediaStreamSource(
+            new MediaStream(extraDirectAudioTracks)
+          );
+          fallbackSrc.connect(audioDest);
+          extraDirectAudioTracks.length = 0;
+        } catch {
+          // keep fallback tracks as-is
+        }
+      }
+
       if (audioSourcesConnected > 0) {
-        setCapturedAudioLabel(
-          isSoloExplainerWithAudio
-            ? 'Audio Narator AI aktif'
-            : 'Audio asli video ikut direkam'
-        );
+        if (isSoloExplainerWithAudio) {
+          setCapturedAudioLabel(bgmAttached ? 'Narator AI + Musik BGM aktif' : 'Audio Narator AI aktif');
+        } else if (bgmAttached) {
+          setCapturedAudioLabel('Audio asli video + Musik BGM ikut direkam');
+        } else {
+          setCapturedAudioLabel('Audio asli video ikut direkam');
+        }
       } else {
         setCapturedAudioLabel('Video saja (tanpa track audio)');
       }
@@ -511,6 +569,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       recorder.start(250);
       if (explainerBufferSource) {
         explainerBufferSource.start(0);
+      }
+      if (bgmBufferSource) {
+        bgmBufferSource.start(0);
       }
       if (onSetPlaying) onSetPlaying(true);
 
@@ -730,9 +791,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
               <div>
                 <span className="text-zinc-500 block text-[10px]">Track Audio</span>
-                <span className="font-semibold text-emerald-400 text-xs flex items-center gap-1">
+                <span className="font-semibold text-emerald-400 text-xs flex items-center gap-1 truncate">
                   <Volume2 className="w-3 h-3 shrink-0" />
-                  <span>{explainerProject?.active ? 'Narator AI' : 'Audio Asli'}</span>
+                  <span className="truncate">
+                    {explainerProject?.active
+                      ? bgmTrack && !bgmTrack.muted && bgmTrack.volume > 0
+                        ? 'Narator + BGM'
+                        : 'Narator AI'
+                      : bgmTrack && !bgmTrack.muted && bgmTrack.volume > 0
+                      ? 'Audio + BGM'
+                      : 'Audio Asli'}
+                  </span>
                 </span>
               </div>
             </div>

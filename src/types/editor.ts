@@ -309,4 +309,16 @@ export interface ExplainerProject {
   active: boolean;
 }
 
+export interface BgmTrack {
+  id: string;
+  mediaId?: string;
+  title: string;
+  url: string;
+  duration: number;
+  volume: number; // 0 - 1 (default 0.35)
+  muted: boolean;
+  loop: boolean;
+}
+
+
 

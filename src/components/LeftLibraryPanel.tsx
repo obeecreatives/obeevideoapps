@@ -27,8 +27,16 @@ import {
   AtSign,
   Search,
   ListChecks,
+  Music,
+  Volume2,
+  VolumeX,
+  Repeat,
+  AudioLines,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import {
+  BgmTrack,
   BrollItem,
   CaptionItem,
   DocumentaryBrollTemplate,
@@ -54,7 +62,15 @@ interface LeftLibraryPanelProps {
   duration: number;
   currentTime: number;
   hasActiveExplainer: boolean;
+  bgmTrack?: BgmTrack | null;
+  audioDucking?: boolean;
   onUploadCustomVideos: (files: File[]) => void;
+  onUploadBgm?: (file: File) => void;
+  onUpdateBgm?: (updated: BgmTrack) => void;
+  onRemoveBgm?: () => void;
+  onAutoCaptionFromAudio?: (
+    style: CaptionItem['style']
+  ) => Promise<{ ok: boolean; count?: number; error?: string; wasTrimmed?: boolean }>;
   onOpenRecorder: () => void;
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
@@ -120,7 +136,13 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   duration,
   currentTime,
   hasActiveExplainer,
+  bgmTrack,
+  audioDucking = false,
   onUploadCustomVideos,
+  onUploadBgm,
+  onUpdateBgm,
+  onRemoveBgm,
+  onAutoCaptionFromAudio,
   onOpenRecorder,
   onOpenExplainer,
   onOpenDocumentaryBroll,
@@ -139,10 +161,17 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'media' | 'broll' | 'text' | 'script'>('media');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bgmInputRef = useRef<HTMLInputElement>(null);
 
   // Captions state
   const [captionTopic, setCaptionTopic] = useState('AI Video Director & Automasi');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState(false);
+  const [autoCaptionStyle, setAutoCaptionStyle] = useState<CaptionItem['style']>('alex-hormozi');
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [autoCaptionFeedback, setAutoCaptionFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Storyboard state
   const [storyboardConcept, setStoryboardConcept] = useState('Revolusi Pembuatan Video dengan AI');
@@ -154,6 +183,43 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
     if (files.length > 0) {
       onUploadCustomVideos(files);
       e.target.value = '';
+    }
+  };
+
+  const handleBgmFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onUploadBgm) {
+      onUploadBgm(file);
+      e.target.value = '';
+    }
+  };
+
+  const handleTriggerAudioAutoCaption = async () => {
+    if (!onAutoCaptionFromAudio || isTranscribingAudio) return;
+    setIsTranscribingAudio(true);
+    setAutoCaptionFeedback(null);
+    try {
+      const res = await onAutoCaptionFromAudio(autoCaptionStyle);
+      if (res.ok) {
+        setAutoCaptionFeedback({
+          type: 'success',
+          text: res.wasTrimmed
+            ? `${res.count || 0} subtitle dibuat (2m45d pertama agar hemat kuota).`
+            : `${res.count || 0} subtitle otomatis dari suara video berhasil dipasang!`,
+        });
+      } else {
+        setAutoCaptionFeedback({
+          type: 'error',
+          text: res.error || 'Gagal mentranskripsi suara video.',
+        });
+      }
+    } catch (err: any) {
+      setAutoCaptionFeedback({
+        type: 'error',
+        text: err?.message || 'Gagal mentranskripsi suara video.',
+      });
+    } finally {
+      setIsTranscribingAudio(false);
     }
   };
 
@@ -364,6 +430,123 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Real Background Music (BGM) Track Section */}
+            {onUploadBgm && (
+              <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
+                <input
+                  ref={bgmInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg"
+                  onChange={handleBgmFileChange}
+                  className="hidden"
+                />
+                <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
+                  <span className="flex items-center gap-1.5 text-zinc-300">
+                    <Music className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Musik Latar (BGM)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => bgmInputRef.current?.click()}
+                    className="text-[10px] font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{bgmTrack ? 'Ganti Audio' : 'Impor MP3/WAV'}</span>
+                  </button>
+                </div>
+
+                {bgmTrack ? (
+                  <div className="p-2.5 rounded-lg bg-[#141918] border border-emerald-700/45 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-emerald-200 truncate">
+                          {bgmTrack.title}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 font-mono tabular-nums">
+                          {bgmTrack.duration.toFixed(1)}s
+                          {audioDucking ? ' · Ducking aktif' : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateBgm?.({ ...bgmTrack, loop: !bgmTrack.loop })
+                          }
+                          className={`p-1 rounded transition-colors cursor-pointer ${
+                            bgmTrack.loop
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'text-zinc-500 hover:text-zinc-300'
+                          }`}
+                          title={bgmTrack.loop ? 'Loop aktif (ulang otomatis)' : 'Loop mati'}
+                        >
+                          <Repeat className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateBgm?.({ ...bgmTrack, muted: !bgmTrack.muted })
+                          }
+                          className={`p-1 rounded transition-colors cursor-pointer ${
+                            bgmTrack.muted
+                              ? 'bg-rose-500/20 text-rose-400'
+                              : 'text-zinc-300 hover:text-white'
+                          }`}
+                          title={bgmTrack.muted ? 'Nyalakan BGM' : 'Bisukan BGM'}
+                        >
+                          {bgmTrack.muted ? (
+                            <VolumeX className="w-3.5 h-3.5" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveBgm?.()}
+                          className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                          title="Hapus musik BGM"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] text-zinc-400 shrink-0">Vol</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={bgmTrack.volume}
+                        onChange={(e) =>
+                          onUpdateBgm?.({
+                            ...bgmTrack,
+                            volume: parseFloat(e.target.value),
+                            muted: false,
+                          })
+                        }
+                        aria-label="Volume Musik BGM"
+                        className="flex-1 accent-emerald-400 h-1 cursor-pointer"
+                      />
+                      <span className="text-[10px] font-mono tabular-nums text-emerald-300 w-8 text-right">
+                        {Math.round(bgmTrack.volume * 100)}%
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => bgmInputRef.current?.click()}
+                    className="w-full py-2.5 px-3 rounded-lg border border-dashed border-zinc-800 hover:border-emerald-500/60 bg-[#14161b] hover:bg-[#171d1c] text-[11px] text-zinc-400 hover:text-emerald-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Music className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Tambah Musik Latar (MP3 / WAV)</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -603,10 +786,87 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
               })}
             </div>
 
-            {/* Compact Auto-Caption AI Bar */}
+            {/* Real AI Auto-Caption from Video Audio */}
+            {onAutoCaptionFromAudio && (
+              <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
+                <div className="p-2.5 rounded-xl bg-gradient-to-br from-cyan-950/35 to-[#12151c] border border-cyan-500/35 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-200">
+                      <AudioLines className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span>Auto-Caption dari Suara Video</span>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 leading-snug">
+                    Mentranskripsi ucapan asli dari video di timeline menjadi subtitle tersinkronisasi otomatis.
+                  </p>
+
+                  {/* Style selector */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'alex-hormozi', label: 'Hormozi' },
+                        { id: 'clean-minimal', label: 'Minimal' },
+                        { id: 'neon-glow', label: 'Neon' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setAutoCaptionStyle(opt.id)}
+                        className={`py-1 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                          autoCaptionStyle === opt.id
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-[#0f1115] border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleTriggerAudioAutoCaption}
+                    disabled={isTranscribingAudio || videoClips.length === 0}
+                    className="w-full py-2 px-3 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-black font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    {isTranscribingAudio ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Mentranskripsi Suara...</span>
+                      </>
+                    ) : (
+                      <>
+                        <AudioLines className="w-3.5 h-3.5" />
+                        <span>Transkripsi Suara Video (AI)</span>
+                      </>
+                    )}
+                  </button>
+
+                  {autoCaptionFeedback && (
+                    <div
+                      className={`p-2 rounded-lg text-[10px] flex items-start gap-1.5 leading-snug ${
+                        autoCaptionFeedback.type === 'success'
+                          ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
+                          : 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
+                      }`}
+                    >
+                      {autoCaptionFeedback.type === 'success' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                      )}
+                      <span>{autoCaptionFeedback.text}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Compact Topic-based Caption AI Bar */}
             <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
               <label className="text-[11px] font-medium text-zinc-400 block">
-                Auto-Caption AI
+                Atau Buat dari Topik Teks
               </label>
               <div className="flex gap-1.5">
                 <input
@@ -620,12 +880,12 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                   type="button"
                   onClick={handleGenerateCaptions}
                   disabled={isGeneratingCaptions}
-                  className="px-2.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-black font-semibold rounded-md text-xs flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold rounded-md text-xs flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   {isGeneratingCaptions ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Wand2 className="w-3.5 h-3.5" />
+                    <Wand2 className="w-3.5 h-3.5 text-cyan-400" />
                   )}
                   <span>AI</span>
                 </button>

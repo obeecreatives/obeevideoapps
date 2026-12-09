@@ -11,6 +11,7 @@ import {
   PreviewQuality,
   PipPosition,
   ExplainerProject,
+  BgmTrack,
 } from '../types/editor';
 import { renderExplainerBoard } from '../utils/explainerRenderer';
 import { renderDocumentaryBroll } from '../utils/documentaryBrollRenderer';
@@ -52,6 +53,7 @@ interface VideoCanvasProps {
   stickers: StickerOverlay[];
   zoomKeyframes: ZoomKeyframe[];
   audioDucking: boolean;
+  bgmTrack?: BgmTrack | null;
   layoutSettings: LayoutSettings;
   previewQuality: PreviewQuality;
   exportQualityOverride?: PreviewQuality | null;
@@ -86,6 +88,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   stickers,
   zoomKeyframes,
   audioDucking,
+  bgmTrack = null,
   layoutSettings,
   previewQuality,
   exportQualityOverride = null,
@@ -107,6 +110,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const localCanvasRef = useRef<HTMLCanvasElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const localAudioRef = useRef<HTMLAudioElement>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
 
@@ -1218,12 +1222,75 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     onTogglePlay,
   ]);
 
-  // Handle Audio Ducking
+  // Handle Audio Ducking on primary video (keep voice loud when BGM is active; only attenuate video if no BGM)
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    video.volume = audioDucking ? 0.35 : 1.0;
-  }, [audioDucking, videoRef]);
+    video.volume = bgmTrack ? 1.0 : audioDucking ? 0.35 : 1.0;
+  }, [audioDucking, bgmTrack, videoRef]);
+
+  // Handle Real BGM Volume, Mute, and Audio Ducking (muted during export since ExportModal mixes BGM directly into WebAudio)
+  useEffect(() => {
+    const bgmEl = bgmAudioRef.current;
+    if (!bgmEl || !bgmTrack) return;
+    const duckMultiplier = audioDucking ? 0.35 : 1.0;
+    bgmEl.volume = Math.max(0, Math.min(1, bgmTrack.volume * duckMultiplier));
+    bgmEl.muted = isExporting || isMuted || bgmTrack.muted;
+    bgmEl.loop = Boolean(bgmTrack.loop);
+  }, [bgmTrack, audioDucking, isMuted, isExporting]);
+
+  // Sync Real BGM Play/Pause with Timeline Playback
+  useEffect(() => {
+    const bgmEl = bgmAudioRef.current;
+    if (!bgmEl || !bgmTrack?.url) return;
+
+    const bgmDur =
+      bgmEl.duration && Number.isFinite(bgmEl.duration) && bgmEl.duration > 0
+        ? bgmEl.duration
+        : bgmTrack.duration || 30;
+    const t = currentTimeRef.current;
+
+    if (isPlaying && !isExporting) {
+      if (!bgmTrack.loop && t >= bgmDur) {
+        bgmEl.pause();
+        return;
+      }
+      const targetPos = bgmTrack.loop ? t % bgmDur : Math.min(bgmDur, Math.max(0, t));
+      if (Math.abs(bgmEl.currentTime - targetPos) > 0.25) {
+        try {
+          bgmEl.currentTime = targetPos;
+        } catch {
+          // ignore before metadata loaded
+        }
+      }
+      bgmEl.play().catch(() => {});
+    } else {
+      bgmEl.pause();
+    }
+  }, [isPlaying, isExporting, bgmTrack?.url, bgmTrack?.loop, bgmTrack?.duration]);
+
+  // Sync Real BGM Seek Position when user scrubs timeline
+  useEffect(() => {
+    const bgmEl = bgmAudioRef.current;
+    if (!bgmEl || !bgmTrack?.url) return;
+    if (isPlaying && Math.abs(currentTime - lastEmittedTimeRef.current) < 0.35) {
+      return;
+    }
+    const bgmDur =
+      bgmEl.duration && Number.isFinite(bgmEl.duration) && bgmEl.duration > 0
+        ? bgmEl.duration
+        : bgmTrack.duration || 30;
+    const targetPos = bgmTrack.loop
+      ? currentTime % Math.max(0.5, bgmDur)
+      : Math.min(bgmDur, Math.max(0, currentTime));
+    if (Math.abs(bgmEl.currentTime - targetPos) > 0.2) {
+      try {
+        bgmEl.currentTime = targetPos;
+      } catch {
+        // ignore before metadata loaded
+      }
+    }
+  }, [currentTime, isPlaying, bgmTrack?.url, bgmTrack?.loop, bgmTrack?.duration]);
 
   // Handle swapping slots
   const handleSwapSlots = () => {
@@ -1353,6 +1420,17 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               onExplainerAudioDuration(audioRef.current.duration);
             }
           }}
+          className="hidden"
+        />
+      )}
+
+      {/* Hidden Real Background Music (BGM) Audio Element */}
+      {bgmTrack?.url && (
+        <audio
+          ref={bgmAudioRef}
+          src={bgmTrack.url}
+          loop={bgmTrack.loop}
+          preload="auto"
           className="hidden"
         />
       )}

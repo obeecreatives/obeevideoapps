@@ -33,8 +33,9 @@ import {
   LayoutSettings,
   PreviewQuality,
   ExplainerProject,
+  BgmTrack,
 } from './types/editor';
-import { sendCommandToDirector } from './services/aiDirector';
+import { sendCommandToDirector, requestAutoCaptionFromAudio } from './services/aiDirector';
 import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
 import {
   saveMediaBlob,
@@ -42,8 +43,10 @@ import {
   pruneUnusedMediaBlobs,
   saveProjectSnapshot,
   loadProjectSnapshot,
+  clearAllWorkspaceStorage,
   formatSavedTime,
 } from './utils/projectStorage';
+import { extractVideoAudioWavBase64 } from './utils/audioExtractor';
 import { FolderOpen, Sparkles, Layers } from 'lucide-react';
 
 export default function App() {
@@ -116,6 +119,7 @@ export default function App() {
   const [stickers, setStickers] = useState<StickerOverlay[]>([]);
   const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
   const [audioDucking, setAudioDucking] = useState<boolean>(false);
+  const [bgmTrack, setBgmTrack] = useState<BgmTrack | null>(null);
 
   // NLE Timeline Selection & Undo/Redo History
   type TimelineSnapshot = {
@@ -545,6 +549,7 @@ export default function App() {
         stickers,
         zoomKeyframes: [],
         audioDucking,
+        bgmTrack,
         explainerProject: keepExplainerSplit ? explainerProject : null,
         explainerAudioMediaId: explainerAudioMediaIdRef.current,
       });
@@ -560,6 +565,9 @@ export default function App() {
       });
       if (explainerAudioMediaIdRef.current) {
         activeIds.add(explainerAudioMediaIdRef.current);
+      }
+      if (bgmTrack?.mediaId) {
+        activeIds.add(bgmTrack.mediaId);
       }
       pruneUnusedMediaBlobs(activeIds).catch(() => {});
 
@@ -1454,6 +1462,22 @@ export default function App() {
           }
         }
 
+        // Restore saved BGM track audio blob if present
+        let restoredBgm: BgmTrack | null = null;
+        if (saved.bgmTrack) {
+          if (saved.bgmTrack.mediaId) {
+            const bgmRecord = await getMediaBlob(saved.bgmTrack.mediaId);
+            if (bgmRecord?.blob) {
+              restoredBgm = {
+                ...saved.bgmTrack,
+                url: URL.createObjectURL(bgmRecord.blob),
+              };
+            }
+          } else if (saved.bgmTrack.url && !saved.bgmTrack.url.startsWith('blob:')) {
+            restoredBgm = saved.bgmTrack;
+          }
+        }
+
         if (cancelled) return;
 
         if (restoredClips.length > 0 || restoredExplainer?.active) {
@@ -1481,6 +1505,7 @@ export default function App() {
           if (Array.isArray(saved.stickers)) setStickers(saved.stickers);
           if (Array.isArray(saved.zoomKeyframes)) setZoomKeyframes(saved.zoomKeyframes);
           setAudioDucking(Boolean(saved.audioDucking));
+          setBgmTrack(restoredBgm);
           setExplainerProject(restoredExplainer);
           setLastSavedAt(snapshot.savedAt);
           setSaveStatus('saved');
@@ -1519,6 +1544,7 @@ export default function App() {
         stickers,
         zoomKeyframes,
         audioDucking,
+        bgmTrack,
         explainerProject,
         explainerAudioMediaId: explainerAudioMediaIdRef.current,
       });
@@ -1552,6 +1578,7 @@ export default function App() {
       stickers,
       zoomKeyframes,
       audioDucking,
+      bgmTrack,
       explainerProject,
     ]
   );
@@ -1568,6 +1595,216 @@ export default function App() {
   const handleManualSave = useCallback(() => {
     persistWorkspaceNow(true);
   }, [persistWorkspaceNow]);
+
+  // Upload Real Background Music (BGM) Audio File & persist in IndexedDB
+  const handleUploadBgm = useCallback(async (file: File) => {
+    if (!file) return;
+    try {
+      const url = URL.createObjectURL(file);
+      const mediaId = `bgm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await saveMediaBlob(mediaId, file, file.name);
+
+      const audioDur = await new Promise<number>((resolve) => {
+        const tempAudio = new Audio();
+        tempAudio.preload = 'metadata';
+        tempAudio.src = url;
+        tempAudio.onloadedmetadata = () => {
+          resolve(
+            tempAudio.duration && Number.isFinite(tempAudio.duration) && tempAudio.duration > 0
+              ? tempAudio.duration
+              : 30
+          );
+        };
+        tempAudio.onerror = () => resolve(30);
+      });
+
+      const cleanTitle = file.name.replace(/\.[^/.]+$/, '').slice(0, 34) || 'Musik Latar';
+      setBgmTrack((prev) => {
+        if (prev?.url?.startsWith('blob:')) {
+          URL.revokeObjectURL(prev.url);
+        }
+        return {
+          id: `bgm-track-${Date.now()}`,
+          mediaId,
+          title: cleanTitle,
+          url,
+          duration: Number(audioDur.toFixed(2)),
+          volume: 0.35,
+          muted: false,
+          loop: true,
+        };
+      });
+
+      setStatusMessage(`Musik BGM "${cleanTitle}" siap diputar & ikut dirender saat ekspor.`);
+      setTimeout(() => setStatusMessage(''), 3400);
+      setActionLogs((prev) => [
+        {
+          id: `bgm-log-${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+          command: `Impor BGM: ${cleanTitle}`,
+          actionSummary: `Musik latar (${audioDur.toFixed(1)} dtk) ditambahkan ke track A1 Audio (volume 35%, loop aktif).`,
+          directorTip: 'Atur volume BGM di panel Media atau aktifkan Audio Ducking agar suara pembicara tetap jelas.',
+          source: 'text',
+        },
+        ...prev,
+      ]);
+    } catch (err) {
+      console.error('[App] Failed to import BGM:', err);
+      setStatusMessage('Gagal memuat file audio BGM. Coba format MP3 atau WAV.');
+      setTimeout(() => setStatusMessage(''), 3500);
+    }
+  }, []);
+
+  const handleUpdateBgm = useCallback((updated: BgmTrack) => {
+    setBgmTrack(updated);
+  }, []);
+
+  const handleRemoveBgm = useCallback(() => {
+    setBgmTrack((prev) => {
+      if (prev?.url?.startsWith('blob:')) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+    setStatusMessage('Musik latar BGM dihapus dari track A1 Audio.');
+    setTimeout(() => setStatusMessage(''), 2400);
+  }, []);
+
+  // Real AI Auto-Caption directly from the imported video's spoken audio track
+  const handleAutoCaptionFromAudio = useCallback(
+    async (
+      style: CaptionItem['style']
+    ): Promise<{ ok: boolean; count?: number; error?: string; wasTrimmed?: boolean }> => {
+      try {
+        setIsPlaying(false);
+        setStatusMessage('Mengekstrak suara asli dari video...');
+        const extracted = await extractVideoAudioWavBase64(videoClips, videoUrl);
+
+        setStatusMessage('Mentranskripsi ucapan suara dengan Gemini AI...');
+        const result = await requestAutoCaptionFromAudio({
+          audioBase64: extracted.audioBase64,
+          mimeType: extracted.mimeType,
+          durationSec: extracted.durationSec,
+          style,
+        });
+
+        if (!result.captions || result.captions.length === 0) {
+          throw new Error('Tidak ada kalimat ucapan yang terdeteksi pada audio video.');
+        }
+
+        const startOffset = videoClips[0]?.startSec || 0;
+        const mappedCaptions: CaptionItem[] = result.captions.map((c, idx) => ({
+          id: c.id || `auto-cap-${Date.now()}-${idx}`,
+          text: c.text,
+          startSec: Number((c.startSec + startOffset).toFixed(2)),
+          endSec: Number((c.endSec + startOffset).toFixed(2)),
+          style: c.style || style,
+          color: c.color || '#FACC15',
+          highlightWord: c.highlightWord,
+        }));
+
+        commitTimelineHistory();
+        setCaptions(mappedCaptions);
+        setCurrentTime(mappedCaptions[0].startSec);
+        setSelectedTimelineItem({ track: 'caption', id: mappedCaptions[0].id });
+
+        setActionLogs((prev) => [
+          {
+            id: `autocap-log-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+            command: 'Auto-Caption dari Suara Video (AI)',
+            actionSummary: `Berhasil mentranskripsi suara asli video menjadi ${mappedCaptions.length} subtitle tersinkronisasi.`,
+            directorTip: 'Klik ganda segmen Teks di timeline jika ingin mengoreksi ejaan atau menggeser timing kata.',
+            source: 'voice',
+          },
+          ...prev,
+        ]);
+
+        setStatusMessage(
+          `Auto-Caption selesai! ${mappedCaptions.length} subtitle dipasang ke timeline.`
+        );
+        setTimeout(() => setStatusMessage(''), 4000);
+
+        return {
+          ok: true,
+          count: mappedCaptions.length,
+          wasTrimmed: extracted.wasTrimmed,
+        };
+      } catch (err: any) {
+        const msg = err?.message || 'Gagal mentranskripsi suara video.';
+        setStatusMessage(msg);
+        setTimeout(() => setStatusMessage(''), 4500);
+        return { ok: false, error: msg };
+      }
+    },
+    [videoClips, videoUrl, commitTimelineHistory]
+  );
+
+  // Start Fresh New Project & Wipe IndexedDB Local Cache
+  const handleResetNewProject = useCallback(async () => {
+    setIsPlaying(false);
+    hasHydratedRef.current = false;
+
+    // Revoke active local blob URLs
+    videoClips.forEach((c) => {
+      if (c.sourceUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(c.sourceUrl);
+      }
+    });
+    if (bgmTrack?.url?.startsWith('blob:')) {
+      URL.revokeObjectURL(bgmTrack.url);
+    }
+    if (explainerProject?.audioUrl?.startsWith('blob:')) {
+      URL.revokeObjectURL(explainerProject.audioUrl);
+    }
+
+    await clearAllWorkspaceStorage();
+
+    const starter = SAMPLE_PROJECTS[0];
+    explainerAudioMediaIdRef.current = undefined;
+    setCurrentProject(starter);
+    setVideoUrl(starter.videoUrl);
+    setAspectRatio(starter.aspectRatio);
+    setDuration(starter.duration || 15);
+    setCurrentTime(0);
+    setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
+    setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
+    setVideoClips([
+      {
+        id: `clip-fresh-${Date.now()}`,
+        sourceUrl: starter.videoUrl,
+        title: starter.title,
+        startSec: 0,
+        duration: starter.duration || 15,
+        sourceStartSec: 0,
+        sourceDuration: starter.duration || 15,
+        speed: 1,
+        volume: 1,
+        muted: false,
+      },
+    ]);
+    setCaptions([]);
+    setBrolls([]);
+    setScripts([]);
+    setStickers([]);
+    setZoomKeyframes([]);
+    setAudioDucking(false);
+    setBgmTrack(null);
+    setExplainerProject(null);
+    setSelectedTimelineItem(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setLastSavedAt(null);
+    setSaveStatus('idle');
+
+    // Re-enable auto-save on next edit
+    window.setTimeout(() => {
+      hasHydratedRef.current = true;
+    }, 300);
+
+    setStatusMessage('Proyek baru siap & cache penyimpanan lokal browser telah dibersihkan.');
+    setTimeout(() => setStatusMessage(''), 3500);
+  }, [videoClips, bgmTrack, explainerProject]);
 
   // Keyboard Shortcuts: Ctrl+S (Save), Space (Play/Pause), Arrows (Seek), Ctrl+Z/Y (Undo/Redo), S/Ctrl+B (Split), Del/Backspace (Delete)
   useEffect(() => {
@@ -1662,6 +1899,7 @@ export default function App() {
         saveStatus={saveStatus}
         lastSavedLabel={lastSavedAt ? formatSavedTime(lastSavedAt) : ''}
         onManualSave={handleManualSave}
+        onResetNewProject={handleResetNewProject}
         onOpenExplainer={() => setIsExplainerOpen(true)}
         onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
         onOpenRecorder={() => setIsRecorderOpen(true)}
@@ -1686,7 +1924,13 @@ export default function App() {
             duration={duration}
             currentTime={currentTime}
             hasActiveExplainer={Boolean(explainerProject?.active)}
+            bgmTrack={bgmTrack}
+            audioDucking={audioDucking}
             onUploadCustomVideos={handleUploadCustomVideos}
+            onUploadBgm={handleUploadBgm}
+            onUpdateBgm={handleUpdateBgm}
+            onRemoveBgm={handleRemoveBgm}
+            onAutoCaptionFromAudio={handleAutoCaptionFromAudio}
             onOpenRecorder={() => setIsRecorderOpen(true)}
             onOpenExplainer={() => setIsExplainerOpen(true)}
             onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
@@ -1754,6 +1998,7 @@ export default function App() {
             stickers={stickers}
             zoomKeyframes={zoomKeyframes}
             audioDucking={audioDucking}
+            bgmTrack={bgmTrack}
             layoutSettings={layoutSettings}
             previewQuality={previewQuality}
             exportQualityOverride={exportQualityOverride}
@@ -1872,6 +2117,7 @@ export default function App() {
             captions={captions}
             brolls={brolls}
             videoClips={videoClips}
+            bgmTrack={bgmTrack}
             audioDucking={audioDucking}
             selectedItem={selectedTimelineItem}
             activeDragKind={activeLibraryDragKind}
@@ -1901,6 +2147,9 @@ export default function App() {
             onDeleteBroll={handleDeleteBroll}
             onDeleteCaption={handleDeleteCaption}
             onDeleteClip={handleDeleteClip}
+            onUploadBgm={handleUploadBgm}
+            onUpdateBgm={handleUpdateBgm}
+            onRemoveBgm={handleRemoveBgm}
             onDropLibraryItem={handleInsertLibraryItem}
             onLibraryDragEnd={() => setActiveLibraryDragKind(null)}
           />
@@ -1957,7 +2206,13 @@ export default function App() {
                 duration={duration}
                 currentTime={currentTime}
                 hasActiveExplainer={Boolean(explainerProject?.active)}
+                bgmTrack={bgmTrack}
+                audioDucking={audioDucking}
                 onUploadCustomVideos={handleUploadCustomVideos}
+                onUploadBgm={handleUploadBgm}
+                onUpdateBgm={handleUpdateBgm}
+                onRemoveBgm={handleRemoveBgm}
+                onAutoCaptionFromAudio={handleAutoCaptionFromAudio}
                 onOpenRecorder={() => setIsRecorderOpen(true)}
                 onOpenExplainer={() => setIsExplainerOpen(true)}
                 onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
@@ -2008,6 +2263,7 @@ export default function App() {
                 captions={captions}
                 brolls={brolls}
                 videoClips={videoClips}
+                bgmTrack={bgmTrack}
                 audioDucking={audioDucking}
                 selectedItem={selectedTimelineItem}
                 activeDragKind={activeLibraryDragKind}
@@ -2037,6 +2293,9 @@ export default function App() {
                 onDeleteBroll={handleDeleteBroll}
                 onDeleteCaption={handleDeleteCaption}
                 onDeleteClip={handleDeleteClip}
+                onUploadBgm={handleUploadBgm}
+                onUpdateBgm={handleUpdateBgm}
+                onRemoveBgm={handleRemoveBgm}
                 onDropLibraryItem={handleInsertLibraryItem}
                 onLibraryDragEnd={() => setActiveLibraryDragKind(null)}
               />
@@ -2057,6 +2316,8 @@ export default function App() {
         duration={duration}
         currentTime={currentTime}
         filterSettings={filterSettings}
+        bgmTrack={bgmTrack}
+        audioDucking={audioDucking}
         explainerProject={explainerProject}
         exportEndedSignal={exportEndedSignal}
         onStartExportMode={handleStartExportMode}

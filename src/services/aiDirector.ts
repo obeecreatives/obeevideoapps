@@ -73,3 +73,36 @@ export async function requestStoryboard(
 
   return await res.json();
 }
+
+export async function requestAutoCaptionFromAudio(params: {
+  audioBase64: string;
+  mimeType: string;
+  durationSec: number;
+  style: 'alex-hormozi' | 'clean-minimal' | 'neon-glow' | 'karaoke';
+}) {
+  const res = await fetch('/api/ai/auto-caption-audio', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal transkripsi audio (${res.status})`);
+  }
+
+  return data as {
+    success: boolean;
+    transcript: string;
+    captions: Array<{
+      id: string;
+      text: string;
+      startSec: number;
+      endSec: number;
+      style: 'alex-hormozi' | 'clean-minimal' | 'neon-glow' | 'karaoke';
+      color: string;
+      highlightWord?: string;
+    }>;
+  };
+}
+

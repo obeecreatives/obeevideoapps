@@ -894,6 +894,178 @@ ATURAN:
   }
 });
 
+// Real AI Auto-Caption from Video Audio (Gemini Audio Transcription -> Synced Timeline Captions)
+app.post('/api/ai/auto-caption-audio', async (req: Request, res: Response) => {
+  try {
+    const {
+      audioBase64,
+      mimeType = 'audio/wav',
+      durationSec = 15,
+      style = 'alex-hormozi',
+    } = req.body || {};
+
+    if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length < 100) {
+      return res.status(400).json({
+        error: 'Data audio tidak ditemukan. Pastikan video memiliki suara yang jelas.',
+      });
+    }
+
+    const ai = createAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY belum tersedia di server. Periksa Environment Variables.',
+      });
+    }
+
+    const allowedMimes = new Set(['audio/wav', 'audio/mp3', 'audio/mpeg', 'audio/webm', 'audio/ogg', 'audio/mp4']);
+    const safeMime = allowedMimes.has(String(mimeType)) ? String(mimeType) : 'audio/wav';
+    const totalDur = Math.max(1, Math.min(300, Number(durationSec) || 15));
+    const safeStyle =
+      style === 'clean-minimal' || style === 'neon-glow' || style === 'karaoke'
+        ? style
+        : 'alex-hormozi';
+
+    const audioPart = {
+      inlineData: {
+        mimeType: safeMime,
+        data: audioBase64,
+      },
+    };
+
+    let rawTranscript = '';
+    let lastErr: any = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const transcribeResp = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              audioPart,
+              {
+                text: 'Transcribe the spoken audio accurately in its original language (Indonesian or English). Preserve natural punctuation (periods, commas, question marks). Output ONLY the spoken transcript text with no prefixes, labels, or timestamps.',
+              },
+            ],
+          },
+        });
+        rawTranscript = (transcribeResp.text || '').trim();
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        const code = err?.status || err?.statusCode;
+        const msg = String(err?.message || '');
+        if (attempt === 0 && (code === 503 || code === 429 || msg.includes('503') || msg.includes('UNAVAILABLE'))) {
+          await new Promise((r) => setTimeout(r, 900));
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (!rawTranscript && lastErr) {
+      throw lastErr;
+    }
+
+    // Clean any accidental markdown fences or stage directions
+    const cleanedTranscript = rawTranscript
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleanedTranscript || cleanedTranscript.length < 2) {
+      return res.status(422).json({
+        error: 'AI tidak mendeteksi ucapan suara yang jelas pada video ini.',
+      });
+    }
+
+    // Split real verbatim transcript into punchy 4-6 word caption segments preserving sentence boundaries
+    const maxWordsPerChunk = safeStyle === 'clean-minimal' ? 7 : 5;
+    const rawClauses = cleanedTranscript
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const chunks: string[] = [];
+    for (const clause of rawClauses) {
+      const words = clause.split(/\s+/).filter(Boolean);
+      if (words.length <= maxWordsPerChunk) {
+        chunks.push(words.join(' '));
+        continue;
+      }
+      const chunkCount = Math.ceil(words.length / maxWordsPerChunk);
+      const baseSize = Math.floor(words.length / chunkCount);
+      const remainder = words.length % chunkCount;
+      let idx = 0;
+      for (let c = 0; c < chunkCount; c++) {
+        const size = baseSize + (c < remainder ? 1 : 0);
+        const seg = words.slice(idx, idx + size).join(' ').trim();
+        if (seg) chunks.push(seg);
+        idx += size;
+      }
+    }
+
+    // Weight each caption duration by spoken character length + punctuation pauses
+    const weights = chunks.map((ch) => {
+      const commaPause = (ch.match(/[,;:]/g) || []).length * 5;
+      const sentencePause = (ch.match(/[.!?]/g) || []).length * 8;
+      return Math.max(8, ch.length + commaPause + sentencePause);
+    });
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
+
+    const palette =
+      safeStyle === 'neon-glow'
+        ? ['#22D3EE', '#F472B6', '#A78BFA', '#34D399']
+        : safeStyle === 'clean-minimal'
+        ? ['#38BDF8', '#F8FAFC']
+        : ['#FACC15', '#34D399', '#FFFFFF', '#38BDF8'];
+
+    let cursor = 0;
+    const captions = chunks.map((text, idx) => {
+      const segDur = (weights[idx] / totalWeight) * totalDur;
+      const startSec = Number(cursor.toFixed(2));
+      cursor += segDur;
+      const endSec =
+        idx === chunks.length - 1
+          ? Number(totalDur.toFixed(2))
+          : Number(Math.max(startSec + 0.35, Math.min(totalDur, cursor)).toFixed(2));
+
+      // Pick the longest meaningful word (>3 chars) as highlightWord
+      const highlightCandidate = text
+        .replace(/[^a-zA-Z0-9\u00C0-\u024F\s]/g, '')
+        .split(/\s+/)
+        .sort((a, b) => b.length - a.length)[0];
+
+      return {
+        id: `auto-cap-${Date.now()}-${idx}`,
+        text,
+        startSec,
+        endSec,
+        style: safeStyle,
+        color: palette[idx % palette.length],
+        highlightWord: highlightCandidate && highlightCandidate.length > 3 ? highlightCandidate : undefined,
+      };
+    });
+
+    return res.json({
+      success: true,
+      transcript: cleanedTranscript,
+      captions,
+    });
+  } catch (err: any) {
+    console.error('Error in /api/ai/auto-caption-audio:', err);
+    const errStr = String(err?.message || '');
+    const status = err?.status || err?.statusCode || (errStr.includes('503') ? 503 : 500);
+    const message =
+      status === 429
+        ? 'Kuota API Gemini sedang penuh (429). Tunggu sebentar lalu coba lagi.'
+        : status === 503 || errStr.includes('UNAVAILABLE')
+        ? 'Server AI transkripsi sedang padat sementara (503). Coba klik ulang beberapa detik lagi.'
+        : err?.message || 'Gagal mentranskripsi suara video menjadi subtitle.';
+    return res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+  }
+});
+
 // Helper for intelligent fallback actions based on user commands
 function generateFallbackActions(command: string, duration: number) {
   const lower = command.toLowerCase();

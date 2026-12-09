@@ -1,5 +1,6 @@
 import {
   AspectRatio,
+  BgmTrack,
   BrollItem,
   CaptionItem,
   ExplainerProject,
@@ -42,6 +43,7 @@ export interface PersistedProjectData {
   stickers: StickerOverlay[];
   zoomKeyframes: ZoomKeyframe[];
   audioDucking: boolean;
+  bgmTrack?: BgmTrack | null;
   explainerProject: ExplainerProject | null;
   explainerAudioMediaId?: string;
 }
@@ -189,6 +191,13 @@ export async function saveProjectSnapshot(
         }
       : null;
 
+    const sanitizedBgm = data.bgmTrack
+      ? {
+          ...data.bgmTrack,
+          url: data.bgmTrack.url.startsWith('blob:') ? '' : data.bgmTrack.url,
+        }
+      : null;
+
     const record: StoredProjectSnapshot = {
       id: AUTOSAVE_KEY,
       savedAt,
@@ -196,6 +205,7 @@ export async function saveProjectSnapshot(
         ...data,
         currentProject: sanitizedProject,
         videoClips: sanitizedClips,
+        bgmTrack: sanitizedBgm,
         explainerProject: sanitizedExplainer,
       },
     };
@@ -230,6 +240,45 @@ export async function loadProjectSnapshot(): Promise<StoredProjectSnapshot | nul
   }
 }
 
+export async function clearAllWorkspaceStorage(): Promise<boolean> {
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([MEDIA_STORE, PROJECT_STORE], 'readwrite');
+      tx.objectStore(MEDIA_STORE).clear();
+      tx.objectStore(PROJECT_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    return true;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to clear workspace storage:', err);
+    return false;
+  }
+}
+
+export async function getWorkspaceStorageSummary(): Promise<{
+  totalBytes: number;
+  mediaCount: number;
+}> {
+  try {
+    const db = await openWorkspaceDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as StoredMediaBlob[]) || [];
+        const totalBytes = rows.reduce((sum, r) => sum + (r.size || r.blob?.size || 0), 0);
+        resolve({ totalBytes, mediaCount: rows.length });
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return { totalBytes: 0, mediaCount: 0 };
+  }
+}
+
 export function formatSavedTime(timestamp: number): string {
   try {
     return new Date(timestamp).toLocaleTimeString('id-ID', {
@@ -240,3 +289,4 @@ export function formatSavedTime(timestamp: number): string {
     return '';
   }
 }
+
