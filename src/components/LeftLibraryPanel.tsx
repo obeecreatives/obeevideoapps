@@ -12,6 +12,7 @@ import {
   Trash2,
   Loader2,
   Film,
+  Pencil,
 } from 'lucide-react';
 import {
   BrollItem,
@@ -35,6 +36,7 @@ interface LeftLibraryPanelProps {
   onUpdateCaptions: (captions: CaptionItem[]) => void;
   onDeleteCaption: (id: string) => void;
   onAddBroll: (item: BrollItem) => void;
+  onEditBroll?: (item: BrollItem) => void;
   onDeleteBroll: (id: string) => void;
   onDeleteClip: (id: string) => void;
   onSeek: (time: number) => void;
@@ -54,6 +56,7 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onUpdateCaptions,
   onDeleteCaption,
   onAddBroll,
+  onEditBroll,
   onDeleteBroll,
   onDeleteClip,
   onSeek,
@@ -358,6 +361,11 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                     <div
                       key={b.id}
                       onClick={() => onSeek(Number((b.startSec + Math.min(0.8, b.duration * 0.4)).toFixed(2)))}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        onEditBroll?.(b);
+                      }}
+                      title="Klik untuk preview · Double-klik atau klik ikon pensil untuk edit teks"
                       className="p-2 rounded-md bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
                       <div className="min-w-0">
@@ -366,17 +374,32 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                           {tmplText} · {b.startSec.toFixed(1)}s–{(b.startSec + b.duration).toFixed(1)}s
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteBroll(b.id);
-                        }}
-                        className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
-                        title="Hapus B-Roll"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onEditBroll && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditBroll(b);
+                            }}
+                            className="p-1 text-zinc-400 hover:text-cyan-400 cursor-pointer"
+                            title="Edit teks & isi B-Roll"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteBroll(b.id);
+                          }}
+                          className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                          title="Hapus B-Roll"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })

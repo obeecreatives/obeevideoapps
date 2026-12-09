@@ -116,6 +116,7 @@ export default function App() {
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isExplainerOpen, setIsExplainerOpen] = useState(false);
   const [isDocBrollOpen, setIsDocBrollOpen] = useState(false);
+  const [editingBroll, setEditingBroll] = useState<BrollItem | null>(null);
 
   // Shared Canvas, Video & Audio Refs for Export
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -789,6 +790,43 @@ export default function App() {
     [duration, commitTimelineHistory]
   );
 
+  // Open B-Roll Studio in Create Mode
+  const handleOpenNewDocumentaryBroll = useCallback(() => {
+    setEditingBroll(null);
+    setIsDocBrollOpen(true);
+  }, []);
+
+  // Open B-Roll Studio in Edit Mode (triggered by double-clicking B-Roll clip or clicking Edit)
+  const handleOpenEditBroll = useCallback(
+    (item: BrollItem) => {
+      setIsPlaying(false);
+      setSelectedTimelineItem({ track: 'broll', id: item.id });
+      const previewTime = Number(
+        Math.min(duration, item.startSec + Math.min(1.0, item.duration * 0.45)).toFixed(2)
+      );
+      setCurrentTime(previewTime);
+      setEditingBroll(item);
+      setIsDocBrollOpen(true);
+    },
+    [duration]
+  );
+
+  // Save edited B-Roll back into timeline
+  const handleUpdateSingleBroll = useCallback(
+    (updated: BrollItem) => {
+      commitTimelineHistory();
+      setBrolls((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      setSelectedTimelineItem({ track: 'broll', id: updated.id });
+      const previewTime = Number(
+        Math.min(duration, updated.startSec + Math.min(1.0, updated.duration * 0.45)).toFixed(2)
+      );
+      setCurrentTime(previewTime);
+      setStatusMessage(`B-Roll "${updated.title}" berhasil diperbarui!`);
+      setTimeout(() => setStatusMessage(''), 3000);
+    },
+    [duration, commitTimelineHistory]
+  );
+
   // Delete Caption item
   const handleDeleteCaption = (id: string) => {
     commitTimelineHistory();
@@ -1045,7 +1083,7 @@ export default function App() {
         videoClipsCount={videoClips.length}
         hasActiveExplainer={Boolean(explainerProject?.active)}
         onOpenExplainer={() => setIsExplainerOpen(true)}
-        onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+        onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
         onOpenRecorder={() => setIsRecorderOpen(true)}
         onOpenExport={() => setIsExportOpen(true)}
         onOpenArchitecture={() => setIsArchitectureOpen(true)}
@@ -1066,10 +1104,11 @@ export default function App() {
             onUploadCustomVideos={handleUploadCustomVideos}
             onOpenRecorder={() => setIsRecorderOpen(true)}
             onOpenExplainer={() => setIsExplainerOpen(true)}
-            onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+            onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
             onUpdateCaptions={setCaptions}
             onDeleteCaption={handleDeleteCaption}
             onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
+            onEditBroll={handleOpenEditBroll}
             onDeleteBroll={handleDeleteBroll}
             onDeleteClip={handleDeleteClip}
             onSeek={setCurrentTime}
@@ -1176,10 +1215,11 @@ export default function App() {
                 onUploadCustomVideos={handleUploadCustomVideos}
                 onOpenRecorder={() => setIsRecorderOpen(true)}
                 onOpenExplainer={() => setIsExplainerOpen(true)}
-                onOpenDocumentaryBroll={() => setIsDocBrollOpen(true)}
+                onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
                 onUpdateCaptions={setCaptions}
                 onDeleteCaption={handleDeleteCaption}
                 onAddBroll={(item) => setBrolls((prev) => [...prev, item])}
+                onEditBroll={handleOpenEditBroll}
                 onDeleteBroll={handleDeleteBroll}
                 onDeleteClip={handleDeleteClip}
                 onSeek={setCurrentTime}
@@ -1227,7 +1267,8 @@ export default function App() {
                 onUpdateCaptions={setCaptions}
                 onUpdateVideoClips={handleUpdateVideoClips}
                 onQuickAddCaption={handleQuickAddCaption}
-                onQuickAddBroll={() => setIsDocBrollOpen(true)}
+                onQuickAddBroll={handleOpenNewDocumentaryBroll}
+                onEditBroll={handleOpenEditBroll}
                 onDeleteBroll={handleDeleteBroll}
                 onDeleteCaption={handleDeleteCaption}
                 onDeleteClip={handleDeleteClip}
@@ -1264,7 +1305,8 @@ export default function App() {
           onUpdateCaptions={setCaptions}
           onUpdateVideoClips={handleUpdateVideoClips}
           onQuickAddCaption={handleQuickAddCaption}
-          onQuickAddBroll={() => setIsDocBrollOpen(true)}
+          onQuickAddBroll={handleOpenNewDocumentaryBroll}
+          onEditBroll={handleOpenEditBroll}
           onDeleteBroll={handleDeleteBroll}
           onDeleteCaption={handleDeleteCaption}
           onDeleteClip={handleDeleteClip}
@@ -1296,10 +1338,16 @@ export default function App() {
 
       <DocumentaryBrollModal
         isOpen={isDocBrollOpen}
-        onClose={() => setIsDocBrollOpen(false)}
+        onClose={() => {
+          setIsDocBrollOpen(false);
+          setEditingBroll(null);
+        }}
         duration={duration}
         currentTime={currentTime}
+        aspectRatio={aspectRatio}
+        editingBroll={editingBroll}
         onAddBrolls={handleAddDocumentaryBrolls}
+        onUpdateBroll={handleUpdateSingleBroll}
       />
 
       <ArchitectureModal

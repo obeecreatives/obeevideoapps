@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   X,
   Sparkles,
@@ -14,8 +14,11 @@ import {
   AlertCircle,
   Check,
   Clock,
+  Pencil,
+  Save,
 } from 'lucide-react';
 import {
+  AspectRatio,
   BrollItem,
   DocumentaryBrollConfig,
   DocumentaryBrollTemplate,
@@ -23,13 +26,17 @@ import {
   DocumentaryTimelineItem,
 } from '../types/editor';
 import { generateDocumentaryBrolls } from '../services/aiDocumentaryBroll';
+import { renderDocumentaryBroll } from '../utils/documentaryBrollRenderer';
 
 interface DocumentaryBrollModalProps {
   isOpen: boolean;
   onClose: () => void;
   duration: number;
   currentTime: number;
+  aspectRatio?: AspectRatio;
+  editingBroll?: BrollItem | null;
   onAddBrolls: (items: BrollItem[], replaceExisting: boolean, summary?: string) => void;
+  onUpdateBroll?: (updated: BrollItem) => void;
 }
 
 const ACCENT_SWATCHES = [
@@ -120,9 +127,15 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   onClose,
   duration,
   currentTime,
+  aspectRatio = '16:9',
+  editingBroll = null,
   onAddBrolls,
+  onUpdateBroll,
 }) => {
+  const isEditing = Boolean(editingBroll);
   const [activeTab, setActiveTab] = useState<'ai' | 'manual'>('ai');
+  const [editAsDocumentary, setEditAsDocumentary] = useState<boolean>(true);
+  const [simpleCategory, setSimpleCategory] = useState<string>('tech');
 
   // --- AI Tab State ---
   const [topicOrScript, setTopicOrScript] = useState(AI_PRESETS[0].text);
@@ -132,7 +145,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // --- Manual Tab State ---
+  // --- Manual / Edit Tab State ---
   const [template, setTemplate] = useState<DocumentaryBrollTemplate>('newspaper-highlight');
   const [displayMode, setDisplayMode] = useState<'cutaway' | 'overlay'>('cutaway');
   const [accentColor, setAccentColor] = useState<string>('#facc15');
@@ -177,6 +190,195 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   // Custom Photo / Screenshot Upload (used by photo-cutout & optional in newspaper-highlight)
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string>('');
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [previewImgEl, setPreviewImgEl] = useState<HTMLImageElement | null>(null);
+
+  // Hydrate form whenever modal opens or editingBroll changes
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+
+    if (editingBroll) {
+      setActiveTab('manual');
+      setStartSec(Number((editingBroll.startSec || 0).toFixed(1)));
+      setClipDuration(Number(Math.max(0.5, editingBroll.duration || 3.5).toFixed(1)));
+      setSimpleCategory(editingBroll.category || 'tech');
+
+      const mg = editingBroll.motionGraphic;
+      if (editingBroll.type === 'documentary' && mg) {
+        setEditAsDocumentary(true);
+        setTemplate(mg.template || 'newspaper-highlight');
+        setDisplayMode(mg.displayMode || 'cutaway');
+        setAccentColor(mg.accentColor || '#facc15');
+        setHeadline(mg.headline || editingBroll.title || '');
+        setSubheadline(mg.subheadline || '');
+        setStampText(mg.stampText || '');
+        setSourceName(mg.sourceName || 'BISNIS INSIGHT • 2026');
+        setBodyText(mg.bodyText || '');
+        setHighlightPhrase(mg.highlightPhrase || '');
+        setChartStyle(mg.chartStyle || 'line');
+        setChartUnit(mg.chartUnit || '%');
+        setTrendLabel(mg.trendLabel || '');
+        setIsPositiveTrend(mg.isPositiveTrend ?? true);
+        if (mg.dataPoints && mg.dataPoints.length >= 2) {
+          setChartDataInput(mg.dataPoints.map((p) => `${p.label}:${p.value}`).join(', '));
+        }
+        setCounterPrefix(mg.counterPrefix ?? '');
+        setCounterTarget(
+          typeof mg.counterTarget === 'number' && Number.isFinite(mg.counterTarget)
+            ? mg.counterTarget
+            : 100
+        );
+        setCounterSuffix(mg.counterSuffix ?? '');
+        setCounterPointsInput((mg.counterPoints || []).join(', '));
+        setTimelineMode(mg.timelineMode || 'vs');
+        setVsLeftTitle(mg.vsLeftTitle || 'SEBELUM');
+        setVsLeftInput((mg.vsLeftPoints || []).join(', '));
+        setVsRightTitle(mg.vsRightTitle || 'SESUDAH');
+        setVsRightInput((mg.vsRightPoints || []).join(', '));
+        if (mg.timelineItems && mg.timelineItems.length > 0) {
+          setTimelineRaw(
+            mg.timelineItems.map((it) => `${it.label}|${it.title}|${it.desc}`).join('\n')
+          );
+        }
+        setUploadedImageUrl(mg.imageUrl || editingBroll.url || '');
+      } else {
+        // Procedural / Image B-Roll clip
+        setEditAsDocumentary(false);
+        setHeadline(editingBroll.title || 'B-Roll Visual');
+        setUploadedImageUrl(editingBroll.url || '');
+      }
+    } else {
+      setEditAsDocumentary(true);
+      setStartSec(Number(currentTime.toFixed(1)));
+    }
+  }, [isOpen, editingBroll, currentTime]);
+
+  // Load image element for live preview canvas
+  useEffect(() => {
+    if (!uploadedImageUrl) {
+      setPreviewImgEl(null);
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => setPreviewImgEl(img);
+    img.onerror = () => setPreviewImgEl(null);
+    img.src = uploadedImageUrl;
+  }, [uploadedImageUrl]);
+
+  // Build live DocumentaryBrollConfig from current form fields
+  const liveConfig: DocumentaryBrollConfig = useMemo(() => {
+    const parsedTimeline: DocumentaryTimelineItem[] = timelineRaw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((line, i) => {
+        const [label, title, desc] = line.split('|').map((s) => s.trim());
+        return {
+          label: label || `FASE ${i + 1}`,
+          title: title || 'Tonggak Utama',
+          desc: desc || '',
+        };
+      });
+
+    return {
+      template,
+      displayMode,
+      accentColor,
+      headline: headline.trim() || 'SOROTAN UTAMA',
+      subheadline: subheadline.trim(),
+      sourceName: sourceName.trim(),
+      bodyText: bodyText.trim(),
+      highlightPhrase: highlightPhrase.trim(),
+      stampText: stampText.trim(),
+      chartStyle,
+      chartUnit: chartUnit.trim(),
+      trendLabel: trendLabel.trim(),
+      isPositiveTrend,
+      dataPoints: parseChartPoints(chartDataInput),
+      counterPrefix,
+      counterTarget: Number.isFinite(Number(counterTarget)) ? Number(counterTarget) : 100,
+      counterSuffix,
+      counterPoints: counterPointsInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 3),
+      timelineMode,
+      timelineItems: parsedTimeline,
+      vsLeftTitle: vsLeftTitle.trim() || 'SEBELUM',
+      vsLeftPoints: vsLeftInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 3),
+      vsRightTitle: vsRightTitle.trim() || 'SESUDAH',
+      vsRightPoints: vsRightInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 3),
+      imageUrl: uploadedImageUrl || undefined,
+    };
+  }, [
+    template,
+    displayMode,
+    accentColor,
+    headline,
+    subheadline,
+    sourceName,
+    bodyText,
+    highlightPhrase,
+    stampText,
+    chartStyle,
+    chartUnit,
+    trendLabel,
+    isPositiveTrend,
+    chartDataInput,
+    counterPrefix,
+    counterTarget,
+    counterSuffix,
+    counterPointsInput,
+    timelineMode,
+    timelineRaw,
+    vsLeftTitle,
+    vsLeftInput,
+    vsRightTitle,
+    vsRightInput,
+    uploadedImageUrl,
+  ]);
+
+  // Draw live preview whenever fields change in Manual / Edit mode
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'manual' || !editAsDocumentary) return;
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle dark video frame backdrop behind overlay mode so user sees transparency
+    const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+    bgGrad.addColorStop(0, '#181c26');
+    bgGrad.addColorStop(1, '#0b0d12');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    renderDocumentaryBroll(
+      ctx,
+      liveConfig,
+      Math.min(1.6, Math.max(1.0, clipDuration * 0.55)),
+      Math.max(2, clipDuration),
+      w,
+      h,
+      previewImgEl
+    );
+  }, [isOpen, activeTab, editAsDocumentary, liveConfig, clipDuration, previewImgEl]);
 
   if (!isOpen) return null;
 
@@ -219,67 +421,46 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     }
   };
 
-  const handleInsertManual = () => {
-    const parsedTimeline: DocumentaryTimelineItem[] = timelineRaw
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .slice(0, 3)
-      .map((line, i) => {
-        const [label, title, desc] = line.split('|').map((s) => s.trim());
-        return {
-          label: label || `FASE ${i + 1}`,
-          title: title || 'Tonggak Utama',
-          desc: desc || '',
+  const handleSaveOrInsertManual = () => {
+    const safeStart = Math.max(0, Math.min(Math.max(0, duration - 0.5), Number(startSec) || 0));
+    const safeDur = Math.max(0.5, Math.min(Math.max(10, duration), Number(clipDuration) || 3.5));
+
+    if (isEditing && editingBroll && onUpdateBroll) {
+      if (!editAsDocumentary) {
+        const updatedSimple: BrollItem = {
+          ...editingBroll,
+          title: headline.trim() || editingBroll.title,
+          startSec: safeStart,
+          duration: safeDur,
+          category: simpleCategory,
+          url: uploadedImageUrl || editingBroll.url,
+          type: uploadedImageUrl && editingBroll.type === 'procedural' ? 'image' : editingBroll.type,
         };
-      });
+        onUpdateBroll(updatedSimple);
+        onClose();
+        return;
+      }
 
-    const config: DocumentaryBrollConfig = {
-      template,
-      displayMode,
-      accentColor,
-      headline: headline.trim() || 'SOROTAN UTAMA',
-      subheadline: subheadline.trim(),
-      sourceName: sourceName.trim(),
-      bodyText: bodyText.trim(),
-      highlightPhrase: highlightPhrase.trim(),
-      stampText: stampText.trim(),
-      chartStyle,
-      chartUnit: chartUnit.trim(),
-      trendLabel: trendLabel.trim(),
-      isPositiveTrend,
-      dataPoints: parseChartPoints(chartDataInput),
-      counterPrefix,
-      counterTarget: Number.isFinite(Number(counterTarget)) ? Number(counterTarget) : 100,
-      counterSuffix,
-      counterPoints: counterPointsInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .slice(0, 3),
-      timelineMode,
-      timelineItems: parsedTimeline,
-      vsLeftTitle: vsLeftTitle.trim() || 'SEBELUM',
-      vsLeftPoints: vsLeftInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .slice(0, 3),
-      vsRightTitle: vsRightTitle.trim() || 'SESUDAH',
-      vsRightPoints: vsRightInput
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .slice(0, 3),
-      imageUrl: uploadedImageUrl || undefined,
-    };
-
-    const safeStart = Math.max(0, Math.min(Math.max(0, duration - 1), Number(startSec) || 0));
-    const safeDur = Math.max(1.5, Math.min(10, Number(clipDuration) || 3.5));
+      const updatedDoc: BrollItem = {
+        ...editingBroll,
+        title: headline.trim().slice(0, 32) || 'B-Roll Dokumenter',
+        type: 'documentary',
+        url: uploadedImageUrl || '',
+        startSec: safeStart,
+        duration: safeDur,
+        category: 'documentary',
+        opacity: 1,
+        blendMode: 'source-over',
+        motionGraphic: liveConfig,
+      };
+      onUpdateBroll(updatedDoc);
+      onClose();
+      return;
+    }
 
     const newItem: BrollItem = {
       id: `doc-manual-${Date.now()}`,
-      title: headline.trim().slice(0, 26) || 'B-Roll Dokumenter',
+      title: headline.trim().slice(0, 32) || 'B-Roll Dokumenter',
       type: 'documentary',
       url: uploadedImageUrl || '',
       startSec: safeStart,
@@ -287,7 +468,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       category: 'documentary',
       opacity: 1,
       blendMode: 'source-over',
-      motionGraphic: config,
+      motionGraphic: liveConfig,
     };
 
     onAddBrolls(
@@ -298,6 +479,15 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     onClose();
   };
 
+  const previewDims =
+    aspectRatio === '9:16'
+      ? { w: 270, h: 480, cls: 'h-48 aspect-[9/16]' }
+      : aspectRatio === '1:1'
+      ? { w: 360, h: 360, cls: 'h-44 aspect-square' }
+      : aspectRatio === '4:5'
+      ? { w: 320, h: 400, cls: 'h-44 aspect-[4/5]' }
+      : { w: 560, h: 315, cls: 'w-full max-w-[380px] aspect-video' };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md"
@@ -306,26 +496,36 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       }}
     >
       <div
-        className="w-full max-w-2xl bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] text-zinc-100"
+        className="w-full max-w-2xl bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-zinc-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-800 bg-zinc-950/90 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/40 flex items-center justify-center text-amber-400 shrink-0">
-              <Layers className="w-5 h-5" />
+        <div className="px-5 py-3.5 border-b border-zinc-800 bg-zinc-950/90 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                isEditing
+                  ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-400'
+                  : 'bg-amber-400/15 border-amber-400/40 text-amber-400'
+              }`}
+            >
+              {isEditing ? <Pencil className="w-4 h-4" /> : <Layers className="w-5 h-5" />}
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h3 className="font-bold text-sm sm:text-base text-white">
-                  B-Roll Studio — Gaya Dokumenter Bisnis
+                <h3 className="font-bold text-sm sm:text-base text-white truncate">
+                  {isEditing ? 'Edit Teks & Isi B-Roll' : 'B-Roll Studio — Gaya Dokumenter Bisnis'}
                 </h3>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  60 FPS GRATIS
-                </span>
+                {!isEditing && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                    60 FPS GRATIS
+                  </span>
+                )}
               </div>
-              <p className="text-[11px] text-zinc-400">
-                Kliping koran ber-stabilo, grafik finansial, counter angka, timeline VS & kolase foto
+              <p className="text-[11px] text-zinc-400 truncate">
+                {isEditing
+                  ? 'Ubah headline, teks stabilo, angka, data grafik, foto, atau durasi klip secara langsung'
+                  : 'Kliping koran ber-stabilo, grafik finansial, counter angka, timeline VS & kolase foto'}
               </p>
             </div>
           </div>
@@ -333,42 +533,44 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
             type="button"
             disabled={isGenerating}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Mode Tabs */}
-        <div className="px-5 pt-3 pb-2 bg-zinc-950/50 border-b border-zinc-800/80 flex gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('ai')}
-            className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
-              activeTab === 'ai'
-                ? 'bg-amber-400 text-black border-amber-300 shadow-md shadow-amber-500/20'
-                : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-            }`}
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>Auto-Generate dari Naskah (AI)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setStartSec(Number(currentTime.toFixed(1)));
-              setActiveTab('manual');
-            }}
-            className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
-              activeTab === 'manual'
-                ? 'bg-cyan-500 text-black border-cyan-400 shadow-md shadow-cyan-500/20'
-                : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-            }`}
-          >
-            <ImagePlus className="w-4 h-4" />
-            <span>Buat Klip Manual / Upload Foto</span>
-          </button>
-        </div>
+        {/* Mode Tabs (Hidden when editing an existing clip) */}
+        {!isEditing && (
+          <div className="px-5 pt-3 pb-2 bg-zinc-950/50 border-b border-zinc-800/80 flex gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('ai')}
+              className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
+                activeTab === 'ai'
+                  ? 'bg-amber-400 text-black border-amber-300 shadow-md shadow-amber-500/20'
+                  : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Auto-Generate dari Naskah (AI)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStartSec(Number(currentTime.toFixed(1)));
+                setActiveTab('manual');
+              }}
+              className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
+                activeTab === 'manual'
+                  ? 'bg-cyan-500 text-black border-cyan-400 shadow-md shadow-cyan-500/20'
+                  : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+              }`}
+            >
+              <ImagePlus className="w-4 h-4" />
+              <span>Buat Klip Manual / Upload Foto</span>
+            </button>
+          </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -501,12 +703,120 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                 )}
               </button>
             </>
+          ) : !editAsDocumentary && isEditing ? (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-zinc-300">
+                    Judul / Teks B-Roll
+                  </label>
+                  <input
+                    type="text"
+                    value={headline}
+                    onChange={(e) => setHeadline(e.target.value)}
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none focus:border-cyan-400"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">Mulai (detik)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(1, duration)}
+                      step={0.1}
+                      value={startSec}
+                      onChange={(e) => setStartSec(parseFloat(e.target.value) || 0)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">Durasi (detik)</label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={Math.max(10, duration)}
+                      step={0.1}
+                      value={clipDuration}
+                      onChange={(e) => setClipDuration(parseFloat(e.target.value) || 3.0)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">Tema Visual</label>
+                    <select
+                      value={simpleCategory}
+                      onChange={(e) => setSimpleCategory(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                    >
+                      <option value="tech">Tech</option>
+                      <option value="city">City</option>
+                      <option value="nature">Nature</option>
+                      <option value="abstract">Abstract</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-amber-400/10 border border-amber-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-amber-300">
+                    Ingin teks ber-stabilo, grafik, atau counter angka?
+                  </div>
+                  <p className="text-[11px] text-zinc-300">
+                    Ubah klip ini ke format B-Roll Dokumenter gaya Raymond Chin.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditAsDocumentary(true)}
+                  className="px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs shrink-0 cursor-pointer"
+                >
+                  Ubah ke Dokumenter
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveOrInsertManual}
+                  className="flex-1 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Simpan Perubahan B-Roll</span>
+                </button>
+              </div>
+            </div>
           ) : (
             <>
+              {/* Live Real-Time Canvas Preview */}
+              <div className="p-3 rounded-xl bg-[#0b0d12] border border-zinc-800 flex flex-col items-center justify-center gap-1.5">
+                <div className="w-full flex items-center justify-between text-[10px] text-zinc-400 px-1">
+                  <span className="font-semibold text-cyan-400">Live Preview B-Roll</span>
+                  <span className="font-mono">
+                    {aspectRatio} · {startSec.toFixed(1)}s–{(startSec + clipDuration).toFixed(1)}s
+                  </span>
+                </div>
+                <canvas
+                  ref={previewCanvasRef}
+                  width={previewDims.w}
+                  height={previewDims.h}
+                  className={`${previewDims.cls} rounded-lg border border-zinc-800 bg-black shadow-lg`}
+                />
+              </div>
+
               {/* 1. Template Picker */}
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-zinc-300 block">
-                  1. Pilih Gaya Motion Graphic:
+                  1. Gaya Motion Graphic:
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {TEMPLATE_CARDS.map((t) => {
@@ -620,16 +930,17 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                 </div>
               </div>
 
-              {/* 3. Shared Headline & Stamp */}
+              {/* 3. Shared Headline, Subheadline & Stamp */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2 space-y-1">
-                  <label className="text-[11px] font-semibold text-zinc-300">
+                  <label className="text-[11px] font-semibold text-zinc-200">
                     Judul / Headline Utama
                   </label>
                   <input
                     type="text"
                     value={headline}
                     onChange={(e) => setHeadline(e.target.value)}
+                    autoFocus={isEditing}
                     className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none focus:border-cyan-400"
                   />
                 </div>
@@ -646,6 +957,21 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                   />
                 </div>
               </div>
+
+              {template !== 'big-counter' && (
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">
+                    Sub-judul / Keterangan Tambahan (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={subheadline}
+                    onChange={(e) => setSubheadline(e.target.value)}
+                    placeholder="Keterangan singkat di bawah judul..."
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-cyan-400"
+                  />
+                </div>
+              )}
 
               {/* 4. Template-Specific Fields */}
               {template === 'newspaper-highlight' && (
@@ -922,14 +1248,34 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleInsertManual}
-                className="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-cyan-500/20 cursor-pointer"
-              >
-                <Layers className="w-4 h-4" />
-                <span>Sisipkan Klip B-Roll ke Timeline ({startSec.toFixed(1)}s)</span>
-              </button>
+              <div className="flex items-center gap-2 pt-1">
+                {isEditing && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveOrInsertManual}
+                  className="flex-1 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-cyan-500/20 cursor-pointer"
+                >
+                  {isEditing ? (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>Simpan Perubahan B-Roll</span>
+                    </>
+                  ) : (
+                    <>
+                      <Layers className="w-4 h-4" />
+                      <span>Sisipkan Klip B-Roll ke Timeline ({startSec.toFixed(1)}s)</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </>
           )}
         </div>

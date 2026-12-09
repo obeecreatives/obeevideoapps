@@ -18,6 +18,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Plus,
+  Pencil,
 } from 'lucide-react';
 import { CaptionItem, BrollItem, VideoClip } from '../types/editor';
 
@@ -52,6 +53,7 @@ interface TimelineProps {
   onUpdateVideoClips: (clips: VideoClip[]) => void;
   onQuickAddCaption?: () => void;
   onQuickAddBroll?: () => void;
+  onEditBroll?: (item: BrollItem) => void;
   onDeleteBroll?: (id: string) => void;
   onDeleteCaption?: (id: string) => void;
   onDeleteClip?: (id: string) => void;
@@ -94,18 +96,22 @@ export const Timeline: React.FC<TimelineProps> = ({
   onUpdateVideoClips,
   onQuickAddCaption,
   onQuickAddBroll,
+  onEditBroll,
   onDeleteBroll,
   onDeleteCaption,
   onDeleteClip,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const trackContentRef = useRef<HTMLDivElement>(null);
+  const dragCommittedRef = useRef<boolean>(false);
 
   const [zoomLevel, setZoomLevel] = useState(1);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [dragState, setDragState] = useState<DragAction | null>(null);
   const [dragTooltip, setDragTooltip] = useState<string | null>(null);
+  const [editingCaptionId, setEditingCaptionId] = useState<string | null>(null);
+  const [editingCaptionText, setEditingCaptionText] = useState<string>('');
 
   const totalDuration = Math.max(5, duration || 15);
   const MIN_CLIP_DUR = 0.5;
@@ -189,7 +195,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     if (e.button !== 0) return;
 
     onSelectItem({ track, id });
-    onCommitHistory();
+    dragCommittedRef.current = false;
     setDragState({
       track,
       id,
@@ -202,6 +208,19 @@ export const Timeline: React.FC<TimelineProps> = ({
     });
   };
 
+  const commitInlineCaptionEdit = useCallback(() => {
+    if (!editingCaptionId) return;
+    const trimmed = editingCaptionText.trim();
+    if (trimmed) {
+      onCommitHistory();
+      onUpdateCaptions(
+        captions.map((c) => (c.id === editingCaptionId ? { ...c, text: trimmed } : c))
+      );
+    }
+    setEditingCaptionId(null);
+    setEditingCaptionText('');
+  }, [editingCaptionId, editingCaptionText, captions, onCommitHistory, onUpdateCaptions]);
+
   // Global mousemove / mouseup listeners for smooth scrubbing, dragging, and trimming
   useEffect(() => {
     if (!isScrubbing && !dragState) return;
@@ -213,8 +232,14 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
 
       if (dragState && trackContentRef.current) {
-        const rect = trackContentRef.current.getBoundingClientRect();
         const deltaPx = e.clientX - dragState.startClientX;
+        // Require a small 4px drag threshold so single/double clicks never jitter clips or pollute undo stack
+        if (!dragCommittedRef.current) {
+          if (Math.abs(deltaPx) < 4) return;
+          dragCommittedRef.current = true;
+          onCommitHistory();
+        }
+        const rect = trackContentRef.current.getBoundingClientRect();
         const deltaSec = (deltaPx / Math.max(1, rect.width)) * totalDuration;
 
         if (dragState.track === 'broll') {
@@ -376,6 +401,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     videoClips,
     applySnap,
     onSeek,
+    onCommitHistory,
     onUpdateBrolls,
     onUpdateCaptions,
     onUpdateVideoClips,
@@ -457,6 +483,34 @@ export const Timeline: React.FC<TimelineProps> = ({
           >
             <Scissors className="w-3.5 h-3.5 text-cyan-400" />
             <span>Split</span>
+          </button>
+
+          {/* Edit Selected B-Roll or Caption Text */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!selectedItem) return;
+              if (selectedItem.track === 'broll') {
+                const target = brolls.find((x) => x.id === selectedItem.id);
+                if (target) onEditBroll?.(target);
+              } else if (selectedItem.track === 'caption') {
+                const target = captions.find((x) => x.id === selectedItem.id);
+                if (target) {
+                  setEditingCaptionId(target.id);
+                  setEditingCaptionText(target.text);
+                }
+              }
+            }}
+            disabled={!selectedItem || selectedItem.track === 'video'}
+            className={`px-2 py-1 rounded border flex items-center gap-1 transition-colors whitespace-nowrap ${
+              selectedItem && selectedItem.track !== 'video'
+                ? 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-400/50 text-amber-200 cursor-pointer'
+                : 'bg-[#1c1f26] border-zinc-800 text-zinc-400 opacity-35 cursor-not-allowed'
+            }`}
+            title="Edit teks & isi klip terpilih (atau double-klik klip di timeline)"
+          >
+            <Pencil className="w-3 h-3" />
+            <span className="hidden sm:inline">Edit Teks</span>
           </button>
 
           {/* Trim Left to Playhead */}
@@ -669,14 +723,25 @@ export const Timeline: React.FC<TimelineProps> = ({
                 const isSelected =
                   selectedItem?.track === 'caption' && selectedItem.id === cap.id;
 
+                const isEditingCap = editingCaptionId === cap.id;
+
                 return (
                   <div
                     key={cap.id}
-                    onMouseDown={(e) =>
-                      startClipDrag(e, 'caption', cap.id, 'move', cap.startSec, capDur)
-                    }
+                    onMouseDown={(e) => {
+                      if (isEditingCap) {
+                        e.stopPropagation();
+                        return;
+                      }
+                      startClipDrag(e, 'caption', cap.id, 'move', cap.startSec, capDur);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setEditingCaptionId(cap.id);
+                      setEditingCaptionText(cap.text);
+                    }}
                     className={`absolute top-1 bottom-1 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] text-amber-100 group cursor-grab active:cursor-grabbing border transition-colors ${
-                      isSelected
+                      isSelected || isEditingCap
                         ? 'bg-amber-500/35 border-white ring-1 ring-white/80 z-20'
                         : 'bg-amber-500/20 border-amber-500/55 hover:border-amber-300 z-10'
                     }`}
@@ -684,7 +749,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                       left: `${leftPercent}%`,
                       width: `${Math.max(1.5, widthPercent)}%`,
                     }}
-                    title={`Teks: ${cap.text} (${cap.startSec.toFixed(1)}s–${cap.endSec.toFixed(1)}s) · Geser untuk pindah, tarik tepi untuk potong`}
+                    title={`Teks: ${cap.text} (${cap.startSec.toFixed(1)}s–${cap.endSec.toFixed(1)}s) · Double-klik untuk edit teks · Geser untuk pindah · Tarik tepi untuk potong`}
                   >
                     {/* Left Trim Handle */}
                     <div
@@ -699,11 +764,32 @@ export const Timeline: React.FC<TimelineProps> = ({
                       title="Tarik untuk trim awal teks"
                     />
 
-                    <span className="truncate font-medium px-1 pointer-events-none">
-                      {cap.text}
-                    </span>
+                    {isEditingCap ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingCaptionText}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setEditingCaptionText(e.target.value)}
+                        onBlur={commitInlineCaptionEdit}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === 'Enter') commitInlineCaptionEdit();
+                          if (e.key === 'Escape') {
+                            setEditingCaptionId(null);
+                            setEditingCaptionText('');
+                          }
+                        }}
+                        className="w-full mx-1 bg-zinc-950/90 text-white text-[10px] px-1.5 py-0.5 rounded border border-cyan-400 outline-none z-20"
+                      />
+                    ) : (
+                      <span className="truncate font-medium px-1 pointer-events-none">
+                        {cap.text}
+                      </span>
+                    )}
 
-                    {onDeleteCaption && (
+                    {!isEditingCap && onDeleteCaption && (
                       <button
                         type="button"
                         onMouseDown={(e) => e.stopPropagation()}
@@ -750,6 +836,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                     onMouseDown={(e) =>
                       startClipDrag(e, 'broll', b.id, 'move', b.startSec, b.duration)
                     }
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onEditBroll?.(b);
+                    }}
                     className={`absolute top-1 bottom-1 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] group cursor-grab active:cursor-grabbing border transition-colors ${
                       isSelected
                         ? isDoc
@@ -765,7 +855,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     }}
                     title={`B-Roll: ${b.title} (${b.startSec.toFixed(1)}s–${(
                       b.startSec + b.duration
-                    ).toFixed(1)}s) · Geser untuk pindah, tarik tepi kiri/kanan untuk atur durasi`}
+                    ).toFixed(1)}s) · Double-klik untuk edit teks · Geser untuk pindah · Tarik tepi untuk trim`}
                   >
                     {/* Left Trim Handle */}
                     <div
@@ -784,20 +874,36 @@ export const Timeline: React.FC<TimelineProps> = ({
                       {b.title}
                     </span>
 
-                    {onDeleteBroll && (
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteBroll(b.id);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 mr-1 text-zinc-200 hover:text-rose-400 cursor-pointer shrink-0 z-10"
-                        title="Hapus B-Roll"
-                      >
-                        <Trash2 className="w-2.5 h-2.5" />
-                      </button>
-                    )}
+                    <div className="flex items-center gap-0.5 mr-1 shrink-0 z-10">
+                      {onEditBroll && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditBroll(b);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-100 hover:text-cyan-300 cursor-pointer"
+                          title="Edit teks & isi B-Roll (atau double-klik)"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      {onDeleteBroll && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteBroll(b.id);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-200 hover:text-rose-400 cursor-pointer"
+                          title="Hapus B-Roll"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </div>
 
                     {/* Right Trim Handle */}
                     <div
