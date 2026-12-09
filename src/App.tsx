@@ -188,7 +188,27 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const getExportVideoElementsRef = useRef<(() => HTMLVideoElement[]) | null>(null);
   const workspaceGridRef = useRef<HTMLDivElement>(null);
+
+  // Active Export Mode State (upgrades canvas resolution + bakes color filters + unmutes audio during render)
+  const [exportQualityOverride, setExportQualityOverride] = useState<PreviewQuality | null>(null);
+  const [isExportingVideo, setIsExportingVideo] = useState<boolean>(false);
+  const [exportEndedSignal, setExportEndedSignal] = useState<number>(0);
+
+  const handleStartExportMode = useCallback((quality: PreviewQuality) => {
+    setExportQualityOverride(quality);
+    setIsExportingVideo(true);
+  }, []);
+
+  const handleEndExportMode = useCallback(() => {
+    setExportQualityOverride(null);
+    setIsExportingVideo(false);
+  }, []);
+
+  const handleExportPlaybackEnded = useCallback(() => {
+    setExportEndedSignal((n) => n + 1);
+  }, []);
 
   const handlePanelResetNotice = useCallback((msg: string) => {
     setStatusMessage(msg);
@@ -1736,6 +1756,10 @@ export default function App() {
             audioDucking={audioDucking}
             layoutSettings={layoutSettings}
             previewQuality={previewQuality}
+            exportQualityOverride={exportQualityOverride}
+            isExporting={isExportingVideo}
+            onExportPlaybackEnded={handleExportPlaybackEnded}
+            getExportVideoElementsRef={getExportVideoElementsRef}
             explainerProject={explainerProject}
             onExplainerAudioDuration={handleExplainerAudioDuration}
             onSelectAspectRatio={setAspectRatio}
@@ -2025,12 +2049,18 @@ export default function App() {
       <ExportModal
         isOpen={isExportOpen}
         onClose={() => setIsExportOpen(false)}
+        projectTitle={currentProject.title}
         canvasRef={canvasRef}
         videoRef={videoRef}
+        getExportVideoElementsRef={getExportVideoElementsRef}
         aspectRatio={aspectRatio}
         duration={duration}
+        currentTime={currentTime}
         filterSettings={filterSettings}
         explainerProject={explainerProject}
+        exportEndedSignal={exportEndedSignal}
+        onStartExportMode={handleStartExportMode}
+        onEndExportMode={handleEndExportMode}
         onSeek={setCurrentTime}
         onSetPlaying={setIsPlaying}
       />

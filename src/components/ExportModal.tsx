@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   X,
   Download,
@@ -6,190 +6,586 @@ import {
   CheckCircle2,
   Film,
   Sparkles,
-  Sliders,
-  Share2,
+  Volume2,
+  RotateCcw,
+  StopCircle,
+  AlertCircle,
 } from 'lucide-react';
-import { AspectRatio, ExplainerProject, VideoFilterSettings } from '../types/editor';
+import {
+  AspectRatio,
+  ExplainerProject,
+  PreviewQuality,
+  VideoFilterSettings,
+} from '../types/editor';
 
 interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  projectTitle?: string;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  getExportVideoElementsRef?: React.MutableRefObject<(() => HTMLVideoElement[]) | null>;
   aspectRatio: AspectRatio;
   duration: number;
+  currentTime?: number;
   filterSettings: VideoFilterSettings;
   explainerProject?: ExplainerProject | null;
+  exportEndedSignal?: number;
+  onStartExportMode?: (quality: PreviewQuality) => void;
+  onEndExportMode?: () => void;
   onSeek?: (time: number) => void;
   onSetPlaying?: (playing: boolean) => void;
+}
+
+// Persistent fallback WeakMap so a video element is NEVER double-bound to createMediaElementSource
+const mediaElementBusCache = new WeakMap<
+  HTMLMediaElement,
+  {
+    ctx: AudioContext;
+    source: MediaElementAudioSourceNode;
+    dest: MediaStreamAudioDestinationNode;
+  }
+>();
+
+function getOrCreateMediaElementAudioTrack(
+  mediaEl: HTMLMediaElement
+): MediaStreamTrack | null {
+  try {
+    let cached = mediaElementBusCache.get(mediaEl);
+    if (!cached) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaElementSource(mediaEl);
+      const dest = ctx.createMediaStreamDestination();
+      // Keep audible playback AND feed recording destination
+      source.connect(ctx.destination);
+      source.connect(dest);
+      cached = { ctx, source, dest };
+      mediaElementBusCache.set(mediaEl, cached);
+    }
+    if (cached.ctx.state === 'suspended') {
+      cached.ctx.resume().catch(() => {});
+    }
+    return cached.dest.stream.getAudioTracks()[0] || null;
+  } catch (err) {
+    console.warn('[ExportModal] MediaElementAudioSource fallback failed:', err);
+    return null;
+  }
+}
+
+function pickSupportedMime(format: 'mp4' | 'webm'): { mimeType: string; ext: 'mp4' | 'webm' } | null {
+  if (typeof MediaRecorder === 'undefined') return null;
+  const mp4Candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1.640028,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4;codecs=h264,aac',
+    'video/mp4',
+  ];
+  const webmCandidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9',
+    'video/webm',
+  ];
+
+  const list = format === 'mp4' ? mp4Candidates : webmCandidates;
+  for (const m of list) {
+    try {
+      if (MediaRecorder.isTypeSupported(m)) {
+        return { mimeType: m, ext: format };
+      }
+    } catch {
+      // ignore unsupported query
+    }
+  }
+  return null;
+}
+
+function waitAnimationFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count;
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) resolve();
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+function formatDurationClock(sec: number): string {
+  const safe = Math.max(0, sec || 0);
+  const m = Math.floor(safe / 60);
+  const s = Math.floor(safe % 60);
+  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function sanitizeFileName(raw: string): string {
+  const clean = (raw || 'video')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return clean || 'video';
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   onClose,
+  projectTitle = 'obeemotion-project',
   canvasRef,
   videoRef,
+  getExportVideoElementsRef,
   aspectRatio,
   duration,
+  currentTime = 0,
   filterSettings,
   explainerProject,
+  exportEndedSignal = 0,
+  onStartExportMode,
+  onEndExportMode,
   onSeek,
   onSetPlaying,
 }) => {
+  const mp4Support = useMemo(() => pickSupportedMime('mp4'), []);
+  const webmSupport = useMemo(() => pickSupportedMime('webm'), []);
+
   const [resolution, setResolution] = useState<'1080p' | '720p'>('1080p');
-  const [fps, setFps] = useState<30 | 60>(60);
+  const [fps, setFps] = useState<30 | 60>(30);
+  const [format, setFormat] = useState<'mp4' | 'webm'>(() => (mp4Support ? 'mp4' : 'webm'));
+
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [capturedAudioLabel, setCapturedAudioLabel] = useState<string>('');
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('mp4');
+  const [downloadSizeBytes, setDownloadSizeBytes] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Active recording refs for clean stop/cancel/unmount
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const explainerSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const intervalRef = useRef<number | null>(null);
+  const isCancelledRef = useRef<boolean>(false);
+  const lastEndedSignalRef = useRef<number>(exportEndedSignal);
+
+  const cleanupExportResources = useCallback(() => {
+    if (intervalRef.current !== null) {
+      window.clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    if (explainerSourceRef.current) {
+      try {
+        explainerSourceRef.current.stop();
+      } catch {
+        // ignore
+      }
+      explainerSourceRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (onSetPlaying) onSetPlaying(false);
+    if (onEndExportMode) onEndExportMode();
+  }, [onSetPlaying, onEndExportMode]);
+
+  const stopActiveRecorder = useCallback(() => {
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  // Stop MediaRecorder cleanly the exact moment VideoCanvas reaches the final frame
+  useEffect(() => {
+    if (exportEndedSignal !== lastEndedSignalRef.current) {
+      lastEndedSignalRef.current = exportEndedSignal;
+      if (isExporting && recorderRef.current && recorderRef.current.state !== 'inactive') {
+        setExportProgress(100);
+        stopActiveRecorder();
+      }
+    }
+  }, [exportEndedSignal, isExporting, stopActiveRecorder]);
+
+  // Keep progress smoothly synced with actual timeline timecode during export
+  useEffect(() => {
+    if (!isExporting || duration <= 0) return;
+    const pct = Math.min(99, Math.max(0, Math.round((currentTime / duration) * 100)));
+    setExportProgress((prev) => (pct > prev ? pct : prev));
+  }, [isExporting, currentTime, duration]);
+
+  // Revoke object URL on unmount or replacement
+  useEffect(() => {
+    return () => {
+      if (downloadUrl) {
+        URL.revokeObjectURL(downloadUrl);
+      }
+    };
+  }, [downloadUrl]);
+
+  // Ensure resources are cleaned up if modal unmounts
+  useEffect(() => {
+    return () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        isCancelledRef.current = true;
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanupExportResources();
+    };
+  }, [cleanupExportResources]);
 
   if (!isOpen) return null;
 
+  const handleCancelExport = () => {
+    isCancelledRef.current = true;
+    stopActiveRecorder();
+    cleanupExportResources();
+    setIsExporting(false);
+    setExportProgress(0);
+    if (onSeek) onSeek(0);
+  };
+
+  const handleCloseModal = () => {
+    if (isExporting) {
+      handleCancelExport();
+    }
+    onClose();
+  };
+
+  const handleResetToConfigure = () => {
+    if (downloadUrl) {
+      URL.revokeObjectURL(downloadUrl);
+      setDownloadUrl(null);
+    }
+    setDownloadSizeBytes(0);
+    setExportProgress(0);
+    setErrorMessage(null);
+  };
+
   const handleStartExport = async () => {
     const canvas = canvasRef.current;
-    const video = videoRef.current;
+    const masterVideo = videoRef.current;
 
     if (!canvas) {
-      setErrorMessage('Canvas belum siap untuk dirender.');
+      setErrorMessage('Canvas pemutar belum siap untuk dirender.');
       return;
     }
 
+    const chosen =
+      pickSupportedMime(format) ||
+      pickSupportedMime(format === 'mp4' ? 'webm' : 'mp4');
+
+    if (!chosen) {
+      setErrorMessage(
+        'Browser ini belum mendukung perekaman video (MediaRecorder). Gunakan Chrome atau Edge versi terbaru.'
+      );
+      return;
+    }
+
+    if (downloadUrl) {
+      URL.revokeObjectURL(downloadUrl);
+      setDownloadUrl(null);
+    }
+
+    isCancelledRef.current = false;
     setErrorMessage(null);
     setIsExporting(true);
     setExportProgress(0);
-    setDownloadUrl(null);
-
-    let exportAudioCtx: AudioContext | null = null;
-    let exportAudioSource: AudioBufferSourceNode | null = null;
+    setDownloadExt(chosen.ext);
+    setDownloadSizeBytes(0);
+    setCapturedAudioLabel('Menyiapkan video & audio...');
 
     try {
-      // Reset timeline to 0
+      // 1. Switch canvas to true export resolution (1080p or 720p) & enable pixel-baked color filters + unmuted audio
+      if (onStartExportMode) {
+        onStartExportMode(resolution === '1080p' ? 'high' : 'normal');
+      }
+      if (onSetPlaying) onSetPlaying(false);
       if (onSeek) onSeek(0);
-      if (video && !(explainerProject?.active)) {
-        video.currentTime = 0;
-        await video.play().catch(() => {});
+
+      // Give React + VideoCanvas 2 frames to resize canvas to full 1080p/720p and repaint frame 0
+      await waitAnimationFrames(3);
+
+      const isSoloExplainerWithAudio = Boolean(
+        explainerProject?.active && explainerProject.audioUrl
+      );
+
+      // 2. Collect video elements & prime audio pipeline cleanly from t = 0
+      const videoElements =
+        getExportVideoElementsRef?.current?.() ||
+        (masterVideo ? [masterVideo] : []);
+
+      // Reset master video to 0 and unmute for audio capture
+      if (masterVideo && !isSoloExplainerWithAudio) {
+        masterVideo.muted = false;
+        try {
+          masterVideo.currentTime = 0;
+        } catch {
+          // ignore
+        }
       }
 
-      // Capture video stream from canvas
-      const canvasStream = canvas.captureStream(fps);
-      const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+      // Build unified Web Audio mixer for original video audio + AI Explainer audio
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const exportAudioCtx = new AudioCtx();
+      audioCtxRef.current = exportAudioCtx;
+      if (exportAudioCtx.state === 'suspended') {
+        await exportAudioCtx.resume().catch(() => {});
+      }
+      const audioDest = exportAudioCtx.createMediaStreamDestination();
+      const extraDirectAudioTracks: MediaStreamTrack[] = [];
+      let audioSourcesConnected = 0;
 
-      // If AI Explainer voiceover WAV exists, decode and mux into export stream
+      // Helper to connect a <video>'s audio track into audioDest (via captureStream or fallback WeakMap bus)
+      const attachVideoAudio = async (v: HTMLVideoElement): Promise<boolean> => {
+        try {
+          v.muted = false;
+          const capFn =
+            (v as HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream })
+              .captureStream ||
+            (v as HTMLVideoElement & { mozCaptureStream?: () => MediaStream }).mozCaptureStream;
+
+          if (typeof capFn === 'function') {
+            let stream = capFn.call(v);
+            if (stream.getAudioTracks().length === 0) {
+              // Chromium populates captureStream audio tracks right after playback starts
+              await v.play().catch(() => {});
+              await new Promise((r) => setTimeout(r, 80));
+              stream = capFn.call(v);
+              v.pause();
+              try {
+                v.currentTime = 0;
+              } catch {
+                // ignore
+              }
+            }
+            const aTracks = stream.getAudioTracks();
+            if (aTracks.length > 0) {
+              const src = exportAudioCtx.createMediaStreamSource(new MediaStream(aTracks));
+              src.connect(audioDest);
+              return true;
+            }
+          }
+
+          // Fallback for Safari / browsers without video.captureStream audio
+          if (v === masterVideo) {
+            const fallbackTrack = getOrCreateMediaElementAudioTrack(v);
+            if (fallbackTrack) {
+              extraDirectAudioTracks.push(fallbackTrack);
+              return true;
+            }
+          }
+        } catch (err) {
+          console.warn('[ExportModal] Could not capture video audio track:', err);
+        }
+        return false;
+      };
+
+      // Attach audio from original video footage (unless solo AI Explainer replaces it)
+      if (!isSoloExplainerWithAudio) {
+        for (const vidEl of videoElements) {
+          const attached = await attachVideoAudio(vidEl);
+          if (attached) audioSourcesConnected += 1;
+        }
+      }
+
+      // Attach AI Explainer voiceover WAV if active
+      let explainerBufferSource: AudioBufferSourceNode | null = null;
       if (explainerProject?.active && explainerProject.audioUrl) {
         try {
           const resp = await fetch(explainerProject.audioUrl);
           const arrayBuf = await resp.arrayBuffer();
-          exportAudioCtx = new AudioContext();
           const decoded = await exportAudioCtx.decodeAudioData(arrayBuf);
-          const dest = exportAudioCtx.createMediaStreamDestination();
-          exportAudioSource = exportAudioCtx.createBufferSource();
-          exportAudioSource.buffer = decoded;
-          exportAudioSource.connect(dest);
-          const audioTracks = dest.stream.getAudioTracks();
-          audioTracks.forEach((t) => tracks.push(t));
+          explainerBufferSource = exportAudioCtx.createBufferSource();
+          explainerBufferSource.buffer = decoded;
+          explainerBufferSource.connect(audioDest);
+          explainerSourceRef.current = explainerBufferSource;
+          audioSourcesConnected += 1;
         } catch (audioErr) {
-          console.warn('Could not mux explainer audio into export:', audioErr);
+          console.warn('[ExportModal] Could not mux explainer audio into export:', audioErr);
         }
       }
 
-      const combinedStream = new MediaStream(tracks);
+      if (audioSourcesConnected > 0) {
+        setCapturedAudioLabel(
+          isSoloExplainerWithAudio
+            ? 'Audio Narator AI aktif'
+            : 'Audio asli video ikut direkam'
+        );
+      } else {
+        setCapturedAudioLabel('Video saja (tanpa track audio)');
+      }
 
-      // Setup MediaRecorder
-      const mimeTypes = [
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm',
-        'video/mp4',
-      ];
-      let selectedMime = 'video/webm';
-      for (const m of mimeTypes) {
-        if (MediaRecorder.isTypeSupported(m)) {
-          selectedMime = m;
-          break;
+      // Re-seek cleanly to 0 right before recorder starts
+      if (onSeek) onSeek(0);
+      if (masterVideo && !isSoloExplainerWithAudio) {
+        try {
+          masterVideo.currentTime = 0;
+        } catch {
+          // ignore
         }
       }
+      await waitAnimationFrames(2);
+
+      // 3. Combine full-resolution Canvas video stream + mixed audio track(s)
+      const canvasStream = canvas.captureStream(fps);
+      const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+
+      const mixedAudioTracks = audioDest.stream.getAudioTracks();
+      if (audioSourcesConnected > 0 && mixedAudioTracks.length > 0 && extraDirectAudioTracks.length === 0) {
+        mixedAudioTracks.forEach((t) => combinedTracks.push(t));
+      } else if (extraDirectAudioTracks.length > 0) {
+        extraDirectAudioTracks.forEach((t) => combinedTracks.push(t));
+      }
+
+      const combinedStream = new MediaStream(combinedTracks);
+
+      // 4. Configure MediaRecorder with crisp HD bitrate
+      const videoBps =
+        resolution === '1080p'
+          ? fps === 60
+            ? 12_000_000
+            : 8_500_000
+          : fps === 60
+          ? 6_000_000
+          : 4_500_000;
 
       const recorder = new MediaRecorder(combinedStream, {
-        mimeType: selectedMime,
-        videoBitsPerSecond: resolution === '1080p' ? 8000000 : 4000000,
+        mimeType: chosen.mimeType,
+        videoBitsPerSecond: videoBps,
+        audioBitsPerSecond: 128_000,
       });
+      recorderRef.current = recorder;
 
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) {
+        if (e.data && e.data.size > 0) {
           chunks.push(e.data);
         }
       };
 
-      recorder.onstop = () => {
-        if (exportAudioSource) {
-          try {
-            exportAudioSource.stop();
-          } catch {
-            // ignore
-          }
-        }
-        if (exportAudioCtx) {
-          exportAudioCtx.close().catch(() => {});
-        }
-        if (onSetPlaying) onSetPlaying(false);
-        const blob = new Blob(chunks, { type: selectedMime });
-        const url = URL.createObjectURL(blob);
-        setDownloadUrl(url);
+      recorder.onerror = () => {
+        cleanupExportResources();
         setIsExporting(false);
-        setExportProgress(100);
+        setErrorMessage('Terjadi kesalahan saat merekam stream video. Coba turunkan ke 720p atau WebM.');
       };
 
-      recorder.start();
-      if (exportAudioSource) {
-        exportAudioSource.start(0);
+      recorder.onstop = () => {
+        recorderRef.current = null;
+        cleanupExportResources();
+        if (isCancelledRef.current) {
+          setIsExporting(false);
+          setExportProgress(0);
+          return;
+        }
+        const blob = new Blob(chunks, { type: chosen.mimeType });
+        const url = URL.createObjectURL(blob);
+        setDownloadUrl(url);
+        setDownloadSizeBytes(blob.size);
+        setIsExporting(false);
+        setExportProgress(100);
+        if (onSeek) onSeek(0);
+      };
+
+      // Start recording in steady 250ms chunks + launch synchronized playback
+      recorder.start(250);
+      if (explainerBufferSource) {
+        explainerBufferSource.start(0);
       }
       if (onSetPlaying) onSetPlaying(true);
 
-      // Progress tracker based on project duration
-      const totalSec = Math.max(3, duration || 15);
+      // Safety fallback timeout (VideoCanvas normally triggers exportEndedSignal at the exact final frame)
+      const totalSec = Math.max(1, duration || 15);
       const startMs = performance.now();
-      const interval = setInterval(() => {
+      intervalRef.current = window.setInterval(() => {
         const elapsedSec = (performance.now() - startMs) / 1000;
-        const progress = Math.min(100, Math.round((elapsedSec / totalSec) * 100));
-        setExportProgress(progress);
+        const estProgress = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
+        setExportProgress((prev) => (estProgress > prev ? estProgress : prev));
 
-        if (elapsedSec >= totalSec) {
-          clearInterval(interval);
-          if (recorder.state !== 'inactive') {
-            recorder.stop();
+        if (elapsedSec >= totalSec + 0.45) {
+          if (intervalRef.current !== null) {
+            window.clearInterval(intervalRef.current);
+            intervalRef.current = null;
           }
-          if (video) video.pause();
+          stopActiveRecorder();
         }
-      }, 150);
+      }, 200);
     } catch (err) {
-      console.error('Export failed:', err);
-      if (exportAudioCtx) exportAudioCtx.close().catch(() => {});
-      if (onSetPlaying) onSetPlaying(false);
+      console.error('[ExportModal] Export failed:', err);
+      cleanupExportResources();
       setIsExporting(false);
-      setErrorMessage('Gagal mengekspor video melalui MediaRecorder browser.');
+      setErrorMessage('Gagal memulai render video di browser. Pastikan video sudah selesai dimuat lalu coba lagi.');
     }
   };
+
+  const outputPixelLabel = (() => {
+    if (resolution === '1080p') {
+      switch (aspectRatio) {
+        case '9:16':
+          return '1080 × 1920';
+        case '1:1':
+          return '1080 × 1080';
+        case '4:5':
+          return '1080 × 1350';
+        default:
+          return '1920 × 1080';
+      }
+    }
+    switch (aspectRatio) {
+      case '9:16':
+        return '720 × 1280';
+      case '1:1':
+        return '720 × 720';
+      case '4:5':
+        return '720 × 900';
+      default:
+        return '1280 × 720';
+    }
+  })();
+
+  const downloadFilename = `obeemotion-${sanitizeFileName(projectTitle)}-${resolution}.${downloadExt}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-200">
       <div className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl relative text-zinc-100 space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
               <Film className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-zinc-100">Ekspor Video AI Real-Time</h3>
+              <h3 className="font-bold text-base text-zinc-100">Ekspor Video Final</h3>
               <p className="text-xs text-zinc-400">
-                Render semua layer sinematik, subtitle, dan B-roll ke file video
+                Render video HD + audio asli + warna, subtitle & B-Roll langsung di browser
               </p>
             </div>
           </div>
           <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+            type="button"
+            onClick={handleCloseModal}
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+            title="Tutup"
           >
             <X className="w-5 h-5" />
           </button>
@@ -197,11 +593,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         {/* Error message banner */}
         {errorMessage && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between">
-            <span>{errorMessage}</span>
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2 justify-between">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+              <span>{errorMessage}</span>
+            </div>
             <button
+              type="button"
               onClick={() => setErrorMessage(null)}
-              className="text-rose-400 hover:text-rose-200 ml-2"
+              className="text-rose-400 hover:text-rose-200 ml-2 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -213,100 +613,201 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <div className="space-y-4 text-xs">
             {/* Resolution Selector */}
             <div>
-              <label className="font-semibold text-zinc-300 block mb-2">Resolusi Video</label>
+              <label className="font-semibold text-zinc-300 block mb-2">
+                Resolusi Output <span className="text-zinc-500 font-normal">(otomatis naik dari Draft saat render)</span>
+              </label>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setResolution('1080p')}
-                  className={`p-3 rounded-xl border flex flex-col items-start gap-1 transition-all ${
+                  className={`p-3 rounded-xl border flex flex-col items-start gap-1 transition-all cursor-pointer ${
                     resolution === '1080p'
-                      ? 'bg-cyan-500/20 border-cyan-500 text-cyan-200'
+                      ? 'bg-cyan-500/15 border-cyan-500 text-cyan-200'
                       : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
                   }`}
                 >
                   <span className="font-bold text-sm">1080p Full HD</span>
                   <span className="text-[10px] text-zinc-400">
-                    Kualitas tajam untuk YouTube, TikTok & Reels
+                    Tajam maksimal untuk TikTok, Reels & YouTube
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setResolution('720p')}
-                  className={`p-3 rounded-xl border flex flex-col items-start gap-1 transition-all ${
+                  className={`p-3 rounded-xl border flex flex-col items-start gap-1 transition-all cursor-pointer ${
                     resolution === '720p'
-                      ? 'bg-cyan-500/20 border-cyan-500 text-cyan-200'
+                      ? 'bg-cyan-500/15 border-cyan-500 text-cyan-200'
                       : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
                   }`}
                 >
-                  <span className="font-bold text-sm">720p Standard</span>
+                  <span className="font-bold text-sm">720p HD Ringan</span>
                   <span className="text-[10px] text-zinc-400">
-                    Ukuran file lebih ringan dan cepat
+                    Render lebih ringan & ukuran file lebih hemat
                   </span>
                 </button>
               </div>
             </div>
 
-            {/* Framerate & Aspect ratio info */}
-            <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 flex items-center justify-between">
+            {/* Format & Framerate Selectors */}
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <span className="text-zinc-400 block">Rasio Aspek Terpilih:</span>
-                <span className="font-bold text-cyan-400 font-mono text-sm">{aspectRatio}</span>
+                <label className="font-semibold text-zinc-300 block mb-1.5">Format File</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!mp4Support}
+                    onClick={() => setFormat('mp4')}
+                    className={`py-2 px-2.5 rounded-lg border font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      format === 'mp4'
+                        ? 'bg-cyan-500/15 border-cyan-500 text-cyan-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                    }`}
+                    title={
+                      mp4Support
+                        ? 'MP4 H.264/AAC (Kompatibel WhatsApp, IG, TikTok, iPhone)'
+                        : 'Browser ini belum mendukung rekaman MP4 langsung'
+                    }
+                  >
+                    MP4
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!webmSupport}
+                    onClick={() => setFormat('webm')}
+                    className={`py-2 px-2.5 rounded-lg border font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      format === 'webm'
+                        ? 'bg-cyan-500/15 border-cyan-500 text-cyan-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                    }`}
+                  >
+                    WebM
+                  </button>
+                </div>
               </div>
+
               <div>
-                <span className="text-zinc-400 block">Color LUT:</span>
-                <span className="font-mono text-amber-400 text-sm">
-                  {filterSettings.filter.toUpperCase()}
+                <label className="font-semibold text-zinc-300 block mb-1.5">Framerate</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFps(30)}
+                    className={`py-2 px-2.5 rounded-lg border font-semibold transition-all cursor-pointer ${
+                      fps === 30
+                        ? 'bg-cyan-500/15 border-cyan-500 text-cyan-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                    }`}
+                  >
+                    30 FPS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFps(60)}
+                    className={`py-2 px-2.5 rounded-lg border font-semibold transition-all cursor-pointer ${
+                      fps === 60
+                        ? 'bg-cyan-500/15 border-cyan-500 text-cyan-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                    }`}
+                  >
+                    60 FPS
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Summary Specs */}
+            <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 grid grid-cols-3 gap-2">
+              <div>
+                <span className="text-zinc-500 block text-[10px]">Dimensi ({aspectRatio})</span>
+                <span className="font-bold text-cyan-400 font-mono tabular-nums text-xs">
+                  {outputPixelLabel}
                 </span>
               </div>
               <div>
-                <span className="text-zinc-400 block">Framerate:</span>
-                <span className="font-bold text-emerald-400 font-mono text-sm">{fps} FPS</span>
+                <span className="text-zinc-500 block text-[10px]">Durasi & Warna</span>
+                <span className="font-mono tabular-nums text-amber-400 text-xs font-semibold">
+                  {formatDurationClock(duration)} · {filterSettings.filter}
+                </span>
+              </div>
+              <div>
+                <span className="text-zinc-500 block text-[10px]">Track Audio</span>
+                <span className="font-semibold text-emerald-400 text-xs flex items-center gap-1">
+                  <Volume2 className="w-3 h-3 shrink-0" />
+                  <span>{explainerProject?.active ? 'Narator AI' : 'Audio Asli'}</span>
+                </span>
               </div>
             </div>
+
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Render berjalan real-time sesuai durasi video ({formatDurationClock(duration)}). Pastikan tab browser tetap terbuka selama proses berlangsung agar video dan suara terekam mulus.
+            </p>
           </div>
         )}
 
         {/* Progress Display */}
         {isExporting && (
-          <div className="py-8 space-y-4 text-center">
+          <div className="py-6 space-y-4 text-center">
             <Loader2 className="w-10 h-10 animate-spin text-cyan-400 mx-auto" />
             <div>
               <div className="font-bold text-sm text-zinc-100">
-                Merender Video dengan Canvas Engine...
+                Merender Video {resolution} ({downloadExt.toUpperCase()})...
               </div>
-              <div className="text-xs text-zinc-400 font-mono mt-1">
-                Proses: {exportProgress}% • Membakar subtitle & color grade real-time
+              <div className="text-xs text-zinc-400 font-mono tabular-nums mt-1">
+                {exportProgress}% · {formatDurationClock(currentTime)} / {formatDurationClock(duration)}
               </div>
+              {capturedAudioLabel && (
+                <div className="text-[11px] text-emerald-400 mt-1.5 flex items-center justify-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>{capturedAudioLabel}</span>
+                </div>
+              )}
             </div>
             <div className="w-full bg-zinc-800 h-2.5 rounded-full overflow-hidden">
               <div
-                className="bg-cyan-500 h-full rounded-full transition-all duration-200 shadow-sm shadow-cyan-500/50"
+                className="bg-cyan-400 h-full rounded-full transition-all duration-200"
                 style={{ width: `${exportProgress}%` }}
               />
+            </div>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={handleCancelExport}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-rose-500/20 text-zinc-300 hover:text-rose-300 border border-zinc-700 hover:border-rose-500/40 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <StopCircle className="w-3.5 h-3.5" />
+                <span>Batalkan Render</span>
+              </button>
             </div>
           </div>
         )}
 
         {/* Download Success Screen */}
         {downloadUrl && (
-          <div className="py-6 space-y-4 text-center">
-            <div className="w-12 h-12 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
+          <div className="py-5 space-y-4 text-center">
+            <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-6 h-6" />
             </div>
             <div>
               <h4 className="font-bold text-base text-zinc-100">Render Video Selesai!</h4>
-              <p className="text-xs text-zinc-400 mt-1">
-                Video siap diunduh dan dipublikasikan ke media sosial Anda.
+              <p className="text-xs text-zinc-400 mt-1 font-mono tabular-nums">
+                {outputPixelLabel} · {downloadExt.toUpperCase()} · {formatFileSize(downloadSizeBytes)}
               </p>
             </div>
             <a
               href={downloadUrl}
-              download={`obeemotion-export-${Date.now()}.webm`}
-              className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-500 hover:bg-cyan-400 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-95 transition-all text-sm"
+              download={downloadFilename}
+              className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-400 hover:bg-cyan-300 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition-all text-sm"
             >
               <Download className="w-4 h-4" />
-              <span>Unduh Video Sekarang (WebM / HD)</span>
+              <span>Unduh Video ({downloadExt.toUpperCase()})</span>
             </a>
+            <button
+              type="button"
+              onClick={handleResetToConfigure}
+              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Render Ulang dengan Pengaturan Lain</span>
+            </button>
           </div>
         )}
 
@@ -315,18 +816,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-zinc-800">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+              onClick={handleCloseModal}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
             >
               Batal
             </button>
             <button
               type="button"
               onClick={handleStartExport}
-              className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-bold flex items-center gap-2 shadow-md shadow-cyan-500/20 active:scale-95 transition-all cursor-pointer"
+              className="px-5 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-black text-xs font-bold flex items-center gap-2 shadow-md shadow-cyan-500/20 active:scale-[0.99] transition-all cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
-              <span>Mulai Render & Ekspor</span>
+              <span>Mulai Render {format.toUpperCase()}</span>
             </button>
           </div>
         )}

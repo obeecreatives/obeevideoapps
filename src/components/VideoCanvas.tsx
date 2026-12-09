@@ -54,6 +54,10 @@ interface VideoCanvasProps {
   audioDucking: boolean;
   layoutSettings: LayoutSettings;
   previewQuality: PreviewQuality;
+  exportQualityOverride?: PreviewQuality | null;
+  isExporting?: boolean;
+  onExportPlaybackEnded?: () => void;
+  getExportVideoElementsRef?: React.MutableRefObject<(() => HTMLVideoElement[]) | null>;
   explainerProject?: ExplainerProject | null;
   onExplainerAudioDuration?: (dur: number) => void;
   onSelectAspectRatio?: (ratio: AspectRatio) => void;
@@ -84,6 +88,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   audioDucking,
   layoutSettings,
   previewQuality,
+  exportQualityOverride = null,
+  isExporting = false,
+  onExportPlaybackEnded,
+  getExportVideoElementsRef,
   explainerProject,
   onExplainerAudioDuration,
   onSelectAspectRatio,
@@ -235,7 +243,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           v.crossOrigin = 'anonymous';
         }
         v.playsInline = true;
-        v.muted = isMuted;
+        v.muted = isExporting ? false : isMuted;
         v.preload = 'metadata';
         v.src = url;
         v.addEventListener('loadeddata', triggerDraw);
@@ -243,7 +251,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         clipVideosMap.current.set(url, v);
       } else {
         const v = clipVideosMap.current.get(url);
-        if (v) v.muted = isMuted;
+        if (v) v.muted = isExporting ? false : isMuted;
       }
     });
 
@@ -257,7 +265,34 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         clipVideosMap.current.delete(key);
       }
     });
-  }, [clipsToUse, secondaryClip, videoUrl, isMuted]);
+  }, [clipsToUse, secondaryClip, videoUrl, isMuted, isExporting]);
+
+  // Expose active video elements to ExportModal for single & multi-clip audio capture
+  useEffect(() => {
+    if (!getExportVideoElementsRef) return;
+    getExportVideoElementsRef.current = () => {
+      const elements: HTMLVideoElement[] = [];
+      const seen = new Set<HTMLVideoElement>();
+      if (videoRef.current) {
+        elements.push(videoRef.current);
+        seen.add(videoRef.current);
+      }
+      clipsToUse.forEach((c) => {
+        const v =
+          c.sourceUrl === videoUrl
+            ? videoRef.current
+            : clipVideosMap.current.get(c.sourceUrl) || null;
+        if (v && !seen.has(v)) {
+          elements.push(v);
+          seen.add(v);
+        }
+      });
+      return elements;
+    };
+    return () => {
+      getExportVideoElementsRef.current = null;
+    };
+  }, [getExportVideoElementsRef, clipsToUse, videoUrl, videoRef]);
 
   // Helper to get the video element for a specific clip (always reuse videoRef for primary URL!)
   const getVideoForClip = useCallback(
@@ -463,9 +498,22 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     drawFrameRef.current();
   };
 
-  // Canvas dimensions based on aspect ratio AND preview quality mode
+  const effectiveQuality: PreviewQuality = exportQualityOverride || previewQuality;
+
+  // Color-grading CSS/Canvas filter string (applied via CSS during preview, baked into canvas pixels during export)
+  const colorFilterCss = useMemo((): string => {
+    const { contrast, saturation, brightness, filter } = filterSettings;
+    const parts: string[] = [];
+    if (contrast !== 1) parts.push(`contrast(${Math.round(contrast * 100)}%)`);
+    if (saturation !== 1) parts.push(`saturate(${Math.round(saturation * 100)}%)`);
+    if (brightness !== 1) parts.push(`brightness(${Math.round(brightness * 100)}%)`);
+    if (filter === 'noir') parts.push('grayscale(100%)');
+    return parts.join(' ');
+  }, [filterSettings]);
+
+  // Canvas dimensions based on aspect ratio AND effective quality mode (preview or export override)
   const getCanvasDimensions = useCallback((): { width: number; height: number } => {
-    if (previewQuality === 'draft') {
+    if (effectiveQuality === 'draft') {
       switch (aspectRatio) {
         case '9:16':
           return { width: 360, height: 640 };
@@ -479,7 +527,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     }
 
-    if (previewQuality === 'normal') {
+    if (effectiveQuality === 'normal') {
       switch (aspectRatio) {
         case '9:16':
           return { width: 720, height: 1280 };
@@ -505,7 +553,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       default:
         return { width: 1920, height: 1080 };
     }
-  }, [aspectRatio, previewQuality]);
+  }, [aspectRatio, effectiveQuality]);
 
   // Reusable helper to draw a video covering a bounding rectangle
   const drawVideoCover = useCallback(
@@ -549,10 +597,20 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         ctx.rect(dx, dy, dWidth, dHeight);
       }
       ctx.clip();
+
+      // Bake contrast/saturation/brightness/noir directly into pixels during Export
+      if (isExporting && colorFilterCss) {
+        try {
+          ctx.filter = colorFilterCss;
+        } catch {
+          ctx.filter = 'none';
+        }
+      }
       ctx.drawImage(video, shiftX, shiftY, renderW, renderH);
+      ctx.filter = 'none';
       ctx.restore();
     },
-    []
+    [isExporting, colorFilterCss]
   );
 
   // Pure single-frame renderer (no GPU-readback ctx.filter, no Skia black-screen color-burn!)
@@ -1108,6 +1166,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
 
       if (nextTime >= duration) {
+        if (isExporting) {
+          currentTimeRef.current = duration;
+          lastEmittedTimeRef.current = duration;
+          drawFrameRef.current();
+          onTimeUpdate(duration);
+          if (onExportPlaybackEnded) {
+            onExportPlaybackEnded();
+          }
+          return;
+        }
         currentTimeRef.current = 0;
         lastEmittedTimeRef.current = 0;
         onTimeUpdate(0);
@@ -1135,6 +1203,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     return () => cancelAnimationFrame(frameId);
   }, [
     isPlaying,
+    isExporting,
+    onExportPlaybackEnded,
     duration,
     previewQuality,
     isExplainerActive,
@@ -1207,16 +1277,11 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     });
   };
 
-  // Hardware-accelerated CSS filter applied uniformly across ALL preview qualities (Draft / 720p / 1080p)
+  // Hardware-accelerated CSS filter during interactive preview (disabled during export since ctx.filter bakes it into pixels)
   const getCanvasCssFilter = (): string | undefined => {
+    if (isExporting) return undefined;
     if (isExplainerActive && layoutSettings.type === 'solo') return undefined;
-    const { contrast, saturation, brightness, filter } = filterSettings;
-    const parts: string[] = [];
-    if (contrast !== 1) parts.push(`contrast(${Math.round(contrast * 100)}%)`);
-    if (saturation !== 1) parts.push(`saturate(${Math.round(saturation * 100)}%)`);
-    if (brightness !== 1) parts.push(`brightness(${Math.round(brightness * 100)}%)`);
-    if (filter === 'noir') parts.push('grayscale(100%)');
-    return parts.length > 0 ? parts.join(' ') : undefined;
+    return colorFilterCss || undefined;
   };
 
   // Compute exact maximum-fit pixel box for the chosen aspect ratio inside the stage (CapCut-style full height)
@@ -1256,6 +1321,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   };
 
   const isLocalSource = videoUrl.startsWith('blob:') || videoUrl.startsWith('data:');
+  const shouldMuteMasterVideo = isExporting
+    ? isExplainerActive && layoutSettings.type === 'solo' && Boolean(explainerProject?.audioUrl)
+    : isMuted || (isExplainerActive && Boolean(explainerProject?.audioUrl));
 
   return (
     <div className="flex flex-col w-full h-full bg-[#16181d] select-none overflow-hidden">
@@ -1266,7 +1334,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         crossOrigin={isLocalSource ? undefined : 'anonymous'}
         playsInline
         preload="auto"
-        muted={isMuted || (isExplainerActive && Boolean(explainerProject?.audioUrl))}
+        muted={shouldMuteMasterVideo}
         onLoadedMetadata={handleLoadedMetadata}
         onLoadedData={() => drawFrameRef.current()}
         onCanPlay={() => drawFrameRef.current()}
