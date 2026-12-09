@@ -16,6 +16,10 @@ import {
   Clock,
   Pencil,
   Save,
+  Play,
+  Pause,
+  RotateCcw,
+  Repeat,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -193,15 +197,29 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const [previewImgEl, setPreviewImgEl] = useState<HTMLImageElement | null>(null);
 
+  // Live Preview Playback State
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
+  const [previewLoop, setPreviewLoop] = useState<boolean>(true);
+  const [previewElapsed, setPreviewElapsed] = useState<number>(1.4);
+  const previewElapsedRef = useRef<number>(1.4);
+
   // Hydrate form whenever modal opens or editingBroll changes
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setIsPreviewPlaying(false);
+      return;
+    }
     setErrorMsg(null);
+    setIsPreviewPlaying(false);
 
     if (editingBroll) {
       setActiveTab('manual');
+      const durVal = Number(Math.max(0.5, editingBroll.duration || 3.5).toFixed(1));
       setStartSec(Number((editingBroll.startSec || 0).toFixed(1)));
-      setClipDuration(Number(Math.max(0.5, editingBroll.duration || 3.5).toFixed(1)));
+      setClipDuration(durVal);
+      const initialPreviewSec = Number(Math.min(1.6, Math.max(0.8, durVal * 0.5)).toFixed(2));
+      previewElapsedRef.current = initialPreviewSec;
+      setPreviewElapsed(initialPreviewSec);
       setSimpleCategory(editingBroll.category || 'tech');
 
       const mg = editingBroll.motionGraphic;
@@ -251,6 +269,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     } else {
       setEditAsDocumentary(true);
       setStartSec(Number(currentTime.toFixed(1)));
+      previewElapsedRef.current = 1.4;
+      setPreviewElapsed(1.4);
     }
   }, [isOpen, editingBroll, currentTime]);
 
@@ -350,7 +370,49 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     uploadedImageUrl,
   ]);
 
-  // Draw live preview whenever fields change in Manual / Edit mode
+  const previewTotalDur = Math.max(1.5, Number(clipDuration) || 3.5);
+
+  // Keep previewElapsed clamped if clipDuration shrinks
+  useEffect(() => {
+    if (previewElapsedRef.current > previewTotalDur) {
+      previewElapsedRef.current = previewTotalDur;
+      setPreviewElapsed(previewTotalDur);
+    }
+  }, [previewTotalDur]);
+
+  // 60 FPS animation loop when user clicks Play Preview
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'manual' || !editAsDocumentary || !isPreviewPlaying) return;
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      let next = previewElapsedRef.current + dt;
+
+      if (next >= previewTotalDur) {
+        if (previewLoop) {
+          next = next % previewTotalDur;
+        } else {
+          previewElapsedRef.current = previewTotalDur;
+          setPreviewElapsed(previewTotalDur);
+          setIsPreviewPlaying(false);
+          return;
+        }
+      }
+
+      previewElapsedRef.current = next;
+      setPreviewElapsed(next);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isOpen, activeTab, editAsDocumentary, isPreviewPlaying, previewLoop, previewTotalDur]);
+
+  // Draw live preview whenever fields or previewElapsed change in Manual / Edit mode
   useEffect(() => {
     if (!isOpen || activeTab !== 'manual' || !editAsDocumentary) return;
     const canvas = previewCanvasRef.current;
@@ -372,13 +434,45 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     renderDocumentaryBroll(
       ctx,
       liveConfig,
-      Math.min(1.6, Math.max(1.0, clipDuration * 0.55)),
-      Math.max(2, clipDuration),
+      Math.max(0, Math.min(previewTotalDur, previewElapsed)),
+      previewTotalDur,
       w,
       h,
       previewImgEl
     );
-  }, [isOpen, activeTab, editAsDocumentary, liveConfig, clipDuration, previewImgEl]);
+  }, [
+    isOpen,
+    activeTab,
+    editAsDocumentary,
+    liveConfig,
+    previewElapsed,
+    previewTotalDur,
+    previewImgEl,
+  ]);
+
+  const handleTogglePreviewPlay = () => {
+    if (!isPreviewPlaying) {
+      if (previewElapsedRef.current >= previewTotalDur - 0.08) {
+        previewElapsedRef.current = 0;
+        setPreviewElapsed(0);
+      }
+      setIsPreviewPlaying(true);
+    } else {
+      setIsPreviewPlaying(false);
+    }
+  };
+
+  const handleReplayPreview = () => {
+    previewElapsedRef.current = 0;
+    setPreviewElapsed(0);
+    setIsPreviewPlaying(true);
+  };
+
+  const handleScrubPreview = (val: number) => {
+    const clamped = Math.max(0, Math.min(previewTotalDur, val));
+    previewElapsedRef.current = clamped;
+    setPreviewElapsed(clamped);
+  };
 
   if (!isOpen) return null;
 
@@ -481,12 +575,14 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
 
   const previewDims =
     aspectRatio === '9:16'
-      ? { w: 270, h: 480, cls: 'h-48 aspect-[9/16]' }
+      ? { w: 270, h: 480, cls: 'h-48 lg:h-[340px] aspect-[9/16] w-auto' }
       : aspectRatio === '1:1'
-      ? { w: 360, h: 360, cls: 'h-44 aspect-square' }
+      ? { w: 360, h: 360, cls: 'h-44 lg:h-[270px] aspect-square w-auto' }
       : aspectRatio === '4:5'
-      ? { w: 320, h: 400, cls: 'h-44 aspect-[4/5]' }
-      : { w: 560, h: 315, cls: 'w-full max-w-[380px] aspect-video' };
+      ? { w: 320, h: 400, cls: 'h-44 lg:h-[310px] aspect-[4/5] w-auto' }
+      : { w: 560, h: 315, cls: 'w-full max-w-[360px] aspect-video' };
+
+  const isDocManualView = activeTab === 'manual' && editAsDocumentary;
 
   return (
     <div
@@ -496,7 +592,9 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       }}
     >
       <div
-        className="w-full max-w-2xl bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-zinc-100"
+        className={`w-full ${
+          isDocManualView ? 'max-w-5xl' : 'max-w-2xl'
+        } bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-zinc-100 transition-all`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -573,7 +671,13 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div
+          className={
+            isDocManualView
+              ? 'flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)] overflow-hidden'
+              : 'flex-1 overflow-y-auto p-5 space-y-4'
+          }
+        >
           {activeTab === 'ai' ? (
             <>
               {/* Quick Presets */}
@@ -797,22 +901,107 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
             </div>
           ) : (
             <>
-              {/* Live Real-Time Canvas Preview */}
-              <div className="p-3 rounded-xl bg-[#0b0d12] border border-zinc-800 flex flex-col items-center justify-center gap-1.5">
-                <div className="w-full flex items-center justify-between text-[10px] text-zinc-400 px-1">
+              {/* LEFT / TOP PINNED COLUMN: Live Real-Time Animated Preview Player */}
+              <div className="p-3.5 lg:p-4 bg-[#0b0d12] border-b lg:border-b-0 lg:border-r border-zinc-800/90 flex flex-col items-center justify-between gap-2.5 shrink-0">
+                <div className="w-full flex items-center justify-between text-[11px] text-zinc-400">
                   <span className="font-semibold text-cyan-400">Live Preview B-Roll</span>
-                  <span className="font-mono">
-                    {aspectRatio} · {startSec.toFixed(1)}s–{(startSec + clipDuration).toFixed(1)}s
+                  <span className="font-mono tabular-nums text-[10px]">
+                    {aspectRatio} · {startSec.toFixed(1)}s–{(startSec + previewTotalDur).toFixed(1)}s
                   </span>
                 </div>
-                <canvas
-                  ref={previewCanvasRef}
-                  width={previewDims.w}
-                  height={previewDims.h}
-                  className={`${previewDims.cls} rounded-lg border border-zinc-800 bg-black shadow-lg`}
-                />
+
+                {/* Clickable Canvas with Hover Play/Pause Cue */}
+                <div
+                  onClick={handleTogglePreviewPlay}
+                  title={isPreviewPlaying ? 'Klik untuk jeda preview' : 'Klik untuk putar animasi preview'}
+                  className="relative group cursor-pointer flex items-center justify-center w-full"
+                >
+                  <canvas
+                    ref={previewCanvasRef}
+                    width={previewDims.w}
+                    height={previewDims.h}
+                    className={`${previewDims.cls} rounded-xl border border-zinc-800 bg-black shadow-xl`}
+                  />
+                  {!isPreviewPlaying && (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                      <div className="w-11 h-11 rounded-full bg-black/65 border border-white/25 backdrop-blur-sm flex items-center justify-center text-white opacity-85 group-hover:opacity-100 group-hover:scale-105 transition-all shadow-lg">
+                        <Play className="w-5 h-5 fill-white translate-x-0.5" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Interactive Playback Scrubber & Action Controls */}
+                <div className="w-full space-y-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono tabular-nums text-[10px] text-cyan-300 w-9 shrink-0">
+                      {previewElapsed.toFixed(1)}s
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={previewTotalDur}
+                      step={0.02}
+                      value={previewElapsed}
+                      onChange={(e) => handleScrubPreview(parseFloat(e.target.value))}
+                      aria-label="Geser waktu preview B-Roll"
+                      className="flex-1 accent-cyan-400 cursor-pointer h-1.5"
+                    />
+                    <span className="font-mono tabular-nums text-[10px] text-zinc-500 w-9 text-right shrink-0">
+                      {previewTotalDur.toFixed(1)}s
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleTogglePreviewPlay}
+                      className={`flex-1 py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        isPreviewPlaying
+                          ? 'bg-amber-400 hover:bg-amber-300 text-black'
+                          : 'bg-cyan-400 hover:bg-cyan-300 text-black'
+                      }`}
+                    >
+                      {isPreviewPlaying ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5 fill-black" />
+                          <span>Jeda Preview</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5 fill-black" />
+                          <span>Play Preview</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleReplayPreview}
+                      className="p-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 hover:text-white transition-colors cursor-pointer shrink-0"
+                      title="Putar ulang animasi dari 0.0 detik"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPreviewLoop((l) => !l)}
+                      className={`p-2 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                        previewLoop
+                          ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title={previewLoop ? 'Loop aktif (putar berulang)' : 'Aktifkan putar berulang (Loop)'}
+                    >
+                      <Repeat className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
               </div>
 
+              {/* RIGHT COLUMN: Scrollable Editing Fields */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
               {/* 1. Template Picker */}
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-zinc-300 block">
@@ -1275,6 +1464,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                     </>
                   )}
                 </button>
+              </div>
               </div>
             </>
           )}
