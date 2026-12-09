@@ -48,7 +48,7 @@ interface InspectorPanelProps {
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
-  projectTitle = 'Proyek obeeVideo',
+  projectTitle = 'Proyek obeeMotion',
   duration = 15,
   aspectRatio = '16:9',
   videoClipsCount = 1,

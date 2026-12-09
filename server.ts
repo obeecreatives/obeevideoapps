@@ -246,7 +246,7 @@ app.post('/api/ai/storyboard', async (req: Request, res: Response) => {
             scene: 2,
             title: 'The Problem & Pivot (Detik 3-8)',
             narration: 'Dulu potong video berjam-jam, buang waktu cari footage B-Roll...',
-            visualBroll: 'Split screen editor lama vs OmniCut Studio dengan automasi seketika.',
+            visualBroll: 'Split screen editor lama vs obeeMotion dengan automasi seketika.',
             audioCue: 'Upbeat lofi modern beats naik perlahan',
             cutTiming: '00:03 - 00:08',
           },
@@ -261,8 +261,8 @@ app.post('/api/ai/storyboard', async (req: Request, res: Response) => {
           {
             scene: 4,
             title: 'Call to Action (Detik 12-15)',
-            narration: 'Coba obeeVideo Apps sekarang dan gandakan kecepatan produksi kontenmu.',
-            visualBroll: 'Badge "Created with obeeVideo Apps" menyala dengan partikel neon.',
+            narration: 'Coba obeeMotion sekarang dan gandakan kecepatan produksi kontenmu.',
+            visualBroll: 'Badge "Created with obeeMotion" menyala dengan partikel neon.',
             audioCue: 'Outro punch chord & chime',
             cutTiming: '00:12 - 00:15',
           },
@@ -1082,7 +1082,7 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`🎬 obeeVideo Apps Server is running on port ${port} (mode: ${isProd ? 'production' : 'development'})`);
+    console.log(`🎬 obeeMotion Server is running on port ${port} (mode: ${isProd ? 'production' : 'development'})`);
   });
 }
 

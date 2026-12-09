@@ -301,7 +301,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
             <a
               href={downloadUrl}
-              download={`obeevideo-export-${Date.now()}.webm`}
+              download={`obeemotion-export-${Date.now()}.webm`}
               className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-500 hover:bg-cyan-400 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-95 transition-all text-sm"
             >
               <Download className="w-4 h-4" />

@@ -1,6 +1,6 @@
 {
-  "name": "obeeVideo Apps - Real-Time Multimodal Video Director",
-  "short_name": "obeeVideo",
+  "name": "obeeMotion - AI Video & Motion B-Roll Studio",
+  "short_name": "obeeMotion",
   "description": "Aplikasi pengeditan video profesional berbasis AI real-time dengan kendali suara, teks, dan gambar.",
   "start_url": "/",
   "display": "standalone",

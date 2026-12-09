@@ -105,7 +105,7 @@ export const Header: React.FC<HeaderProps> = ({
               <Film className="w-4 h-4" />
             </div>
             <span className="font-bold text-sm tracking-tight text-white whitespace-nowrap shrink-0">
-              obeeVideo
+              obeeMotion
             </span>
           </div>
 
@@ -279,7 +279,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
                 <div>
                   <h4 className="font-bold text-sm text-zinc-100">Menu Proyek & Alat</h4>
-                  <p className="text-[11px] text-zinc-400">obeeVideo Studio</p>
+                  <p className="text-[11px] text-zinc-400">obeeMotion Studio</p>
                 </div>
               </div>
               <button
@@ -465,7 +465,7 @@ export const Header: React.FC<HeaderProps> = ({
             </p>
             <ol className="text-xs text-zinc-400 space-y-2 list-decimal list-inside bg-zinc-950 p-3 rounded-xl border border-zinc-800">
               <li>Klik ikon <strong className="text-emerald-400">Install</strong> di ujung kanan bilah alamat browser.</li>
-              <li>Atau buka menu browser lalu pilih <strong className="text-zinc-200">"Install obeeVideo"</strong> / <strong className="text-zinc-200">"Tambahkan ke Layar Utama"</strong>.</li>
+              <li>Atau buka menu browser lalu pilih <strong className="text-zinc-200">"Install obeeMotion"</strong> / <strong className="text-zinc-200">"Tambahkan ke Layar Utama"</strong>.</li>
               <li>Aplikasi akan terpasang di perangkat Anda untuk akses cepat.</li>
             </ol>
             <div className="flex justify-end">

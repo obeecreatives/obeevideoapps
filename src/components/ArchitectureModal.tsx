@@ -301,7 +301,7 @@ export const ArchitectureModal: React.FC<ArchitectureModalProps> = ({
 
         {/* Footer */}
         <div className="px-6 py-3.5 border-t border-zinc-800 bg-zinc-950/80 flex items-center justify-between text-xs text-zinc-400">
-          <span>obeeVideo Apps v2.4 • Production Architecture</span>
+          <span>obeeMotion v2.4 • Production Architecture</span>
           <button
             onClick={onClose}
             className="px-4 py-2 bg-cyan-500 hover:bg-cyan-400 text-black font-semibold rounded-xl transition-all cursor-pointer"

@@ -55,7 +55,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base sm:text-lg text-zinc-100 flex items-center gap-2">
-                <span>Panduan Lengkap obeeVideo Apps</span>
+                <span>Panduan Lengkap obeeMotion</span>
                 <span className="px-2 py-0.5 text-[10px] font-mono rounded bg-cyan-950 text-cyan-300 border border-cyan-700/50">
                   AI DIRECTOR
                 </span>
@@ -221,7 +221,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-zinc-800 bg-zinc-950/70 flex items-center justify-between text-xs">
-          <span className="text-zinc-400">obeeVideo Apps &copy; 2026 AI Multimodal Director</span>
+          <span className="text-zinc-400">obeeMotion &copy; 2026 AI Video & Motion B-Roll Studio</span>
           <button
             onClick={onClose}
             className="px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold transition-all cursor-pointer"
