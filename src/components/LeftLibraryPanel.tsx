@@ -13,19 +13,40 @@ import {
   Loader2,
   Film,
   Pencil,
+  Newspaper,
+  TrendingUp,
+  Hash,
+  GitBranch,
+  ImagePlus,
+  GripVertical,
+  Zap,
+  AlertTriangle,
+  BarChart3,
+  Megaphone,
 } from 'lucide-react';
 import {
   BrollItem,
   CaptionItem,
+  DocumentaryBrollTemplate,
+  LibraryDragPayload,
+  ScriptItem,
+  ScriptPhase,
   StoryboardScene,
   VideoClip,
 } from '../types/editor';
+import {
+  BROLL_PRESET_CARDS,
+  CAPTION_PRESET_CARDS,
+  LIBRARY_DRAG_MIME,
+  SCRIPT_PRESET_CARDS,
+} from '../constants/libraryPresets';
 import { requestSmartCaptions, requestStoryboard } from '../services/aiDirector';
 
 interface LeftLibraryPanelProps {
   videoClips: VideoClip[];
   captions: CaptionItem[];
   brolls: BrollItem[];
+  scripts: ScriptItem[];
   duration: number;
   currentTime: number;
   hasActiveExplainer: boolean;
@@ -34,18 +55,56 @@ interface LeftLibraryPanelProps {
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
+  onEditCaption?: (item: CaptionItem) => void;
   onDeleteCaption: (id: string) => void;
-  onAddBroll: (item: BrollItem) => void;
   onEditBroll?: (item: BrollItem) => void;
   onDeleteBroll: (id: string) => void;
+  onEditScript?: (item: ScriptItem) => void;
+  onDeleteScript?: (id: string) => void;
   onDeleteClip: (id: string) => void;
+  onInsertLibraryItem: (payload: LibraryDragPayload, startSec?: number) => void;
+  onLibraryDragStart?: (kind: LibraryDragPayload['kind']) => void;
+  onLibraryDragEnd?: () => void;
   onSeek: (time: number) => void;
 }
+
+const renderBrollIcon = (template: DocumentaryBrollTemplate, color: string) => {
+  const style = { color };
+  switch (template) {
+    case 'newspaper-highlight':
+      return <Newspaper className="w-4 h-4 shrink-0" style={style} />;
+    case 'chart-trend':
+      return <TrendingUp className="w-4 h-4 shrink-0" style={style} />;
+    case 'big-counter':
+      return <Hash className="w-4 h-4 shrink-0" style={style} />;
+    case 'timeline-vs':
+      return <GitBranch className="w-4 h-4 shrink-0" style={style} />;
+    case 'photo-cutout':
+    default:
+      return <ImagePlus className="w-4 h-4 shrink-0" style={style} />;
+  }
+};
+
+const renderScriptPhaseIcon = (phase: ScriptPhase, color: string) => {
+  const style = { color };
+  switch (phase) {
+    case 'hook':
+      return <Zap className="w-4 h-4 shrink-0" style={style} />;
+    case 'problem':
+      return <AlertTriangle className="w-4 h-4 shrink-0" style={style} />;
+    case 'data':
+      return <BarChart3 className="w-4 h-4 shrink-0" style={style} />;
+    case 'cta':
+    default:
+      return <Megaphone className="w-4 h-4 shrink-0" style={style} />;
+  }
+};
 
 export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   videoClips,
   captions,
   brolls,
+  scripts,
   duration,
   currentTime,
   hasActiveExplainer,
@@ -54,11 +113,16 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onOpenExplainer,
   onOpenDocumentaryBroll,
   onUpdateCaptions,
+  onEditCaption,
   onDeleteCaption,
-  onAddBroll,
   onEditBroll,
   onDeleteBroll,
+  onEditScript,
+  onDeleteScript,
   onDeleteClip,
+  onInsertLibraryItem,
+  onLibraryDragStart,
+  onLibraryDragEnd,
   onSeek,
 }) => {
   const [activeTab, setActiveTab] = useState<'media' | 'broll' | 'text' | 'script'>('media');
@@ -73,16 +137,20 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   const [storyboardScenes, setStoryboardScenes] = useState<StoryboardScene[]>([]);
   const [isGeneratingStoryboard, setIsGeneratingStoryboard] = useState(false);
 
-  // Quick B-Roll state
-  const [brollPrompt, setBrollPrompt] = useState('Neon cyber matrix digital flow');
-  const [brollCategory, setBrollCategory] = useState<'tech' | 'city' | 'nature' | 'abstract'>('tech');
-
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     if (files.length > 0) {
       onUploadCustomVideos(files);
       e.target.value = '';
     }
+  };
+
+  const startLibraryDrag = (e: React.DragEvent, payload: LibraryDragPayload) => {
+    const serialized = JSON.stringify(payload);
+    e.dataTransfer.setData(LIBRARY_DRAG_MIME, serialized);
+    e.dataTransfer.setData('text/plain', serialized);
+    e.dataTransfer.effectAllowed = 'copy';
+    onLibraryDragStart?.(payload.kind);
   };
 
   const handleGenerateCaptions = async () => {
@@ -125,21 +193,6 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
     } finally {
       setIsGeneratingStoryboard(false);
     }
-  };
-
-  const handleAddQuickBroll = () => {
-    const newItem: BrollItem = {
-      id: `broll-${Date.now()}`,
-      title: brollPrompt.slice(0, 24) || 'B-Roll Visual',
-      type: 'procedural',
-      url: '',
-      startSec: Math.max(0, currentTime),
-      duration: 3.5,
-      category: brollCategory,
-      opacity: 0.9,
-      blendMode: 'source-over',
-    };
-    onAddBroll(newItem);
   };
 
   const tabs = [
@@ -186,161 +239,205 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
 
       {/* Tab Content */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {/* TAB 1: MEDIA IMPORT & AI GENERATOR */}
+        {/* TAB 1: MEDIA IMPORT & DRAGGABLE CLIPS */}
         {activeTab === 'media' && (
           <div className="space-y-3">
-            {/* Import Primary Dropzone Button */}
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full py-4 px-3 rounded-lg border border-dashed border-zinc-700 hover:border-cyan-400 bg-[#1a1d24] hover:bg-[#1f242e] flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer group"
-            >
-              <div className="w-8 h-8 rounded-lg bg-cyan-400/15 text-cyan-400 flex items-center justify-center group-hover:scale-105 transition-transform">
-                <Upload className="w-4 h-4" />
-              </div>
-              <span className="text-xs font-semibold text-zinc-100">Impor Video</span>
-              <span className="text-[11px] text-zinc-400">MP4, WebM, MOV · Bisa pilih banyak</span>
-            </button>
+            {/* Compact Action Buttons */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="p-2 rounded-lg border border-dashed border-zinc-700 hover:border-cyan-400 bg-[#1a1d24] hover:bg-[#1f242e] flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer"
+                title="Impor video MP4, WebM, MOV"
+              >
+                <Upload className="w-4 h-4 text-cyan-400" />
+                <span className="text-[11px] font-semibold text-zinc-100 whitespace-nowrap">Impor</span>
+              </button>
 
-            {/* Quick Studio Creation Tools */}
-            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={onOpenRecorder}
-                className="p-2.5 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800 text-left transition-colors cursor-pointer"
+                className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer"
+                title="Rekam dari Webcam & Mic"
               >
-                <Camera className="w-4 h-4 text-rose-400 mb-1.5" />
-                <div className="text-xs font-semibold text-zinc-100">Rekam Kamera</div>
-                <div className="text-[10px] text-zinc-400">Webcam & Mic</div>
+                <Camera className="w-4 h-4 text-rose-400" />
+                <span className="text-[11px] font-semibold text-zinc-100 whitespace-nowrap">Rekam</span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenExplainer}
-                className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                className={`p-2 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                   hasActiveExplainer
                     ? 'bg-emerald-950/30 border-emerald-500/40 hover:bg-emerald-950/50'
                     : 'bg-[#1a1d24] hover:bg-[#222630] border-zinc-800'
                 }`}
+                title="Buat video explainer dari prompt"
               >
-                <Presentation className="w-4 h-4 text-cyan-400 mb-1.5" />
-                <div className="text-xs font-semibold text-zinc-100">
-                  {hasActiveExplainer ? 'Edit Explainer' : 'Buat dari Prompt'}
-                </div>
-                <div className="text-[10px] text-zinc-400">Video + Suara AI</div>
+                <Presentation className="w-4 h-4 text-cyan-400" />
+                <span className="text-[11px] font-semibold text-zinc-100 whitespace-nowrap">
+                  {hasActiveExplainer ? 'Explainer' : 'Prompt AI'}
+                </span>
               </button>
             </div>
 
-            {/* Loaded Clips List */}
+            {/* Loaded Clips List (Draggable to Timeline + Quick Add) */}
             <div className="pt-2 border-t border-zinc-800/80 space-y-2">
               <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
-                <span>Klip Proyek ({videoClips.length})</span>
-                <span className="font-mono tabular-nums">{duration.toFixed(1)}s</span>
+                <span>Klip Media ({videoClips.length})</span>
+                <span className="text-[10px] text-zinc-500">Seret ke timeline / klik +</span>
               </div>
 
               <div className="space-y-1.5">
-                {videoClips.map((clip, idx) => (
-                  <div
-                    key={clip.id}
-                    onClick={() => onSeek(clip.startSec)}
-                    className="p-2 rounded-md bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-7 h-7 rounded bg-indigo-500/15 text-indigo-300 flex items-center justify-center shrink-0">
-                        <Film className="w-3.5 h-3.5" />
+                {videoClips.map((clip, idx) => {
+                  const payload: LibraryDragPayload = {
+                    kind: 'media',
+                    clipId: clip.id,
+                    title: clip.title,
+                    sourceUrl: clip.sourceUrl,
+                    sourceDuration: clip.sourceDuration || clip.duration,
+                  };
+                  return (
+                    <div
+                      key={clip.id}
+                      draggable
+                      onDragStart={(e) => startLibraryDrag(e, payload)}
+                      onDragEnd={() => onLibraryDragEnd?.()}
+                      onClick={() => onSeek(clip.startSec)}
+                      title="Seret ke timeline untuk menyisipkan klip, atau klik untuk preview"
+                      className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 hover:border-cyan-500/50 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-colors group"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <GripVertical className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400 shrink-0" />
+                        <div className="w-7 h-7 rounded bg-indigo-500/15 text-indigo-300 flex items-center justify-center shrink-0">
+                          <Film className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-200 truncate">
+                            {idx + 1}. {clip.title}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 font-mono tabular-nums">
+                            {clip.startSec.toFixed(1)}s – {(clip.startSec + clip.duration).toFixed(1)}s
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-zinc-200 truncate">
-                          {idx + 1}. {clip.title}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 font-mono tabular-nums">
-                          {clip.startSec.toFixed(1)}s – {(clip.startSec + clip.duration).toFixed(1)}s
-                        </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInsertLibraryItem(payload);
+                          }}
+                          className="p-1 rounded bg-zinc-800/80 hover:bg-cyan-400 text-zinc-300 hover:text-black cursor-pointer transition-colors"
+                          title="Tambahkan salinan klip ini ke akhir track V1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        {videoClips.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteClip(clip.id);
+                            }}
+                            className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                            title="Hapus klip"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
-                    {videoClips.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteClip(clip.id);
-                        }}
-                        className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
-                        title="Hapus klip"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 2: B-ROLL & RAYMOND CHIN STUDIO */}
+        {/* TAB 2: B-ROLL PRESET GRID (DIRECT VISUAL CARDS + DRAG & DROP) */}
         {activeTab === 'broll' && (
           <div className="space-y-3">
-            {/* Raymond Chin Documentary B-Roll Launcher */}
-            <div className="p-3 rounded-lg bg-[#1a1d24] border border-amber-500/35 space-y-2">
-              <div className="text-xs font-semibold text-amber-300">
-                B-Roll Studio (Gaya Raymond Chin)
-              </div>
-              <p className="text-[11px] text-zinc-400 leading-relaxed">
-                Kliping berita ber-stabilo, grafik bisnis animasi, counter angka, timeline VS & kolase foto 60 FPS.
-              </p>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-200">Gaya Motion Graphic</span>
+              <span className="text-[10px] text-zinc-500">Seret ke timeline / +</span>
+            </div>
+
+            {/* 5 Ready-to-Use Draggable B-Roll Preset Cards */}
+            <div className="grid grid-cols-2 gap-2">
+              {BROLL_PRESET_CARDS.map((card) => {
+                const payload: LibraryDragPayload = {
+                  kind: 'broll',
+                  template: card.template,
+                };
+                return (
+                  <div
+                    key={card.template}
+                    draggable
+                    onDragStart={(e) => startLibraryDrag(e, payload)}
+                    onDragEnd={() => onLibraryDragEnd?.()}
+                    title={`Seret "${card.name}" ke timeline atau klik tombol + untuk sisipkan di ${currentTime.toFixed(1)}s`}
+                    className="relative p-2.5 rounded-xl bg-[#111318] hover:bg-[#191d26] border border-zinc-800/90 hover:border-cyan-400/70 transition-all cursor-grab active:cursor-grabbing group flex flex-col justify-between min-h-[96px]"
+                  >
+                    <div className="flex items-start justify-between gap-1 mb-1.5">
+                      <div className="w-7 h-7 rounded-lg bg-[#1a1d24] border border-zinc-800 flex items-center justify-center">
+                        {renderBrollIcon(card.template, card.accentColor)}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInsertLibraryItem(payload);
+                        }}
+                        className="w-6 h-6 rounded-md bg-zinc-800/90 hover:bg-cyan-400 text-zinc-300 hover:text-black flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        title={`Tambah ${card.name} di ${currentTime.toFixed(1)}s`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-zinc-100 leading-tight mb-0.5">
+                        {card.name}
+                      </div>
+                      <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2">
+                        {card.desc}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* 6th Grid Slot: Compact AI Auto-Generate Launcher */}
               <button
                 type="button"
                 onClick={onOpenDocumentaryBroll}
-                className="w-full py-2 px-3 rounded-md bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                className="p-2.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-dashed border-amber-400/50 text-left transition-colors cursor-pointer flex flex-col justify-between min-h-[96px]"
               >
-                <Wand2 className="w-3.5 h-3.5" />
-                <span>Buka B-Roll Pro Studio</span>
+                <div className="w-7 h-7 rounded-lg bg-amber-400/20 text-amber-300 flex items-center justify-center">
+                  <Wand2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-amber-300 leading-tight mb-0.5">
+                    Auto-Generate AI
+                  </div>
+                  <p className="text-[10px] text-amber-200/75 leading-snug line-clamp-2">
+                    Buat 3–5 klip otomatis dari naskah
+                  </p>
+                </div>
               </button>
             </div>
 
-            {/* Quick Procedural B-Roll */}
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <label className="text-[11px] font-medium text-zinc-400 block">
-                Sisipkan Kartu B-Roll Cepat
-              </label>
-              <input
-                type="text"
-                value={brollPrompt}
-                onChange={(e) => setBrollPrompt(e.target.value)}
-                placeholder="Judul B-Roll..."
-                className="w-full bg-[#0f1115] border border-zinc-800 focus:border-cyan-400 px-2.5 py-1.5 rounded-md text-xs text-zinc-200 outline-none"
-              />
-              <div className="flex gap-1.5">
-                <select
-                  value={brollCategory}
-                  onChange={(e: any) => setBrollCategory(e.target.value)}
-                  className="bg-[#0f1115] border border-zinc-800 px-2 py-1.5 rounded-md text-xs text-zinc-300 outline-none"
-                >
-                  <option value="tech">Tech</option>
-                  <option value="city">City</option>
-                  <option value="nature">Nature</option>
-                  <option value="abstract">Abstract</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAddQuickBroll}
-                  className="flex-1 py-1.5 px-2.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Di {currentTime.toFixed(1)}s</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Active B-Roll List */}
+            {/* Active B-Roll List on Timeline */}
             <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
-              <div className="text-[11px] text-zinc-400 font-medium">
-                B-Roll di Timeline ({brolls.length})
+              <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
+                <span>B-Roll di Timeline ({brolls.length})</span>
+                {brolls.length > 0 && (
+                  <span className="text-[10px] text-zinc-500">Double-klik untuk edit</span>
+                )}
               </div>
               {brolls.length === 0 ? (
-                <div className="text-center py-4 text-[11px] text-zinc-500 border border-dashed border-zinc-800 rounded-md">
-                  Belum ada B-Roll. Buka B-Roll Pro di atas.
+                <div className="text-center py-3.5 text-[11px] text-zinc-500 border border-dashed border-zinc-800 rounded-lg">
+                  Seret kartu di atas ke timeline atau klik tombol +.
                 </div>
               ) : (
                 brolls.map((b) => {
@@ -365,8 +462,8 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                         e.stopPropagation();
                         onEditBroll?.(b);
                       }}
-                      title="Klik untuk preview · Double-klik atau klik ikon pensil untuk edit teks"
-                      className="p-2 rounded-md bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                      title="Klik untuk preview · Double-klik atau klik pensil untuk edit"
+                      className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-zinc-200 truncate">{b.title}</div>
@@ -383,7 +480,7 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                               onEditBroll(b);
                             }}
                             className="p-1 text-zinc-400 hover:text-cyan-400 cursor-pointer"
-                            title="Edit teks & isi B-Roll"
+                            title="Edit detail B-Roll"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -408,149 +505,386 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
           </div>
         )}
 
-        {/* TAB 3: TEKS / SUBTITLES */}
+        {/* TAB 3: TEKS / SUBTITLE STYLE PRESET GRID + DRAG & DROP */}
         {activeTab === 'text' && (
           <div className="space-y-3">
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-zinc-200 block">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-200">Preset Gaya Teks</span>
+              <span className="text-[10px] text-zinc-500">Seret ke timeline / +</span>
+            </div>
+
+            {/* 4 Draggable Subtitle Style Cards */}
+            <div className="grid grid-cols-2 gap-2">
+              {CAPTION_PRESET_CARDS.map((card) => {
+                const payload: LibraryDragPayload = {
+                  kind: 'caption',
+                  style: card.style,
+                  presetLabel: card.name,
+                  sampleText: card.sampleText,
+                  color: card.color,
+                  highlightWord: card.highlightWord,
+                  emoji: card.emoji,
+                };
+                return (
+                  <div
+                    key={card.id}
+                    draggable
+                    onDragStart={(e) => startLibraryDrag(e, payload)}
+                    onDragEnd={() => onLibraryDragEnd?.()}
+                    title={`Seret "${card.name}" ke timeline atau klik + untuk sisipkan di ${currentTime.toFixed(1)}s`}
+                    className="p-2.5 rounded-xl bg-[#111318] hover:bg-[#191d26] border border-zinc-800/90 hover:border-cyan-400/70 transition-all cursor-grab active:cursor-grabbing flex flex-col justify-between min-h-[96px]"
+                  >
+                    <div className="flex items-start justify-between gap-1 mb-1.5">
+                      {/* Mini visual sample of the caption style */}
+                      <div
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-black tracking-tight leading-tight ${
+                          card.style === 'alex-hormozi'
+                            ? 'bg-zinc-900 uppercase'
+                            : card.style === 'neon-glow'
+                            ? 'bg-zinc-950'
+                            : card.style === 'clean-minimal'
+                            ? 'bg-black/90 text-white border border-zinc-700 font-semibold'
+                            : 'bg-zinc-900 border'
+                        }`}
+                        style={
+                          card.style === 'alex-hormozi'
+                            ? { color: card.color }
+                            : card.style === 'neon-glow'
+                            ? { color: '#ffffff', textShadow: `0 0 8px ${card.color}` }
+                            : card.style === 'karaoke'
+                            ? { color: card.color, borderColor: `${card.color}66` }
+                            : undefined
+                        }
+                      >
+                        Aa
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInsertLibraryItem(payload);
+                        }}
+                        className="w-6 h-6 rounded-md bg-zinc-800/90 hover:bg-cyan-400 text-zinc-300 hover:text-black flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        title={`Tambah ${card.name} di ${currentTime.toFixed(1)}s`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-zinc-100 leading-tight mb-0.5">
+                        {card.name}
+                      </div>
+                      <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2">
+                        {card.desc}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Compact Auto-Caption AI Bar */}
+            <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
+              <label className="text-[11px] font-medium text-zinc-400 block">
                 Auto-Caption AI
               </label>
-              <input
-                type="text"
-                value={captionTopic}
-                onChange={(e) => setCaptionTopic(e.target.value)}
-                placeholder="Topik subtitle..."
-                className="w-full bg-[#0f1115] border border-zinc-800 focus:border-cyan-400 px-2.5 py-1.5 rounded-md text-xs text-zinc-200 outline-none"
-              />
               <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={captionTopic}
+                  onChange={(e) => setCaptionTopic(e.target.value)}
+                  placeholder="Topik subtitle..."
+                  className="flex-1 min-w-0 bg-[#0f1115] border border-zinc-800 focus:border-cyan-400 px-2.5 py-1.5 rounded-md text-xs text-zinc-200 outline-none"
+                />
                 <button
                   type="button"
                   onClick={handleGenerateCaptions}
                   disabled={isGeneratingCaptions}
-                  className="flex-1 py-1.5 px-2.5 bg-cyan-400 hover:bg-cyan-300 text-black font-semibold rounded-md text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="px-2.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-black font-semibold rounded-md text-xs flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   {isGeneratingCaptions ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Wand2 className="w-3.5 h-3.5" />
                   )}
-                  <span>Generate AI</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const newCap: CaptionItem = {
-                      id: `cap-${Date.now()}`,
-                      text: 'Teks baru di sini',
-                      startSec: Math.max(0, currentTime),
-                      endSec: Math.min(duration, currentTime + 2.5),
-                      style: 'alex-hormozi',
-                      color: '#FACC15',
-                    };
-                    onUpdateCaptions([...captions, newCap]);
-                  }}
-                  className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-md text-xs font-medium flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Manual</span>
+                  <span>AI</span>
                 </button>
               </div>
             </div>
 
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <div className="text-[11px] text-zinc-400 font-medium">
-                Daftar Subtitle ({captions.length})
+            {/* Active Captions List on Timeline */}
+            <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
+                <span>Teks di Timeline ({captions.length})</span>
+                {captions.length > 0 && (
+                  <span className="text-[10px] text-zinc-500">Double-klik untuk edit</span>
+                )}
               </div>
-              {captions.map((cap, i) => (
-                <div
-                  key={cap.id}
-                  className="p-2 rounded-md bg-[#1a1d24] border border-zinc-800/80 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => onSeek(cap.startSec)}
-                      className="font-mono tabular-nums text-cyan-400 hover:underline cursor-pointer"
-                    >
-                      {cap.startSec.toFixed(1)}s – {cap.endSec.toFixed(1)}s
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteCaption(cap.id)}
-                      className="text-zinc-500 hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={cap.text}
-                    onChange={(e) => {
-                      const updated = [...captions];
-                      updated[i] = { ...updated[i], text: e.target.value };
-                      onUpdateCaptions(updated);
-                    }}
-                    className="w-full bg-[#0f1115] border border-zinc-800 focus:border-cyan-400 px-2 py-1 rounded text-xs text-zinc-100 outline-none"
-                  />
+              {captions.length === 0 ? (
+                <div className="text-center py-3.5 text-[11px] text-zinc-500 border border-dashed border-zinc-800 rounded-lg">
+                  Seret preset gaya teks di atas ke timeline atau klik +.
                 </div>
-              ))}
+              ) : (
+                captions.map((cap) => (
+                  <div
+                    key={cap.id}
+                    onClick={() => onSeek(cap.startSec)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onEditCaption?.(cap);
+                    }}
+                    title="Klik untuk preview · Double-klik atau klik pensil untuk edit detail"
+                    className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate">{cap.text}</div>
+                      <div className="text-[10px] text-zinc-400 font-mono tabular-nums flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: cap.color || '#FACC15' }}
+                        />
+                        <span>
+                          {cap.startSec.toFixed(1)}s–{cap.endSec.toFixed(1)}s
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onEditCaption && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditCaption(cap);
+                          }}
+                          className="p-1 text-zinc-400 hover:text-cyan-400 cursor-pointer"
+                          title="Edit detail teks"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteCaption(cap.id);
+                        }}
+                        className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                        title="Hapus subtitle"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}
 
-        {/* TAB 4: STORYBOARD SCRIPT AI */}
+        {/* TAB 4: SCRIPT PRESET GRID + STORYBOARD AI + DRAG & DROP */}
         {activeTab === 'script' && (
           <div className="space-y-3">
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-zinc-200 block">
-                Storyboard & Naskah AI
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-200">Struktur Script Siap Pakai</span>
+              <span className="text-[10px] text-zinc-500">Seret ke timeline / +</span>
+            </div>
+
+            {/* 4 Draggable Script Phase Cards */}
+            <div className="grid grid-cols-2 gap-2">
+              {SCRIPT_PRESET_CARDS.map((card) => {
+                const payload: LibraryDragPayload = {
+                  kind: 'script',
+                  phase: card.phase,
+                  title: card.title,
+                  narration: card.narration,
+                  visualCue: card.visualCue,
+                  audioCue: card.audioCue,
+                  color: card.color,
+                  duration: card.duration,
+                };
+                return (
+                  <div
+                    key={card.phase}
+                    draggable
+                    onDragStart={(e) => startLibraryDrag(e, payload)}
+                    onDragEnd={() => onLibraryDragEnd?.()}
+                    title={`Seret "${card.name}" ke track Script di timeline atau klik +`}
+                    className="p-2.5 rounded-xl bg-[#111318] hover:bg-[#191d26] border border-zinc-800/90 hover:border-cyan-400/70 transition-all cursor-grab active:cursor-grabbing flex flex-col justify-between min-h-[96px]"
+                  >
+                    <div className="flex items-start justify-between gap-1 mb-1.5">
+                      <div className="w-7 h-7 rounded-lg bg-[#1a1d24] border border-zinc-800 flex items-center justify-center">
+                        {renderScriptPhaseIcon(card.phase, card.color)}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInsertLibraryItem(payload);
+                        }}
+                        className="w-6 h-6 rounded-md bg-zinc-800/90 hover:bg-cyan-400 text-zinc-300 hover:text-black flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        title={`Tambah ${card.name} di ${currentTime.toFixed(1)}s`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-zinc-100 leading-tight mb-0.5">
+                        {card.name}
+                      </div>
+                      <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2">
+                        {card.desc}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Compact AI Storyboard Generator */}
+            <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
+              <label className="text-[11px] font-medium text-zinc-400 block">
+                Storyboard AI (Hasilnya bisa diseret ke timeline)
               </label>
-              <textarea
-                value={storyboardConcept}
-                onChange={(e) => setStoryboardConcept(e.target.value)}
-                rows={3}
-                placeholder="Konsep video..."
-                className="w-full bg-[#0f1115] border border-zinc-800 focus:border-cyan-400 px-2.5 py-2 rounded-md text-xs text-zinc-200 outline-none resize-none"
-              />
-              <button
-                type="button"
-                onClick={handleGenerateStoryboard}
-                disabled={isGeneratingStoryboard}
-                className="w-full py-2 bg-cyan-400 hover:bg-cyan-300 text-black font-semibold rounded-md text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                {isGeneratingStoryboard ? (
-                  <>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={storyboardConcept}
+                  onChange={(e) => setStoryboardConcept(e.target.value)}
+                  placeholder="Konsep video..."
+                  className="flex-1 min-w-0 bg-[#0f1115] border border-zinc-800 focus:border-cyan-400 px-2.5 py-1.5 rounded-md text-xs text-zinc-200 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleGenerateStoryboard}
+                  disabled={isGeneratingStoryboard}
+                  className="px-2.5 py-1.5 bg-cyan-400 hover:bg-cyan-300 text-black font-semibold rounded-md text-xs flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  {isGeneratingStoryboard ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Menyusun Naskah...</span>
-                  </>
-                ) : (
-                  <>
+                  ) : (
                     <Wand2 className="w-3.5 h-3.5" />
-                    <span>Buat Storyboard</span>
-                  </>
-                )}
-              </button>
+                  )}
+                  <span>Buat</span>
+                </button>
+              </div>
             </div>
 
             {storyboardScenes.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-zinc-800/80">
-                {storyboardScenes.map((sc) => (
-                  <div
-                    key={sc.scene}
-                    className="p-2.5 rounded-md bg-[#1a1d24] border border-zinc-800 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-cyan-300">
-                        Scene {sc.scene}: {sc.title}
-                      </span>
-                      <span className="font-mono text-zinc-500">{sc.cutTiming}</span>
+              <div className="space-y-1.5">
+                {storyboardScenes.map((sc) => {
+                  const phaseColors = ['#f43f5e', '#f59e0b', '#38bdf8', '#10b981', '#a855f7'];
+                  const payload: LibraryDragPayload = {
+                    kind: 'script',
+                    phase: 'custom',
+                    title: `Scene ${sc.scene}: ${sc.title}`,
+                    narration: sc.narration,
+                    visualCue: sc.visualBroll,
+                    audioCue: sc.audioCue,
+                    color: phaseColors[(sc.scene - 1) % phaseColors.length],
+                    duration: 4.0,
+                  };
+                  return (
+                    <div
+                      key={sc.scene}
+                      draggable
+                      onDragStart={(e) => startLibraryDrag(e, payload)}
+                      onDragEnd={() => onLibraryDragEnd?.()}
+                      title="Seret scene ini ke track Script di timeline atau klik +"
+                      className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800 hover:border-cyan-400/60 text-xs space-y-1 cursor-grab active:cursor-grabbing"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[11px]">
+                        <span className="font-semibold text-cyan-300 truncate">
+                          Scene {sc.scene}: {sc.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInsertLibraryItem(payload);
+                          }}
+                          className="p-1 rounded bg-zinc-800 hover:bg-cyan-400 text-zinc-200 hover:text-black cursor-pointer shrink-0"
+                          title="Tambahkan ke track Script"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <p className="text-zinc-200 text-[11px] leading-snug line-clamp-2">
+                        "{sc.narration}"
+                      </p>
                     </div>
-                    <p className="text-zinc-200 text-[11px] leading-relaxed">"{sc.narration}"</p>
-                    <p className="text-zinc-400 text-[10px]">B-Roll: {sc.visualBroll}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
+
+            {/* Active Script Items on Timeline */}
+            <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
+                <span>Script di Timeline ({scripts.length})</span>
+                {scripts.length > 0 && (
+                  <span className="text-[10px] text-zinc-500">Double-klik untuk edit</span>
+                )}
+              </div>
+              {scripts.length === 0 ? (
+                <div className="text-center py-3.5 text-[11px] text-zinc-500 border border-dashed border-zinc-800 rounded-lg">
+                  Seret kartu script di atas ke timeline atau klik +.
+                </div>
+              ) : (
+                scripts.map((sc) => (
+                  <div
+                    key={sc.id}
+                    onClick={() => onSeek(sc.startSec)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onEditScript?.(sc);
+                    }}
+                    title="Klik untuk preview · Double-klik atau klik pensil untuk edit detail"
+                    className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: sc.color }}
+                        />
+                        <span className="truncate">{sc.title}</span>
+                      </div>
+                      <div className="text-[10px] text-zinc-400 font-mono tabular-nums">
+                        {sc.startSec.toFixed(1)}s–{sc.endSec.toFixed(1)}s
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onEditScript && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditScript(sc);
+                          }}
+                          className="p-1 text-zinc-400 hover:text-cyan-400 cursor-pointer"
+                          title="Edit detail script"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {onDeleteScript && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteScript(sc.id);
+                          }}
+                          className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                          title="Hapus script"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
       </div>

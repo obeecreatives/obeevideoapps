@@ -10,6 +10,7 @@ import {
   Subtitles,
   Film,
   Layers,
+  FileText,
   Trash2,
   Undo2,
   Redo2,
@@ -20,10 +21,17 @@ import {
   Plus,
   Pencil,
 } from 'lucide-react';
-import { CaptionItem, BrollItem, VideoClip } from '../types/editor';
+import {
+  CaptionItem,
+  BrollItem,
+  VideoClip,
+  ScriptItem,
+  LibraryDragPayload,
+} from '../types/editor';
+import { LIBRARY_DRAG_MIME } from '../constants/libraryPresets';
 
 export interface TimelineSelection {
-  track: 'broll' | 'caption' | 'video';
+  track: 'script' | 'broll' | 'caption' | 'video';
   id: string;
 }
 
@@ -31,11 +39,13 @@ interface TimelineProps {
   duration: number;
   currentTime: number;
   isPlaying: boolean;
+  scripts: ScriptItem[];
   captions: CaptionItem[];
   brolls: BrollItem[];
   videoClips?: VideoClip[];
   audioDucking: boolean;
   selectedItem: TimelineSelection | null;
+  activeDragKind?: LibraryDragPayload['kind'] | null;
   canUndo: boolean;
   canRedo: boolean;
   onSelectItem: (item: TimelineSelection | null) => void;
@@ -48,19 +58,26 @@ interface TimelineProps {
   onTrimToPlayhead: (side: 'left' | 'right', selection: TimelineSelection | null) => void;
   onDuplicateSelected: (selection: TimelineSelection | null) => void;
   onDeleteSelected: (selection: TimelineSelection | null) => void;
+  onUpdateScripts: (scripts: ScriptItem[]) => void;
   onUpdateBrolls: (brolls: BrollItem[]) => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
   onUpdateVideoClips: (clips: VideoClip[]) => void;
+  onQuickAddScript?: () => void;
   onQuickAddCaption?: () => void;
   onQuickAddBroll?: () => void;
+  onEditScript?: (item: ScriptItem) => void;
+  onEditCaption?: (item: CaptionItem) => void;
   onEditBroll?: (item: BrollItem) => void;
+  onDeleteScript?: (id: string) => void;
   onDeleteBroll?: (id: string) => void;
   onDeleteCaption?: (id: string) => void;
   onDeleteClip?: (id: string) => void;
+  onDropLibraryItem?: (payload: LibraryDragPayload, dropTimeSec: number) => void;
+  onLibraryDragEnd?: () => void;
 }
 
 type DragAction = {
-  track: 'broll' | 'caption' | 'video';
+  track: 'script' | 'broll' | 'caption' | 'video';
   id: string;
   mode: 'move' | 'trim-left' | 'trim-right';
   startClientX: number;
@@ -74,11 +91,13 @@ export const Timeline: React.FC<TimelineProps> = ({
   duration,
   currentTime,
   isPlaying,
+  scripts,
   captions,
   brolls,
   videoClips = [],
   audioDucking,
   selectedItem,
+  activeDragKind = null,
   canUndo,
   canRedo,
   onSelectItem,
@@ -91,15 +110,22 @@ export const Timeline: React.FC<TimelineProps> = ({
   onTrimToPlayhead,
   onDuplicateSelected,
   onDeleteSelected,
+  onUpdateScripts,
   onUpdateBrolls,
   onUpdateCaptions,
   onUpdateVideoClips,
+  onQuickAddScript,
   onQuickAddCaption,
   onQuickAddBroll,
+  onEditScript,
+  onEditCaption,
   onEditBroll,
+  onDeleteScript,
   onDeleteBroll,
   onDeleteCaption,
   onDeleteClip,
+  onDropLibraryItem,
+  onLibraryDragEnd,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const trackContentRef = useRef<HTMLDivElement>(null);
@@ -110,8 +136,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [dragState, setDragState] = useState<DragAction | null>(null);
   const [dragTooltip, setDragTooltip] = useState<string | null>(null);
-  const [editingCaptionId, setEditingCaptionId] = useState<string | null>(null);
-  const [editingCaptionText, setEditingCaptionText] = useState<string>('');
+  const [dropIndicatorSec, setDropIndicatorSec] = useState<number | null>(null);
 
   const totalDuration = Math.max(5, duration || 15);
   const MIN_CLIP_DUR = 0.5;
@@ -126,12 +151,18 @@ export const Timeline: React.FC<TimelineProps> = ({
 
   // Snap helper: magnetically snaps to playhead, 0, totalDuration, and other clip edges
   const applySnap = useCallback(
-    (rawTime: number, excludeId: string, track: 'broll' | 'caption' | 'video') => {
+    (rawTime: number, excludeId: string, track: 'script' | 'broll' | 'caption' | 'video') => {
       if (!snapEnabled) return rawTime;
       const threshold = Math.max(0.18, (totalDuration / zoomLevel) * 0.012);
       const targets: number[] = [0, currentTime, totalDuration];
 
-      if (track === 'broll') {
+      if (track === 'script') {
+        scripts.forEach((s) => {
+          if (s.id !== excludeId) {
+            targets.push(s.startSec, s.endSec);
+          }
+        });
+      } else if (track === 'broll') {
         brolls.forEach((b) => {
           if (b.id !== excludeId) {
             targets.push(b.startSec, b.startSec + b.duration);
@@ -156,7 +187,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
       return best;
     },
-    [snapEnabled, totalDuration, zoomLevel, currentTime, brolls, captions]
+    [snapEnabled, totalDuration, zoomLevel, currentTime, scripts, brolls, captions]
   );
 
   // Convert pointer clientX to timeline seconds inside the zoomed track canvas
@@ -171,6 +202,54 @@ export const Timeline: React.FC<TimelineProps> = ({
     [totalDuration]
   );
 
+  // HTML5 Drag & Drop handlers for cards dragged from LeftLibraryPanel
+  const handleTrackDragOver = (e: React.DragEvent) => {
+    const types = Array.from(e.dataTransfer.types || []);
+    const isLibraryDrag =
+      Boolean(activeDragKind) || types.includes(LIBRARY_DRAG_MIME) || types.includes('text/plain');
+    if (!isLibraryDrag) return;
+
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+
+    const rawSec = clientXToTime(e.clientX);
+    const snapTrack: 'script' | 'broll' | 'caption' | 'video' =
+      activeDragKind === 'script'
+        ? 'script'
+        : activeDragKind === 'caption'
+        ? 'caption'
+        : activeDragKind === 'media'
+        ? 'video'
+        : 'broll';
+    const snappedSec = applySnap(rawSec, '__drop__', snapTrack);
+    setDropIndicatorSec(Number(Math.max(0, Math.min(totalDuration, snappedSec)).toFixed(2)));
+  };
+
+  const handleTrackDragLeave = (e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDropIndicatorSec(null);
+    }
+  };
+
+  const handleTrackDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const raw =
+      e.dataTransfer.getData(LIBRARY_DRAG_MIME) || e.dataTransfer.getData('text/plain');
+    const finalSec = dropIndicatorSec !== null ? dropIndicatorSec : clientXToTime(e.clientX);
+    setDropIndicatorSec(null);
+    onLibraryDragEnd?.();
+
+    if (!raw || !onDropLibraryItem) return;
+    try {
+      const payload = JSON.parse(raw) as LibraryDragPayload;
+      if (payload && typeof payload === 'object' && 'kind' in payload) {
+        onDropLibraryItem(payload, finalSec);
+      }
+    } catch {
+      // ignore non-JSON drops
+    }
+  };
+
   // Start scrubbing playhead (clicking ruler or empty track background)
   const handleBackgroundMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -182,7 +261,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   // Start moving or edge-trimming a clip
   const startClipDrag = (
     e: React.MouseEvent,
-    track: 'broll' | 'caption' | 'video',
+    track: 'script' | 'broll' | 'caption' | 'video',
     id: string,
     mode: 'move' | 'trim-left' | 'trim-right',
     origStartSec: number,
@@ -208,19 +287,6 @@ export const Timeline: React.FC<TimelineProps> = ({
     });
   };
 
-  const commitInlineCaptionEdit = useCallback(() => {
-    if (!editingCaptionId) return;
-    const trimmed = editingCaptionText.trim();
-    if (trimmed) {
-      onCommitHistory();
-      onUpdateCaptions(
-        captions.map((c) => (c.id === editingCaptionId ? { ...c, text: trimmed } : c))
-      );
-    }
-    setEditingCaptionId(null);
-    setEditingCaptionText('');
-  }, [editingCaptionId, editingCaptionText, captions, onCommitHistory, onUpdateCaptions]);
-
   // Global mousemove / mouseup listeners for smooth scrubbing, dragging, and trimming
   useEffect(() => {
     if (!isScrubbing && !dragState) return;
@@ -233,7 +299,6 @@ export const Timeline: React.FC<TimelineProps> = ({
 
       if (dragState && trackContentRef.current) {
         const deltaPx = e.clientX - dragState.startClientX;
-        // Require a small 4px drag threshold so single/double clicks never jitter clips or pollute undo stack
         if (!dragCommittedRef.current) {
           if (Math.abs(deltaPx) < 4) return;
           dragCommittedRef.current = true;
@@ -242,7 +307,60 @@ export const Timeline: React.FC<TimelineProps> = ({
         const rect = trackContentRef.current.getBoundingClientRect();
         const deltaSec = (deltaPx / Math.max(1, rect.width)) * totalDuration;
 
-        if (dragState.track === 'broll') {
+        if (dragState.track === 'script') {
+          const updated = scripts.map((s) => {
+            if (s.id !== dragState.id) return s;
+            if (dragState.mode === 'move') {
+              const rawStart = Math.max(
+                0,
+                Math.min(totalDuration - dragState.origDuration, dragState.origStartSec + deltaSec)
+              );
+              const snappedStart = applySnap(rawStart, s.id, 'script');
+              const finalStart = Number(
+                Math.max(0, Math.min(totalDuration - dragState.origDuration, snappedStart)).toFixed(2)
+              );
+              const finalEnd = Number((finalStart + dragState.origDuration).toFixed(2));
+              setDragTooltip(`${finalStart.toFixed(1)}s – ${finalEnd.toFixed(1)}s`);
+              return { ...s, startSec: finalStart, endSec: finalEnd };
+            }
+
+            if (dragState.mode === 'trim-left') {
+              const origEnd = dragState.origStartSec + dragState.origDuration;
+              const rawStart = Math.max(
+                0,
+                Math.min(origEnd - MIN_CLIP_DUR, dragState.origStartSec + deltaSec)
+              );
+              const snappedStart = applySnap(rawStart, s.id, 'script');
+              const finalStart = Number(
+                Math.max(0, Math.min(origEnd - MIN_CLIP_DUR, snappedStart)).toFixed(2)
+              );
+              setDragTooltip(
+                `${finalStart.toFixed(1)}s – ${origEnd.toFixed(1)}s (${(origEnd - finalStart).toFixed(1)}s)`
+              );
+              return { ...s, startSec: finalStart };
+            }
+
+            // trim-right
+            const rawEnd = Math.max(
+              dragState.origStartSec + MIN_CLIP_DUR,
+              Math.min(totalDuration, dragState.origStartSec + dragState.origDuration + deltaSec)
+            );
+            const snappedEnd = applySnap(rawEnd, s.id, 'script');
+            const finalEnd = Number(
+              Math.max(
+                dragState.origStartSec + MIN_CLIP_DUR,
+                Math.min(totalDuration, snappedEnd)
+              ).toFixed(2)
+            );
+            setDragTooltip(
+              `${dragState.origStartSec.toFixed(1)}s – ${finalEnd.toFixed(1)}s (${(
+                finalEnd - dragState.origStartSec
+              ).toFixed(1)}s)`
+            );
+            return { ...s, endSec: finalEnd };
+          });
+          onUpdateScripts(updated);
+        } else if (dragState.track === 'broll') {
           const updated = brolls.map((b) => {
             if (b.id !== dragState.id) return b;
             if (dragState.mode === 'move') {
@@ -348,7 +466,6 @@ export const Timeline: React.FC<TimelineProps> = ({
           });
           onUpdateCaptions(updated);
         } else if (dragState.track === 'video' && dragState.mode !== 'move') {
-          // Edge trim on V1 Video clip (recalculates contiguous startSec sequence)
           const updated = videoClips.map((clip) => {
             if (clip.id !== dragState.id) return clip;
             if (dragState.mode === 'trim-left') {
@@ -396,12 +513,14 @@ export const Timeline: React.FC<TimelineProps> = ({
     dragState,
     clientXToTime,
     totalDuration,
+    scripts,
     brolls,
     captions,
     videoClips,
     applySnap,
     onSeek,
     onCommitHistory,
+    onUpdateScripts,
     onUpdateBrolls,
     onUpdateCaptions,
     onUpdateVideoClips,
@@ -427,6 +546,10 @@ export const Timeline: React.FC<TimelineProps> = ({
   // Selected item summary for toolbar feedback
   const selectedSummary = (() => {
     if (!selectedItem) return null;
+    if (selectedItem.track === 'script') {
+      const s = scripts.find((x) => x.id === selectedItem.id);
+      return s ? `Script: ${s.title} (${(s.endSec - s.startSec).toFixed(1)}s)` : null;
+    }
     if (selectedItem.track === 'broll') {
       const b = brolls.find((x) => x.id === selectedItem.id);
       return b ? `B-Roll: ${b.title} (${b.duration.toFixed(1)}s)` : null;
@@ -446,6 +569,17 @@ export const Timeline: React.FC<TimelineProps> = ({
     selectedItem &&
       (selectedItem.track !== 'video' || videoClips.length > 1)
   );
+
+  const isDropActive = dropIndicatorSec !== null;
+  const dropHighlightTrack: 'script' | 'caption' | 'broll' | 'video' | null = isDropActive
+    ? activeDragKind === 'script'
+      ? 'script'
+      : activeDragKind === 'caption'
+      ? 'caption'
+      : activeDragKind === 'media'
+      ? 'video'
+      : 'broll'
+    : null;
 
   return (
     <div className="w-full h-full bg-[#16181d] flex flex-col overflow-hidden select-none">
@@ -485,7 +619,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             <span>Split</span>
           </button>
 
-          {/* Edit Selected B-Roll or Caption Text */}
+          {/* Edit Selected Script, Caption, or B-Roll Detail Modal */}
           <button
             type="button"
             onClick={() => {
@@ -495,10 +629,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                 if (target) onEditBroll?.(target);
               } else if (selectedItem.track === 'caption') {
                 const target = captions.find((x) => x.id === selectedItem.id);
-                if (target) {
-                  setEditingCaptionId(target.id);
-                  setEditingCaptionText(target.text);
-                }
+                if (target) onEditCaption?.(target);
+              } else if (selectedItem.track === 'script') {
+                const target = scripts.find((x) => x.id === selectedItem.id);
+                if (target) onEditScript?.(target);
               }
             }}
             disabled={!selectedItem || selectedItem.track === 'video'}
@@ -507,10 +641,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                 ? 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-400/50 text-amber-200 cursor-pointer'
                 : 'bg-[#1c1f26] border-zinc-800 text-zinc-400 opacity-35 cursor-not-allowed'
             }`}
-            title="Edit teks & isi klip terpilih (atau double-klik klip di timeline)"
+            title="Edit detail klip terpilih (atau double-klik klip di timeline)"
           >
             <Pencil className="w-3 h-3" />
-            <span className="hidden sm:inline">Edit Teks</span>
+            <span className="hidden sm:inline">Edit Detail</span>
           </button>
 
           {/* Trim Left to Playhead */}
@@ -585,7 +719,11 @@ export const Timeline: React.FC<TimelineProps> = ({
             <span className="text-zinc-600">/</span>
             <span className="text-zinc-400">{formatTime(totalDuration)}</span>
           </div>
-          {dragTooltip ? (
+          {dropIndicatorSec !== null ? (
+            <span className="hidden md:inline text-[11px] font-mono tabular-nums text-cyan-300 ml-1">
+              Jatuhkan di {dropIndicatorSec.toFixed(1)}s
+            </span>
+          ) : dragTooltip ? (
             <span className="hidden md:inline text-[11px] font-mono tabular-nums text-amber-300 ml-1">
               {dragTooltip}
             </span>
@@ -651,407 +789,574 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
       </div>
 
-      {/* Multitrack Rows */}
-      <div className="flex flex-1 min-h-0 w-full overflow-hidden">
-        {/* Track Headers (with quick + add buttons) */}
-        <div className="w-24 sm:w-28 shrink-0 bg-[#111318] border-r border-zinc-800/90 flex flex-col text-[11px] text-zinc-400">
-          <div className="h-5 border-b border-zinc-800/70 px-2.5 flex items-center font-mono text-zinc-500 text-[10px]">
-            Time
-          </div>
-          <div className="h-8 border-b border-zinc-800/60 px-2 flex items-center justify-between text-zinc-300">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Subtitles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="truncate">Teks</span>
+      {/* Multitrack Rows (Vertical Scroll syncs headers + tracks cleanly) */}
+      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden">
+        <div className="flex min-h-full w-full">
+          {/* Track Headers (with quick + add buttons) */}
+          <div className="w-24 sm:w-28 shrink-0 bg-[#111318] border-r border-zinc-800/90 flex flex-col text-[11px] text-zinc-400">
+            <div className="h-5 border-b border-zinc-800/70 px-2.5 flex items-center font-mono text-zinc-500 text-[10px]">
+              Time
             </div>
-            {onQuickAddCaption && (
-              <button
-                type="button"
-                onClick={onQuickAddCaption}
-                className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
-                title="Tambah subtitle di posisi playhead"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-          <div className="h-9 border-b border-zinc-800/60 px-2 flex items-center justify-between text-zinc-300">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="truncate">B-Roll</span>
-            </div>
-            {onQuickAddBroll && (
-              <button
-                type="button"
-                onClick={onQuickAddBroll}
-                className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
-                title="Tambah B-Roll Pro di posisi playhead"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-          <div className="h-10 border-b border-zinc-800/60 px-2 flex items-center gap-1.5 text-zinc-200 font-medium">
-            <Film className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-            <span className="truncate">V1 Video</span>
-          </div>
-          <div className="h-8 px-2 flex items-center gap-1.5 text-zinc-300">
-            <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">A1 Audio</span>
-          </div>
-        </div>
-
-        {/* Horizontally Scrollable Zoomed Tracks Canvas */}
-        <div
-          ref={scrollContainerRef}
-          className="flex-1 bg-[#0d0f13] overflow-x-auto overflow-y-hidden"
-        >
-          <div
-            ref={trackContentRef}
-            onMouseDown={handleBackgroundMouseDown}
-            className="relative h-full min-w-full cursor-default"
-            style={{ width: `${zoomLevel * 100}%` }}
-          >
-            {/* Ruler (click/drag to scrub playhead) */}
-            <div className="h-5 w-full border-b border-zinc-800/80 bg-[#111318] relative cursor-pointer">
-              {ticks.map((t) => (
-                <div
-                  key={t}
-                  className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-[9px] font-mono tabular-nums text-zinc-500 pointer-events-none flex items-center"
-                  style={{ left: `${(t / totalDuration) * 100}%` }}
+            {/* Script Track Header */}
+            <div
+              className={`h-7 border-b border-zinc-800/60 px-2 flex items-center justify-between transition-colors ${
+                dropHighlightTrack === 'script'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-zinc-300'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <FileText className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                <span className="truncate">Script</span>
+              </div>
+              {onQuickAddScript && (
+                <button
+                  type="button"
+                  onClick={onQuickAddScript}
+                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-purple-300 cursor-pointer shrink-0"
+                  title="Tambah catatan script di posisi playhead"
                 >
-                  {t}s
-                </div>
-              ))}
+                  <Plus className="w-3 h-3" />
+                </button>
+              )}
             </div>
+            {/* Teks Track Header */}
+            <div
+              className={`h-7 border-b border-zinc-800/60 px-2 flex items-center justify-between transition-colors ${
+                dropHighlightTrack === 'caption'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-zinc-300'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Subtitles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">Teks</span>
+              </div>
+              {onQuickAddCaption && (
+                <button
+                  type="button"
+                  onClick={onQuickAddCaption}
+                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
+                  title="Tambah subtitle di posisi playhead"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {/* B-Roll Track Header */}
+            <div
+              className={`h-8 border-b border-zinc-800/60 px-2 flex items-center justify-between transition-colors ${
+                dropHighlightTrack === 'broll'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-zinc-300'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="truncate">B-Roll</span>
+              </div>
+              {onQuickAddBroll && (
+                <button
+                  type="button"
+                  onClick={onQuickAddBroll}
+                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
+                  title="Tambah B-Roll Pro di posisi playhead"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {/* V1 Video Track Header */}
+            <div
+              className={`h-9 border-b border-zinc-800/60 px-2 flex items-center gap-1.5 font-medium transition-colors ${
+                dropHighlightTrack === 'video'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'text-zinc-200'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span className="truncate">V1 Video</span>
+            </div>
+            {/* A1 Audio Track Header */}
+            <div className="h-7 px-2 flex items-center gap-1.5 text-zinc-300">
+              <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">A1 Audio</span>
+            </div>
+          </div>
 
-            {/* TRACK 1: TEKS / SUBTITLES (Draggable + Left/Right Trim Handles) */}
-            <div className="h-8 w-full border-b border-zinc-800/50 relative">
-              {captions.map((cap) => {
-                const capDur = Math.max(MIN_CLIP_DUR, cap.endSec - cap.startSec);
-                const leftPercent = (cap.startSec / totalDuration) * 100;
-                const widthPercent = (capDur / totalDuration) * 100;
-                const isSelected =
-                  selectedItem?.track === 'caption' && selectedItem.id === cap.id;
-
-                const isEditingCap = editingCaptionId === cap.id;
-
-                return (
+          {/* Horizontally Scrollable Zoomed Tracks Canvas + Drag-and-Drop Drop Zone */}
+          <div
+            ref={scrollContainerRef}
+            onDragOver={handleTrackDragOver}
+            onDragLeave={handleTrackDragLeave}
+            onDrop={handleTrackDrop}
+            className="flex-1 bg-[#0d0f13] overflow-x-auto overflow-y-hidden"
+          >
+            <div
+              ref={trackContentRef}
+              onMouseDown={handleBackgroundMouseDown}
+              className="relative min-h-full min-w-full cursor-default"
+              style={{ width: `${zoomLevel * 100}%` }}
+            >
+              {/* Ruler (click/drag to scrub playhead) */}
+              <div className="h-5 w-full border-b border-zinc-800/80 bg-[#111318] relative cursor-pointer">
+                {ticks.map((t) => (
                   <div
-                    key={cap.id}
-                    onMouseDown={(e) => {
-                      if (isEditingCap) {
-                        e.stopPropagation();
-                        return;
-                      }
-                      startClipDrag(e, 'caption', cap.id, 'move', cap.startSec, capDur);
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      setEditingCaptionId(cap.id);
-                      setEditingCaptionText(cap.text);
-                    }}
-                    className={`absolute top-1 bottom-1 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] text-amber-100 group cursor-grab active:cursor-grabbing border transition-colors ${
-                      isSelected || isEditingCap
-                        ? 'bg-amber-500/35 border-white ring-1 ring-white/80 z-20'
-                        : 'bg-amber-500/20 border-amber-500/55 hover:border-amber-300 z-10'
-                    }`}
-                    style={{
-                      left: `${leftPercent}%`,
-                      width: `${Math.max(1.5, widthPercent)}%`,
-                    }}
-                    title={`Teks: ${cap.text} (${cap.startSec.toFixed(1)}s–${cap.endSec.toFixed(1)}s) · Double-klik untuk edit teks · Geser untuk pindah · Tarik tepi untuk potong`}
+                    key={t}
+                    className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-[9px] font-mono tabular-nums text-zinc-500 pointer-events-none flex items-center"
+                    style={{ left: `${(t / totalDuration) * 100}%` }}
                   >
-                    {/* Left Trim Handle */}
-                    <div
-                      onMouseDown={(e) =>
-                        startClipDrag(e, 'caption', cap.id, 'trim-left', cap.startSec, capDur)
-                      }
-                      className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center transition-colors ${
-                        isSelected
-                          ? 'bg-white/90'
-                          : 'bg-transparent group-hover:bg-amber-300/70'
-                      }`}
-                      title="Tarik untuk trim awal teks"
-                    />
-
-                    {isEditingCap ? (
-                      <input
-                        type="text"
-                        autoFocus
-                        value={editingCaptionText}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setEditingCaptionText(e.target.value)}
-                        onBlur={commitInlineCaptionEdit}
-                        onKeyDown={(e) => {
-                          e.stopPropagation();
-                          if (e.key === 'Enter') commitInlineCaptionEdit();
-                          if (e.key === 'Escape') {
-                            setEditingCaptionId(null);
-                            setEditingCaptionText('');
-                          }
-                        }}
-                        className="w-full mx-1 bg-zinc-950/90 text-white text-[10px] px-1.5 py-0.5 rounded border border-cyan-400 outline-none z-20"
-                      />
-                    ) : (
-                      <span className="truncate font-medium px-1 pointer-events-none">
-                        {cap.text}
-                      </span>
-                    )}
-
-                    {!isEditingCap && onDeleteCaption && (
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteCaption(cap.id);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 mr-1 text-amber-200 hover:text-rose-400 cursor-pointer shrink-0 z-10"
-                        title="Hapus subtitle"
-                      >
-                        <Trash2 className="w-2.5 h-2.5" />
-                      </button>
-                    )}
-
-                    {/* Right Trim Handle */}
-                    <div
-                      onMouseDown={(e) =>
-                        startClipDrag(e, 'caption', cap.id, 'trim-right', cap.startSec, capDur)
-                      }
-                      className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center transition-colors ${
-                        isSelected
-                          ? 'bg-white/90'
-                          : 'bg-transparent group-hover:bg-amber-300/70'
-                      }`}
-                      title="Tarik untuk trim akhir teks"
-                    />
+                    {t}s
                   </div>
-                );
-              })}
-            </div>
+                ))}
+              </div>
 
-            {/* TRACK 2: B-ROLL (Draggable + Left/Right Trim Handles) */}
-            <div className="h-9 w-full border-b border-zinc-800/50 relative">
-              {brolls.map((b) => {
-                const leftPercent = (b.startSec / totalDuration) * 100;
-                const widthPercent = (b.duration / totalDuration) * 100;
-                const isDoc = b.type === 'documentary';
-                const isSelected =
-                  selectedItem?.track === 'broll' && selectedItem.id === b.id;
-
-                return (
-                  <div
-                    key={b.id}
-                    onMouseDown={(e) =>
-                      startClipDrag(e, 'broll', b.id, 'move', b.startSec, b.duration)
-                    }
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      onEditBroll?.(b);
-                    }}
-                    className={`absolute top-1 bottom-1 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] group cursor-grab active:cursor-grabbing border transition-colors ${
-                      isSelected
-                        ? isDoc
-                          ? 'bg-amber-400/35 border-white ring-1 ring-white/80 text-white z-20'
-                          : 'bg-cyan-500/35 border-white ring-1 ring-white/80 text-white z-20'
-                        : isDoc
-                        ? 'bg-amber-400/18 border-amber-400/65 text-amber-200 hover:border-amber-300 z-10'
-                        : 'bg-cyan-500/20 border-cyan-500/60 text-cyan-200 hover:border-cyan-400 z-10'
-                    }`}
-                    style={{
-                      left: `${leftPercent}%`,
-                      width: `${Math.max(1.8, widthPercent)}%`,
-                    }}
-                    title={`B-Roll: ${b.title} (${b.startSec.toFixed(1)}s–${(
-                      b.startSec + b.duration
-                    ).toFixed(1)}s) · Double-klik untuk edit teks · Geser untuk pindah · Tarik tepi untuk trim`}
-                  >
-                    {/* Left Trim Handle */}
-                    <div
-                      onMouseDown={(e) =>
-                        startClipDrag(e, 'broll', b.id, 'trim-left', b.startSec, b.duration)
-                      }
-                      className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
-                        isSelected
-                          ? 'bg-white/95'
-                          : 'bg-transparent group-hover:bg-amber-300/80'
-                      }`}
-                      title="Tarik tepi kiri untuk potong awal B-Roll"
-                    />
-
-                    <span className="truncate font-medium px-1 pointer-events-none">
-                      {b.title}
-                    </span>
-
-                    <div className="flex items-center gap-0.5 mr-1 shrink-0 z-10">
-                      {onEditBroll && (
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onEditBroll(b);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-100 hover:text-cyan-300 cursor-pointer"
-                          title="Edit teks & isi B-Roll (atau double-klik)"
-                        >
-                          <Pencil className="w-2.5 h-2.5" />
-                        </button>
-                      )}
-                      {onDeleteBroll && (
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteBroll(b.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-200 hover:text-rose-400 cursor-pointer"
-                          title="Hapus B-Roll"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Right Trim Handle */}
-                    <div
-                      onMouseDown={(e) =>
-                        startClipDrag(e, 'broll', b.id, 'trim-right', b.startSec, b.duration)
-                      }
-                      className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
-                        isSelected
-                          ? 'bg-white/95'
-                          : 'bg-transparent group-hover:bg-amber-300/80'
-                      }`}
-                      title="Tarik tepi kanan untuk ubah durasi B-Roll"
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* TRACK 3: V1 VIDEO (Selectable + Split + Left/Right Trim Handles) */}
-            <div className="h-10 w-full border-b border-zinc-800/50 relative">
-              {videoClips.length > 0 ? (
-                videoClips.map((clip, idx) => {
-                  const leftPercent = (clip.startSec / totalDuration) * 100;
-                  const widthPercent = (clip.duration / totalDuration) * 100;
+              {/* TRACK 1: SCRIPT (Draggable + Trimmable + Double-click Detail Pop-up) */}
+              <div
+                className={`h-7 w-full border-b border-zinc-800/50 relative transition-colors ${
+                  dropHighlightTrack === 'script'
+                    ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
+                    : ''
+                }`}
+              >
+                {scripts.map((sc) => {
+                  const scDur = Math.max(MIN_CLIP_DUR, sc.endSec - sc.startSec);
+                  const leftPercent = (sc.startSec / totalDuration) * 100;
+                  const widthPercent = (scDur / totalDuration) * 100;
                   const isSelected =
-                    selectedItem?.track === 'video' && selectedItem.id === clip.id;
+                    selectedItem?.track === 'script' && selectedItem.id === sc.id;
 
                   return (
                     <div
-                      key={clip.id}
-                      onMouseDown={(e) => {
+                      key={sc.id}
+                      onMouseDown={(e) =>
+                        startClipDrag(e, 'script', sc.id, 'move', sc.startSec, scDur)
+                      }
+                      onDoubleClick={(e) => {
                         e.stopPropagation();
-                        onSelectItem({ track: 'video', id: clip.id });
-                        onSeek(clientXToTime(e.clientX));
+                        onEditScript?.(sc);
                       }}
-                      className={`absolute top-1 bottom-1 rounded border px-2.5 flex items-center justify-between overflow-hidden group cursor-pointer transition-colors ${
+                      className={`absolute top-0.5 bottom-0.5 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] text-white group cursor-grab active:cursor-grabbing border transition-colors ${
+                        isSelected ? 'ring-1 ring-white/90 z-20' : 'z-10'
+                      }`}
+                      style={{
+                        left: `${leftPercent}%`,
+                        width: `${Math.max(1.8, widthPercent)}%`,
+                        backgroundColor: isSelected ? `${sc.color}55` : `${sc.color}2e`,
+                        borderColor: isSelected ? '#ffffff' : `${sc.color}aa`,
+                      }}
+                      title={`Script: ${sc.title} (${sc.startSec.toFixed(1)}s–${sc.endSec.toFixed(1)}s) · Double-klik untuk edit detail · Geser / trim tepi`}
+                    >
+                      {/* Left Trim Handle */}
+                      <div
+                        onMouseDown={(e) =>
+                          startClipDrag(e, 'script', sc.id, 'trim-left', sc.startSec, scDur)
+                        }
+                        className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                          isSelected ? 'bg-white/90' : 'bg-transparent group-hover:bg-white/50'
+                        }`}
+                        title="Tarik untuk trim awal script"
+                      />
+
+                      <span className="truncate font-medium px-1 pointer-events-none">
+                        {sc.title}
+                      </span>
+
+                      <div className="flex items-center gap-0.5 mr-1 shrink-0 z-10">
+                        {onEditScript && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditScript(sc);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-100 hover:text-cyan-300 cursor-pointer"
+                            title="Edit detail script"
+                          >
+                            <Pencil className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                        {onDeleteScript && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteScript(sc.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-200 hover:text-rose-400 cursor-pointer"
+                            title="Hapus script"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Right Trim Handle */}
+                      <div
+                        onMouseDown={(e) =>
+                          startClipDrag(e, 'script', sc.id, 'trim-right', sc.startSec, scDur)
+                        }
+                        className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                          isSelected ? 'bg-white/90' : 'bg-transparent group-hover:bg-white/50'
+                        }`}
+                        title="Tarik untuk trim akhir script"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* TRACK 2: TEKS / SUBTITLES (Draggable + Trimmable + Double-click Detail Pop-up) */}
+              <div
+                className={`h-7 w-full border-b border-zinc-800/50 relative transition-colors ${
+                  dropHighlightTrack === 'caption'
+                    ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
+                    : ''
+                }`}
+              >
+                {captions.map((cap) => {
+                  const capDur = Math.max(MIN_CLIP_DUR, cap.endSec - cap.startSec);
+                  const leftPercent = (cap.startSec / totalDuration) * 100;
+                  const widthPercent = (capDur / totalDuration) * 100;
+                  const isSelected =
+                    selectedItem?.track === 'caption' && selectedItem.id === cap.id;
+
+                  return (
+                    <div
+                      key={cap.id}
+                      onMouseDown={(e) =>
+                        startClipDrag(e, 'caption', cap.id, 'move', cap.startSec, capDur)
+                      }
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        onEditCaption?.(cap);
+                      }}
+                      className={`absolute top-0.5 bottom-0.5 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] text-amber-100 group cursor-grab active:cursor-grabbing border transition-colors ${
                         isSelected
-                          ? 'bg-teal-700/55 border-white ring-1 ring-white/80 text-white z-20'
-                          : 'bg-teal-900/45 border-teal-500/60 hover:border-cyan-400 text-teal-50 z-10'
+                          ? 'bg-amber-500/35 border-white ring-1 ring-white/80 z-20'
+                          : 'bg-amber-500/20 border-amber-500/55 hover:border-amber-300 z-10'
                       }`}
                       style={{
                         left: `${leftPercent}%`,
                         width: `${Math.max(1.5, widthPercent)}%`,
                       }}
-                      title={`${clip.title} (${clip.duration.toFixed(1)}s) · Klik untuk pilih, tekan Split (S) untuk memotong, tarik tepi untuk trim`}
+                      title={`Teks: ${cap.text} (${cap.startSec.toFixed(1)}s–${cap.endSec.toFixed(1)}s) · Double-klik untuk edit detail · Geser / trim tepi`}
                     >
                       {/* Left Trim Handle */}
                       <div
                         onMouseDown={(e) =>
-                          startClipDrag(
-                            e,
-                            'video',
-                            clip.id,
-                            'trim-left',
-                            clip.startSec,
-                            clip.duration,
-                            clip.sourceStartSec,
-                            clip.sourceDuration
-                          )
+                          startClipDrag(e, 'caption', cap.id, 'trim-left', cap.startSec, capDur)
                         }
                         className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
                           isSelected
-                            ? 'bg-white/95'
-                            : 'bg-transparent group-hover:bg-cyan-400/80'
+                            ? 'bg-white/90'
+                            : 'bg-transparent group-hover:bg-amber-300/70'
                         }`}
-                        title="Tarik tepi kiri untuk trim awal video"
+                        title="Tarik untuk trim awal teks"
                       />
 
-                      <div className="flex items-center gap-1.5 truncate text-[11px] pointer-events-none">
-                        <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>
-                        <span className="font-medium truncate">{clip.title}</span>
-                        <span className="text-[10px] text-zinc-300 font-mono tabular-nums hidden md:inline">
-                          {clip.duration.toFixed(1)}s
-                        </span>
-                      </div>
+                      <span className="truncate font-medium px-1 pointer-events-none">
+                        {cap.text}
+                      </span>
 
-                      {videoClips.length > 1 && onDeleteClip && (
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteClip(clip.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 mr-1 text-zinc-200 hover:text-rose-400 cursor-pointer shrink-0 z-10"
-                          title="Hapus segmen video ini"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-0.5 mr-1 shrink-0 z-10">
+                        {onEditCaption && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditCaption(cap);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-amber-100 hover:text-cyan-300 cursor-pointer"
+                            title="Edit detail teks (atau double-klik)"
+                          >
+                            <Pencil className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                        {onDeleteCaption && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteCaption(cap.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-amber-200 hover:text-rose-400 cursor-pointer"
+                            title="Hapus subtitle"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
 
                       {/* Right Trim Handle */}
                       <div
                         onMouseDown={(e) =>
-                          startClipDrag(
-                            e,
-                            'video',
-                            clip.id,
-                            'trim-right',
-                            clip.startSec,
-                            clip.duration,
-                            clip.sourceStartSec,
-                            clip.sourceDuration
-                          )
+                          startClipDrag(e, 'caption', cap.id, 'trim-right', cap.startSec, capDur)
+                        }
+                        className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                          isSelected
+                            ? 'bg-white/90'
+                            : 'bg-transparent group-hover:bg-amber-300/70'
+                        }`}
+                        title="Tarik untuk trim akhir teks"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* TRACK 3: B-ROLL (Draggable + Trimmable + Double-click Detail Pop-up) */}
+              <div
+                className={`h-8 w-full border-b border-zinc-800/50 relative transition-colors ${
+                  dropHighlightTrack === 'broll'
+                    ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
+                    : ''
+                }`}
+              >
+                {brolls.map((b) => {
+                  const leftPercent = (b.startSec / totalDuration) * 100;
+                  const widthPercent = (b.duration / totalDuration) * 100;
+                  const isDoc = b.type === 'documentary';
+                  const isSelected =
+                    selectedItem?.track === 'broll' && selectedItem.id === b.id;
+
+                  return (
+                    <div
+                      key={b.id}
+                      onMouseDown={(e) =>
+                        startClipDrag(e, 'broll', b.id, 'move', b.startSec, b.duration)
+                      }
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        onEditBroll?.(b);
+                      }}
+                      className={`absolute top-1 bottom-1 rounded px-2 flex items-center justify-between overflow-hidden text-[10px] group cursor-grab active:cursor-grabbing border transition-colors ${
+                        isSelected
+                          ? isDoc
+                            ? 'bg-amber-400/35 border-white ring-1 ring-white/80 text-white z-20'
+                            : 'bg-cyan-500/35 border-white ring-1 ring-white/80 text-white z-20'
+                          : isDoc
+                          ? 'bg-amber-400/18 border-amber-400/65 text-amber-200 hover:border-amber-300 z-10'
+                          : 'bg-cyan-500/20 border-cyan-500/60 text-cyan-200 hover:border-cyan-400 z-10'
+                      }`}
+                      style={{
+                        left: `${leftPercent}%`,
+                        width: `${Math.max(1.8, widthPercent)}%`,
+                      }}
+                      title={`B-Roll: ${b.title} (${b.startSec.toFixed(1)}s–${(
+                        b.startSec + b.duration
+                      ).toFixed(1)}s) · Double-klik untuk edit teks · Geser / trim tepi`}
+                    >
+                      {/* Left Trim Handle */}
+                      <div
+                        onMouseDown={(e) =>
+                          startClipDrag(e, 'broll', b.id, 'trim-left', b.startSec, b.duration)
+                        }
+                        className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                          isSelected
+                            ? 'bg-white/95'
+                            : 'bg-transparent group-hover:bg-amber-300/80'
+                        }`}
+                        title="Tarik tepi kiri untuk potong awal B-Roll"
+                      />
+
+                      <span className="truncate font-medium px-1 pointer-events-none">
+                        {b.title}
+                      </span>
+
+                      <div className="flex items-center gap-0.5 mr-1 shrink-0 z-10">
+                        {onEditBroll && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditBroll(b);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-100 hover:text-cyan-300 cursor-pointer"
+                            title="Edit teks & isi B-Roll (atau double-klik)"
+                          >
+                            <Pencil className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                        {onDeleteBroll && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteBroll(b.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-200 hover:text-rose-400 cursor-pointer"
+                            title="Hapus B-Roll"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Right Trim Handle */}
+                      <div
+                        onMouseDown={(e) =>
+                          startClipDrag(e, 'broll', b.id, 'trim-right', b.startSec, b.duration)
                         }
                         className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
                           isSelected
                             ? 'bg-white/95'
-                            : 'bg-transparent group-hover:bg-cyan-400/80'
+                            : 'bg-transparent group-hover:bg-amber-300/80'
                         }`}
-                        title="Tarik tepi kanan untuk trim akhir video"
+                        title="Tarik tepi kanan untuk ubah durasi B-Roll"
                       />
                     </div>
                   );
-                })
-              ) : (
-                <div className="absolute inset-1 rounded bg-indigo-900/35 border border-indigo-600/50 flex items-center px-2.5 text-[11px] text-indigo-200">
-                  Main Master Footage
-                </div>
-              )}
-            </div>
+                })}
+              </div>
 
-            {/* TRACK 4: A1 AUDIO */}
-            <div className="h-8 w-full relative">
-              <div className="absolute inset-1 rounded bg-emerald-950/50 border border-emerald-700/45 flex items-center justify-between px-2.5 text-[10px] text-emerald-300 pointer-events-none">
-                <span className="truncate">BGM: Synthwave Cyber Pulse</span>
-                {audioDucking && (
-                  <span className="font-mono text-cyan-300 shrink-0">Ducking -14dB</span>
+              {/* TRACK 4: V1 VIDEO (Selectable + Split + Left/Right Trim Handles) */}
+              <div
+                className={`h-9 w-full border-b border-zinc-800/50 relative transition-colors ${
+                  dropHighlightTrack === 'video'
+                    ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
+                    : ''
+                }`}
+              >
+                {videoClips.length > 0 ? (
+                  videoClips.map((clip, idx) => {
+                    const leftPercent = (clip.startSec / totalDuration) * 100;
+                    const widthPercent = (clip.duration / totalDuration) * 100;
+                    const isSelected =
+                      selectedItem?.track === 'video' && selectedItem.id === clip.id;
+
+                    return (
+                      <div
+                        key={clip.id}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          onSelectItem({ track: 'video', id: clip.id });
+                          onSeek(clientXToTime(e.clientX));
+                        }}
+                        className={`absolute top-1 bottom-1 rounded border px-2.5 flex items-center justify-between overflow-hidden group cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-teal-700/55 border-white ring-1 ring-white/80 text-white z-20'
+                            : 'bg-teal-900/45 border-teal-500/60 hover:border-cyan-400 text-teal-50 z-10'
+                        }`}
+                        style={{
+                          left: `${leftPercent}%`,
+                          width: `${Math.max(1.5, widthPercent)}%`,
+                        }}
+                        title={`${clip.title} (${clip.duration.toFixed(1)}s) · Klik untuk pilih, tekan Split (S) untuk memotong, tarik tepi untuk trim`}
+                      >
+                        {/* Left Trim Handle */}
+                        <div
+                          onMouseDown={(e) =>
+                            startClipDrag(
+                              e,
+                              'video',
+                              clip.id,
+                              'trim-left',
+                              clip.startSec,
+                              clip.duration,
+                              clip.sourceStartSec,
+                              clip.sourceDuration
+                            )
+                          }
+                          className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                            isSelected
+                              ? 'bg-white/95'
+                              : 'bg-transparent group-hover:bg-cyan-400/80'
+                          }`}
+                          title="Tarik tepi kiri untuk trim awal video"
+                        />
+
+                        <div className="flex items-center gap-1.5 truncate text-[11px] pointer-events-none">
+                          <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>
+                          <span className="font-medium truncate">{clip.title}</span>
+                          <span className="text-[10px] text-zinc-300 font-mono tabular-nums hidden md:inline">
+                            {clip.duration.toFixed(1)}s
+                          </span>
+                        </div>
+
+                        {videoClips.length > 1 && onDeleteClip && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteClip(clip.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 mr-1 text-zinc-200 hover:text-rose-400 cursor-pointer shrink-0 z-10"
+                            title="Hapus segmen video ini"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+
+                        {/* Right Trim Handle */}
+                        <div
+                          onMouseDown={(e) =>
+                            startClipDrag(
+                              e,
+                              'video',
+                              clip.id,
+                              'trim-right',
+                              clip.startSec,
+                              clip.duration,
+                              clip.sourceStartSec,
+                              clip.sourceDuration
+                            )
+                          }
+                          className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                            isSelected
+                              ? 'bg-white/95'
+                              : 'bg-transparent group-hover:bg-cyan-400/80'
+                          }`}
+                          title="Tarik tepi kanan untuk trim akhir video"
+                        />
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="absolute inset-1 rounded bg-indigo-900/35 border border-indigo-600/50 flex items-center px-2.5 text-[11px] text-indigo-200">
+                    Main Master Footage
+                  </div>
                 )}
               </div>
-            </div>
 
-            {/* CapCut-style Vertical Playhead */}
-            <div
-              className="absolute top-0 bottom-0 w-[2px] bg-white z-30 pointer-events-none"
-              style={{ left: `${playheadPercent}%` }}
-            >
-              <div className="w-2.5 h-3 -ml-[4px] bg-white rounded-b-sm shadow" />
+              {/* TRACK 5: A1 AUDIO */}
+              <div className="h-7 w-full relative">
+                <div className="absolute inset-0.5 rounded bg-emerald-950/50 border border-emerald-700/45 flex items-center justify-between px-2.5 text-[10px] text-emerald-300 pointer-events-none">
+                  <span className="truncate">BGM: Synthwave Cyber Pulse</span>
+                  {audioDucking && (
+                    <span className="font-mono text-cyan-300 shrink-0">Ducking -14dB</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Live Drop-Zone Guide Line */}
+              {dropIndicatorSec !== null && (
+                <div
+                  className="absolute top-0 bottom-0 w-[2px] bg-cyan-400 z-40 pointer-events-none shadow-[0_0_10px_rgba(34,211,238,0.8)]"
+                  style={{
+                    left: `${Math.min(100, Math.max(0, (dropIndicatorSec / totalDuration) * 100))}%`,
+                  }}
+                >
+                  <div className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-cyan-400 text-black font-mono tabular-nums text-[9px] font-bold whitespace-nowrap shadow">
+                    {formatTime(dropIndicatorSec)}
+                  </div>
+                </div>
+              )}
+
+              {/* CapCut-style Vertical Playhead */}
+              <div
+                className="absolute top-0 bottom-0 w-[2px] bg-white z-30 pointer-events-none"
+                style={{ left: `${playheadPercent}%` }}
+              >
+                <div className="w-2.5 h-3 -ml-[4px] bg-white rounded-b-sm shadow" />
+              </div>
             </div>
           </div>
         </div>

@@ -33,6 +33,7 @@ interface InspectorPanelProps {
   videoClipsCount?: number;
   brollsCount?: number;
   captionsCount?: number;
+  scriptsCount?: number;
   filterSettings: VideoFilterSettings;
   actionLogs: DirectorActionLog[];
   layoutSettings: LayoutSettings;
@@ -53,6 +54,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   videoClipsCount = 1,
   brollsCount = 0,
   captionsCount = 0,
+  scriptsCount = 0,
   filterSettings,
   actionLogs,
   layoutSettings,
@@ -493,7 +495,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
                 <span className="text-zinc-400">Track aktif</span>
                 <span className="text-zinc-200">
-                  {videoClipsCount} Video · {brollsCount} B-Roll · {captionsCount} Teks
+                  {videoClipsCount} Video · {brollsCount} B-Roll · {captionsCount} Teks · {scriptsCount} Script
                 </span>
               </div>
             </div>

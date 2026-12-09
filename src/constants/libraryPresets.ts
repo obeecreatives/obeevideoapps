@@ -1,0 +1,309 @@
+import {
+  BrollItem,
+  CaptionItem,
+  DocumentaryBrollConfig,
+  DocumentaryBrollTemplate,
+  ScriptItem,
+  ScriptPhase,
+} from '../types/editor';
+
+export const LIBRARY_DRAG_MIME = 'application/x-obee-library';
+
+export interface BrollPresetCard {
+  template: DocumentaryBrollTemplate;
+  name: string;
+  desc: string;
+  accentColor: string;
+  defaultDuration: number;
+}
+
+export const BROLL_PRESET_CARDS: BrollPresetCard[] = [
+  {
+    template: 'newspaper-highlight',
+    name: 'Kliping Berita',
+    desc: 'Artikel kertas + sapuan stabilo & stempel',
+    accentColor: '#facc15',
+    defaultDuration: 4.0,
+  },
+  {
+    template: 'chart-trend',
+    name: 'Grafik Bisnis',
+    desc: 'Kurva / batang animasi + tren %',
+    accentColor: '#4ade80',
+    defaultDuration: 4.0,
+  },
+  {
+    template: 'big-counter',
+    name: 'Counter Angka',
+    desc: 'Angka raksasa rolling + poin kunci',
+    accentColor: '#38bdf8',
+    defaultDuration: 3.5,
+  },
+  {
+    template: 'timeline-vs',
+    name: 'Timeline / VS',
+    desc: 'Alur tahun atau perbandingan 2 kubu',
+    accentColor: '#f43f5e',
+    defaultDuration: 4.0,
+  },
+  {
+    template: 'photo-cutout',
+    name: 'Kolase Foto',
+    desc: 'Upload foto/screenshot ala dokumenter',
+    accentColor: '#a855f7',
+    defaultDuration: 3.5,
+  },
+];
+
+export interface CaptionPresetCard {
+  id: string;
+  style: CaptionItem['style'];
+  name: string;
+  desc: string;
+  sampleText: string;
+  color: string;
+  highlightWord?: string;
+  emoji?: string;
+}
+
+export const CAPTION_PRESET_CARDS: CaptionPresetCard[] = [
+  {
+    id: 'cap-preset-hormozi',
+    style: 'alex-hormozi',
+    name: 'Hormozi Pop',
+    desc: 'Tebal kontras tinggi, cocok untuk hook',
+    sampleText: 'RAHASIA BESAR INI JARANG DIBAHAS!',
+    color: '#FACC15',
+    highlightWord: 'RAHASIA',
+    emoji: '🔥',
+  },
+  {
+    id: 'cap-preset-neon',
+    style: 'neon-glow',
+    name: 'Neon Glow',
+    desc: 'Aksen cyan modern untuk tech & bisnis',
+    sampleText: 'Strategi Baru yang Mengubah Permainan',
+    color: '#22D3EE',
+    highlightWord: 'Strategi',
+  },
+  {
+    id: 'cap-preset-clean',
+    style: 'clean-minimal',
+    name: 'Clean Minimal',
+    desc: 'Kapsul gelap rapi bergaya dokumenter',
+    sampleText: 'Data terbaru menunjukkan kenaikan signifikan.',
+    color: '#38BDF8',
+  },
+  {
+    id: 'cap-preset-karaoke',
+    style: 'karaoke',
+    name: 'Karaoke Pop',
+    desc: 'Sorotan dinamis warna hijau profit',
+    sampleText: 'Fokus ke Margin, Bukan Sekadar Viral',
+    color: '#4ADE80',
+    highlightWord: 'Margin',
+  },
+];
+
+export interface ScriptPresetCard {
+  phase: ScriptPhase;
+  name: string;
+  desc: string;
+  title: string;
+  narration: string;
+  visualCue: string;
+  audioCue: string;
+  color: string;
+  duration: number;
+}
+
+export const SCRIPT_PRESET_CARDS: ScriptPresetCard[] = [
+  {
+    phase: 'hook',
+    name: 'Hook 3 Detik',
+    desc: 'Pembuka kuat penahan retensi',
+    title: 'Hook Pembuka',
+    narration: 'Kenapa 70% bisnis baru gagal sebelum menyentuh tahun pertama?',
+    visualCue: 'Close-up presenter + Kliping Berita ber-stabilo kuning',
+    audioCue: 'Riser cepat + bass drop ringan',
+    color: '#f43f5e',
+    duration: 3.5,
+  },
+  {
+    phase: 'problem',
+    name: 'Masalah / Konflik',
+    desc: 'Bangun ketegangan & relevansi',
+    title: 'Akar Masalah',
+    narration: 'Banyak founder terlalu fokus ke tampilan luar, tapi lupa menjaga cashflow dan margin bersih.',
+    visualCue: 'Cutaway perbandingan VS (Cara Lama vs Cara Cerdas)',
+    audioCue: 'BGM tegang lembut, ducking -14dB',
+    color: '#f59e0b',
+    duration: 4.5,
+  },
+  {
+    phase: 'data',
+    name: 'Bukti Data',
+    desc: 'Fakta angka & grafik kredibel',
+    title: 'Fakta & Angka',
+    narration: 'Data 2022 sampai 2026 menunjukkan biaya operasional naik 45%, sementara margin terus tergerus.',
+    visualCue: 'Grafik Bisnis animasi garis + Counter Angka raksasa',
+    audioCue: 'SFX whoosh + tick angka',
+    color: '#38bdf8',
+    duration: 4.5,
+  },
+  {
+    phase: 'cta',
+    name: 'Call to Action',
+    desc: 'Penutup ajakan komentar/save',
+    title: 'Penutup & CTA',
+    narration: 'Simpan video ini supaya tidak lupa, dan tulis pengalamanmu di kolom komentar!',
+    visualCue: 'Presenter senyum + teks CTA bersih di bawah',
+    audioCue: 'Musik naik optimis lalu fade-out',
+    color: '#10b981',
+    duration: 3.5,
+  },
+];
+
+export function createDocumentaryBrollFromTemplate(
+  template: DocumentaryBrollTemplate,
+  startSec: number,
+  maxDuration: number
+): BrollItem {
+  const presetMeta = BROLL_PRESET_CARDS.find((p) => p.template === template) || BROLL_PRESET_CARDS[0];
+  const safeStart = Number(Math.max(0, Math.min(Math.max(0, maxDuration - 0.8), startSec)).toFixed(2));
+  const safeDur = Number(Math.min(presetMeta.defaultDuration, Math.max(1.2, maxDuration - safeStart)).toFixed(2));
+
+  let config: DocumentaryBrollConfig;
+  let title: string;
+
+  switch (template) {
+    case 'chart-trend':
+      title = 'Pertumbuhan Margin 2022-2026';
+      config = {
+        template: 'chart-trend',
+        displayMode: 'cutaway',
+        accentColor: '#4ade80',
+        headline: 'Lonjakan Pertumbuhan Bisnis',
+        subheadline: 'Performa kuartalan setelah efisiensi operasional',
+        stampText: '+245%',
+        chartStyle: 'line',
+        chartUnit: '%',
+        trendLabel: '+245%',
+        isPositiveTrend: true,
+        dataPoints: [
+          { label: '2022', value: 35 },
+          { label: '2023', value: 62 },
+          { label: '2024', value: 98 },
+          { label: '2025', value: 165 },
+          { label: '2026', value: 245 },
+        ],
+      };
+      break;
+    case 'big-counter':
+      title = 'Angka Kunci Rp 150 Miliar';
+      config = {
+        template: 'big-counter',
+        displayMode: 'cutaway',
+        accentColor: '#38bdf8',
+        headline: 'Dampak Ekonomi Skala Nasional',
+        subheadline: 'Akumulasi efisiensi dari strategi retensi pelanggan',
+        stampText: 'DATA',
+        counterPrefix: 'Rp ',
+        counterTarget: 150,
+        counterSuffix: ' Miliar',
+        counterPoints: ['Margin Bersih 22%', 'Skala Nasional', 'Tanpa Bakar Uang'],
+      };
+      break;
+    case 'timeline-vs':
+      title = 'Cara Lama VS Cara Cerdas';
+      config = {
+        template: 'timeline-vs',
+        displayMode: 'cutaway',
+        accentColor: '#f43f5e',
+        headline: 'Perbandingan Strategi 2026',
+        subheadline: 'Kenapa pendekatan lama mulai ditinggalkan',
+        stampText: 'VS',
+        timelineMode: 'vs',
+        vsLeftTitle: 'CARA LAMA',
+        vsLeftPoints: ['Bakar uang diskon', 'Andalkan viral sesaat', 'Margin tipis'],
+        vsRightTitle: 'CARA CERDAS',
+        vsRightPoints: ['Unit economics sehat', 'Repeat order tinggi', 'Profit compounding'],
+        timelineItems: [
+          { label: '2022', title: 'Fase Rintis', desc: 'Validasi pasar modal kecil' },
+          { label: '2024', title: 'Scale Up', desc: 'Ekspansi ke 12 kota besar' },
+          { label: '2026', title: 'Pemimpin Pasar', desc: 'Profit stabil & dominasi' },
+        ],
+      };
+      break;
+    case 'photo-cutout':
+      title = 'Kolase Bukti Visual';
+      config = {
+        template: 'photo-cutout',
+        displayMode: 'cutaway',
+        accentColor: '#a855f7',
+        headline: 'Bukti Lapangan & Studi Kasus',
+        subheadline: 'Double-klik klip ini untuk upload foto/screenshot Anda',
+        stampText: 'BUKTI',
+      };
+      break;
+    case 'newspaper-highlight':
+    default:
+      title = '70% Bisnis F&B Tutup di Tahun 1';
+      config = {
+        template: 'newspaper-highlight',
+        displayMode: 'cutaway',
+        accentColor: '#facc15',
+        headline: '70% Bisnis F&B Tutup di Tahun Pertama',
+        subheadline: 'Salah hitung HPP dan cashflow jadi penyebab utama',
+        sourceName: 'BISNIS INSIGHT • 2026',
+        bodyText:
+          'Riset terbaru menunjukkan biaya sewa dan diskon agresif menggerus margin bersih hingga minus 18% dalam enam bulan pertama operasional.',
+        highlightPhrase: 'margin bersih hingga minus 18%',
+        stampText: 'FAKTA',
+      };
+      break;
+  }
+
+  return {
+    id: `doc-preset-${template}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    title,
+    type: 'documentary',
+    url: '',
+    startSec: safeStart,
+    duration: safeDur,
+    category: 'documentary',
+    opacity: 1,
+    blendMode: 'source-over',
+    motionGraphic: config,
+  };
+}
+
+export function createScriptItemFromPreset(
+  preset: {
+    phase: ScriptPhase;
+    title: string;
+    narration: string;
+    visualCue: string;
+    audioCue: string;
+    color: string;
+    duration?: number;
+  },
+  startSec: number,
+  maxDuration: number
+): ScriptItem {
+  const safeStart = Number(Math.max(0, Math.min(Math.max(0, maxDuration - 0.8), startSec)).toFixed(2));
+  const dur = preset.duration || 4.0;
+  const safeEnd = Number(Math.min(maxDuration, Math.max(safeStart + 0.8, safeStart + dur)).toFixed(2));
+
+  return {
+    id: `script-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    title: preset.title,
+    phase: preset.phase,
+    narration: preset.narration,
+    visualCue: preset.visualCue,
+    audioCue: preset.audioCue,
+    startSec: safeStart,
+    endSec: safeEnd,
+    color: preset.color || '#38bdf8',
+  };
+}

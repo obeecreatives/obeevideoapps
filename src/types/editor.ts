@@ -106,6 +106,52 @@ export interface CaptionItem {
   emoji?: string;
 }
 
+export type ScriptPhase = 'hook' | 'problem' | 'data' | 'cta' | 'custom';
+
+export interface ScriptItem {
+  id: string;
+  title: string;
+  phase: ScriptPhase;
+  narration: string;
+  visualCue: string;
+  audioCue: string;
+  startSec: number;
+  endSec: number;
+  color: string;
+}
+
+export type LibraryDragPayload =
+  | {
+      kind: 'broll';
+      template: DocumentaryBrollTemplate;
+    }
+  | {
+      kind: 'caption';
+      style: CaptionItem['style'];
+      presetLabel: string;
+      sampleText: string;
+      color: string;
+      highlightWord?: string;
+      emoji?: string;
+    }
+  | {
+      kind: 'script';
+      phase: ScriptPhase;
+      title: string;
+      narration: string;
+      visualCue: string;
+      audioCue: string;
+      color: string;
+      duration?: number;
+    }
+  | {
+      kind: 'media';
+      clipId: string;
+      title: string;
+      sourceUrl: string;
+      sourceDuration: number;
+    };
+
 export interface StickerOverlay {
   id: string;
   text: string;
