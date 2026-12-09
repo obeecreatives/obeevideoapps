@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Header } from './components/Header';
 import { VideoCanvas } from './components/VideoCanvas';
 import { LeftLibraryPanel } from './components/LeftLibraryPanel';
-import { Timeline } from './components/Timeline';
+import { Timeline, TimelineSelection } from './components/Timeline';
 import { InspectorPanel } from './components/InspectorPanel';
 import { ExportModal } from './components/ExportModal';
 import { ArchitectureModal } from './components/ArchitectureModal';
@@ -74,6 +74,17 @@ export default function App() {
   const [stickers, setStickers] = useState<StickerOverlay[]>([]);
   const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
   const [audioDucking, setAudioDucking] = useState<boolean>(false);
+
+  // NLE Timeline Selection & Undo/Redo History
+  type TimelineSnapshot = {
+    brolls: BrollItem[];
+    captions: CaptionItem[];
+    videoClips: VideoClip[];
+    duration: number;
+  };
+  const [selectedTimelineItem, setSelectedTimelineItem] = useState<TimelineSelection | null>(null);
+  const [undoStack, setUndoStack] = useState<TimelineSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<TimelineSnapshot[]>([]);
 
 
   // AI Director Logs State
@@ -401,23 +412,90 @@ export default function App() {
     handleUploadCustomVideos([file]);
   };
 
-  // Delete a clip from multi-clip sequence
-  const handleDeleteClip = (clipId: string) => {
-    setVideoClips((prev) => {
-      const filtered = prev.filter((c) => c.id !== clipId);
-      if (filtered.length === 0) return prev;
+  // Commit current timeline state to Undo history
+  const commitTimelineHistory = useCallback(() => {
+    const snap: TimelineSnapshot = {
+      brolls: brolls.map((b) => ({ ...b })),
+      captions: captions.map((c) => ({ ...c })),
+      videoClips: videoClips.map((v) => ({ ...v })),
+      duration,
+    };
+    setUndoStack((prev) => [...prev.slice(-29), snap]);
+    setRedoStack([]);
+  }, [brolls, captions, videoClips, duration]);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setRedoStack((r) => [
+        ...r.slice(-29),
+        {
+          brolls: brolls.map((b) => ({ ...b })),
+          captions: captions.map((c) => ({ ...c })),
+          videoClips: videoClips.map((v) => ({ ...v })),
+          duration,
+        },
+      ]);
+      setBrolls(last.brolls);
+      setCaptions(last.captions);
+      setVideoClips(last.videoClips);
+      setDuration(last.duration);
+      setSelectedTimelineItem(null);
+      return prev.slice(0, -1);
+    });
+  }, [brolls, captions, videoClips, duration]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((u) => [
+        ...u.slice(-29),
+        {
+          brolls: brolls.map((b) => ({ ...b })),
+          captions: captions.map((c) => ({ ...c })),
+          videoClips: videoClips.map((v) => ({ ...v })),
+          duration,
+        },
+      ]);
+      setBrolls(next.brolls);
+      setCaptions(next.captions);
+      setVideoClips(next.videoClips);
+      setDuration(next.duration);
+      setSelectedTimelineItem(null);
+      return prev.slice(0, -1);
+    });
+  }, [brolls, captions, videoClips, duration]);
+
+  // Recalculate contiguous videoClips sequence after trim or split
+  const handleUpdateVideoClips = useCallback(
+    (nextClips: VideoClip[]) => {
       let cum = 0;
-      const recalculated = filtered.map((c) => {
-        const updated = { ...c, startSec: cum };
+      const recalculated = nextClips.map((c) => {
+        const updated = { ...c, startSec: Number(cum.toFixed(2)) };
         cum += c.duration;
         return updated;
       });
-      setDuration(cum);
-      if (currentTime >= cum) {
-        setCurrentTime(0);
+      const total = Number(Math.max(1, cum).toFixed(2));
+      setVideoClips(recalculated);
+      setDuration(total);
+      if (currentTime > total) {
+        setCurrentTime(Math.max(0, total - 0.1));
       }
-      return recalculated;
-    });
+    },
+    [currentTime]
+  );
+
+  // Delete a clip from multi-clip sequence
+  const handleDeleteClip = (clipId: string) => {
+    if (videoClips.length <= 1) return;
+    commitTimelineHistory();
+    const filtered = videoClips.filter((c) => c.id !== clipId);
+    handleUpdateVideoClips(filtered);
+    if (selectedTimelineItem?.track === 'video' && selectedTimelineItem.id === clipId) {
+      setSelectedTimelineItem(null);
+    }
   };
 
   // Toggle Play
@@ -425,30 +503,262 @@ export default function App() {
     setIsPlaying((prev) => !prev);
   }, []);
 
-  // Split Clip at Time
+  // REAL Split at Playhead (splits selected clip, or whichever B-Roll / Caption / Video clip spans currentTime)
+  const handleSplitAtPlayhead = useCallback(
+    (selection: TimelineSelection | null) => {
+      const t = Number(currentTime.toFixed(2));
+      const MIN_PART = 0.35;
+
+      // Helper to split a specific B-Roll
+      const trySplitBroll = (targetId?: string): boolean => {
+        const target = targetId
+          ? brolls.find((b) => b.id === targetId)
+          : brolls.find((b) => t > b.startSec + MIN_PART && t < b.startSec + b.duration - MIN_PART);
+        if (!target) return false;
+        const leftDur = Number((t - target.startSec).toFixed(2));
+        const rightDur = Number((target.startSec + target.duration - t).toFixed(2));
+        if (leftDur < MIN_PART || rightDur < MIN_PART) return false;
+
+        commitTimelineHistory();
+        const partA: BrollItem = { ...target, duration: leftDur };
+        const partB: BrollItem = {
+          ...target,
+          id: `${target.id}-split-${Date.now()}`,
+          startSec: t,
+          duration: rightDur,
+        };
+        setBrolls((prev) => prev.flatMap((b) => (b.id === target.id ? [partA, partB] : [b])));
+        setSelectedTimelineItem({ track: 'broll', id: partB.id });
+        setStatusMessage(`B-Roll "${target.title}" dipotong pada ${t.toFixed(1)}s`);
+        setTimeout(() => setStatusMessage(''), 3000);
+        return true;
+      };
+
+      // Helper to split a specific Caption
+      const trySplitCaption = (targetId?: string): boolean => {
+        const target = targetId
+          ? captions.find((c) => c.id === targetId)
+          : captions.find((c) => t > c.startSec + MIN_PART && t < c.endSec - MIN_PART);
+        if (!target) return false;
+        if (t - target.startSec < MIN_PART || target.endSec - t < MIN_PART) return false;
+
+        commitTimelineHistory();
+        const partA: CaptionItem = { ...target, endSec: t };
+        const partB: CaptionItem = {
+          ...target,
+          id: `${target.id}-split-${Date.now()}`,
+          startSec: t,
+        };
+        setCaptions((prev) => prev.flatMap((c) => (c.id === target.id ? [partA, partB] : [c])));
+        setSelectedTimelineItem({ track: 'caption', id: partB.id });
+        setStatusMessage(`Subtitle dipotong pada ${t.toFixed(1)}s`);
+        setTimeout(() => setStatusMessage(''), 3000);
+        return true;
+      };
+
+      // Helper to split a V1 Video clip
+      const trySplitVideo = (targetId?: string): boolean => {
+        const target = targetId
+          ? videoClips.find((v) => v.id === targetId)
+          : videoClips.find((v) => t > v.startSec + MIN_PART && t < v.startSec + v.duration - MIN_PART);
+        if (!target) return false;
+        const leftDur = Number((t - target.startSec).toFixed(2));
+        const rightDur = Number((target.startSec + target.duration - t).toFixed(2));
+        if (leftDur < MIN_PART || rightDur < MIN_PART) return false;
+
+        commitTimelineHistory();
+        const partA: VideoClip = { ...target, duration: leftDur };
+        const partB: VideoClip = {
+          ...target,
+          id: `${target.id}-split-${Date.now()}`,
+          startSec: t,
+          duration: rightDur,
+          sourceStartSec: Number((target.sourceStartSec + leftDur * (target.speed || 1)).toFixed(2)),
+        };
+        const nextClips = videoClips.flatMap((v) => (v.id === target.id ? [partA, partB] : [v]));
+        handleUpdateVideoClips(nextClips);
+        setSelectedTimelineItem({ track: 'video', id: partB.id });
+        setStatusMessage(`Video "${target.title}" dipotong pada ${t.toFixed(1)}s`);
+        setTimeout(() => setStatusMessage(''), 3000);
+        return true;
+      };
+
+      let didSplit = false;
+      if (selection?.track === 'broll') {
+        didSplit = trySplitBroll(selection.id);
+      } else if (selection?.track === 'caption') {
+        didSplit = trySplitCaption(selection.id);
+      } else if (selection?.track === 'video') {
+        didSplit = trySplitVideo(selection.id);
+      }
+
+      if (!didSplit) {
+        didSplit = trySplitBroll() || trySplitCaption() || trySplitVideo();
+      }
+
+      if (!didSplit) {
+        setStatusMessage('Geser playhead ke tengah klip (B-Roll, Teks, atau Video) lalu klik Split.');
+        setTimeout(() => setStatusMessage(''), 3500);
+      }
+    },
+    [currentTime, brolls, captions, videoClips, commitTimelineHistory, handleUpdateVideoClips]
+  );
+
+  // Legacy helper for AI Director CUT_SILENCE action
   const handleSplitClip = (time: number) => {
-    setActionLogs((prev) => [
-      {
-        id: `split-${Date.now()}`,
-        timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-        command: `Split Clip pada ${time.toFixed(1)}s`,
-        actionSummary: `Memotong segmen klip video master pada posisi playhead.`,
-        directorTip: 'Kamu bisa menghapus atau menerapkan efek berbeda pada klip baru ini.',
-        source: 'text',
-      },
-      ...prev,
-    ]);
+    setCurrentTime(time);
+    handleSplitAtPlayhead(selectedTimelineItem);
   };
+
+  // Trim Left / Right to Playhead (Classic CapCut Cut-to-Playhead)
+  const handleTrimToPlayhead = useCallback(
+    (side: 'left' | 'right', selection: TimelineSelection | null) => {
+      if (!selection) return;
+      const t = Number(currentTime.toFixed(2));
+      const MIN_DUR = 0.5;
+
+      if (selection.track === 'broll') {
+        const b = brolls.find((x) => x.id === selection.id);
+        if (!b) return;
+        const end = b.startSec + b.duration;
+        if (side === 'left' && t > b.startSec && t <= end - MIN_DUR) {
+          commitTimelineHistory();
+          setBrolls((prev) =>
+            prev.map((x) =>
+              x.id === b.id ? { ...x, startSec: t, duration: Number((end - t).toFixed(2)) } : x
+            )
+          );
+        } else if (side === 'right' && t < end && t >= b.startSec + MIN_DUR) {
+          commitTimelineHistory();
+          setBrolls((prev) =>
+            prev.map((x) =>
+              x.id === b.id ? { ...x, duration: Number((t - b.startSec).toFixed(2)) } : x
+            )
+          );
+        }
+      } else if (selection.track === 'caption') {
+        const c = captions.find((x) => x.id === selection.id);
+        if (!c) return;
+        if (side === 'left' && t > c.startSec && t <= c.endSec - MIN_DUR) {
+          commitTimelineHistory();
+          setCaptions((prev) => prev.map((x) => (x.id === c.id ? { ...x, startSec: t } : x)));
+        } else if (side === 'right' && t < c.endSec && t >= c.startSec + MIN_DUR) {
+          commitTimelineHistory();
+          setCaptions((prev) => prev.map((x) => (x.id === c.id ? { ...x, endSec: t } : x)));
+        }
+      } else if (selection.track === 'video') {
+        const v = videoClips.find((x) => x.id === selection.id);
+        if (!v) return;
+        const end = v.startSec + v.duration;
+        if (side === 'left' && t > v.startSec && t <= end - MIN_DUR) {
+          commitTimelineHistory();
+          const cutAmt = Number((t - v.startSec).toFixed(2));
+          const updated = videoClips.map((x) =>
+            x.id === v.id
+              ? {
+                  ...x,
+                  sourceStartSec: Number((x.sourceStartSec + cutAmt).toFixed(2)),
+                  duration: Number((x.duration - cutAmt).toFixed(2)),
+                }
+              : x
+          );
+          handleUpdateVideoClips(updated);
+        } else if (side === 'right' && t < end && t >= v.startSec + MIN_DUR) {
+          commitTimelineHistory();
+          const updated = videoClips.map((x) =>
+            x.id === v.id ? { ...x, duration: Number((t - v.startSec).toFixed(2)) } : x
+          );
+          handleUpdateVideoClips(updated);
+        }
+      }
+    },
+    [currentTime, brolls, captions, videoClips, commitTimelineHistory, handleUpdateVideoClips]
+  );
+
+  // Duplicate Selected B-Roll or Caption right after it
+  const handleDuplicateSelected = useCallback(
+    (selection: TimelineSelection | null) => {
+      if (!selection) return;
+      if (selection.track === 'broll') {
+        const b = brolls.find((x) => x.id === selection.id);
+        if (!b) return;
+        commitTimelineHistory();
+        const nextStart = Number(
+          Math.min(Math.max(0, duration - b.duration), b.startSec + b.duration + 0.2).toFixed(2)
+        );
+        const clone: BrollItem = {
+          ...b,
+          id: `broll-dup-${Date.now()}`,
+          startSec: nextStart,
+          motionGraphic: b.motionGraphic ? { ...b.motionGraphic } : undefined,
+        };
+        setBrolls((prev) => [...prev, clone]);
+        setSelectedTimelineItem({ track: 'broll', id: clone.id });
+      } else if (selection.track === 'caption') {
+        const c = captions.find((x) => x.id === selection.id);
+        if (!c) return;
+        commitTimelineHistory();
+        const dur = Math.max(0.5, c.endSec - c.startSec);
+        const nextStart = Number(Math.min(Math.max(0, duration - dur), c.endSec + 0.2).toFixed(2));
+        const clone: CaptionItem = {
+          ...c,
+          id: `cap-dup-${Date.now()}`,
+          startSec: nextStart,
+          endSec: Number(Math.min(duration, nextStart + dur).toFixed(2)),
+        };
+        setCaptions((prev) => [...prev, clone]);
+        setSelectedTimelineItem({ track: 'caption', id: clone.id });
+      }
+    },
+    [brolls, captions, duration, commitTimelineHistory]
+  );
 
   // Delete B-Roll item
   const handleDeleteBroll = (id: string) => {
+    commitTimelineHistory();
     setBrolls((prev) => prev.filter((b) => b.id !== id));
+    if (selectedTimelineItem?.track === 'broll' && selectedTimelineItem.id === id) {
+      setSelectedTimelineItem(null);
+    }
   };
+
+  // Delete Selected Timeline Item
+  const handleDeleteSelected = useCallback(
+    (selection: TimelineSelection | null) => {
+      if (!selection) return;
+      if (selection.track === 'broll') {
+        handleDeleteBroll(selection.id);
+      } else if (selection.track === 'caption') {
+        commitTimelineHistory();
+        setCaptions((prev) => prev.filter((c) => c.id !== selection.id));
+        setSelectedTimelineItem(null);
+      } else if (selection.track === 'video' && videoClips.length > 1) {
+        handleDeleteClip(selection.id);
+      }
+    },
+    [videoClips.length, commitTimelineHistory]
+  );
+
+  // Quick add subtitle at playhead from Timeline track '+' button
+  const handleQuickAddCaption = useCallback(() => {
+    commitTimelineHistory();
+    const newCap: CaptionItem = {
+      id: `cap-${Date.now()}`,
+      text: 'Teks Baru di Sini',
+      startSec: Number(Math.max(0, currentTime).toFixed(2)),
+      endSec: Number(Math.min(duration, currentTime + 2.5).toFixed(2)),
+      style: 'alex-hormozi',
+      color: '#FACC15',
+    };
+    setCaptions((prev) => [...prev, newCap]);
+    setSelectedTimelineItem({ track: 'caption', id: newCap.id });
+  }, [currentTime, duration, commitTimelineHistory]);
 
   // Add Documentary B-Rolls (Raymond Chin-style motion graphics)
   const handleAddDocumentaryBrolls = useCallback(
     (items: BrollItem[], replaceExisting: boolean, summary?: string) => {
       if (!items || items.length === 0) return;
+      commitTimelineHistory();
       setBrolls((prev) => (replaceExisting ? items : [...prev, ...items]));
 
       // Jump playhead into the first generated B-Roll so the user immediately sees the animation
@@ -457,6 +767,7 @@ export default function App() {
         Math.min(duration, first.startSec + Math.min(1.0, first.duration * 0.45)).toFixed(2)
       );
       setCurrentTime(previewTime);
+      setSelectedTimelineItem({ track: 'broll', id: first.id });
 
       const actionSummary =
         summary || `Menambahkan ${items.length} klip B-Roll dokumenter bergaya Raymond Chin ke timeline.`;
@@ -467,7 +778,7 @@ export default function App() {
           command: 'B-Roll Studio (Gaya Raymond Chin)',
           actionSummary,
           directorTip:
-            'Tekan Play (Spasi) untuk melihat animasi 60 FPS atau klik item di tab B-Roll Assets untuk melompat ke tiap klip.',
+            'Geser B-Roll di timeline untuk ubah waktu, tarik tepi kiri/kanan untuk trim durasi, atau tekan S untuk Split.',
           source: 'text',
         },
         ...prev,
@@ -475,12 +786,16 @@ export default function App() {
       setStatusMessage(actionSummary);
       setTimeout(() => setStatusMessage(''), 4500);
     },
-    [duration]
+    [duration, commitTimelineHistory]
   );
 
   // Delete Caption item
   const handleDeleteCaption = (id: string) => {
+    commitTimelineHistory();
     setCaptions((prev) => prev.filter((c) => c.id !== id));
+    if (selectedTimelineItem?.track === 'caption' && selectedTimelineItem.id === id) {
+      setSelectedTimelineItem(null);
+    }
   };
 
   // Core Multimodal AI Dispatcher
@@ -667,10 +982,9 @@ export default function App() {
     }
   };
 
-  // Keyboard Shortcuts: Space for play/pause, Left/Right for seek
+  // Keyboard Shortcuts: Space (Play/Pause), Arrows (Seek), Ctrl+Z/Y (Undo/Redo), S/Ctrl+B (Split), Del/Backspace (Delete)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is typing in input or textarea
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -679,7 +993,22 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Space') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        e.preventDefault();
+        handleRedo();
+      } else if ((mod && e.key.toLowerCase() === 'b') || (!mod && e.key.toLowerCase() === 's')) {
+        e.preventDefault();
+        handleSplitAtPlayhead(selectedTimelineItem);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedTimelineItem) {
+        e.preventDefault();
+        handleDeleteSelected(selectedTimelineItem);
+      } else if (e.key === 'Escape') {
+        setSelectedTimelineItem(null);
+      } else if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
       } else if (e.code === 'ArrowLeft') {
@@ -693,7 +1022,15 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleTogglePlay, currentTime, duration]);
+  }, [
+    handleTogglePlay,
+    handleUndo,
+    handleRedo,
+    handleSplitAtPlayhead,
+    handleDeleteSelected,
+    selectedTimelineItem,
+    duration,
+  ]);
 
   return (
     <div className="flex flex-col h-screen w-screen bg-[#0c0d10] text-zinc-100 overflow-hidden font-sans">
@@ -873,9 +1210,24 @@ export default function App() {
                 brolls={brolls}
                 videoClips={videoClips}
                 audioDucking={audioDucking}
+                selectedItem={selectedTimelineItem}
+                canUndo={undoStack.length > 0}
+                canRedo={redoStack.length > 0}
+                onSelectItem={setSelectedTimelineItem}
                 onSeek={setCurrentTime}
                 onTogglePlay={handleTogglePlay}
-                onSplitClip={handleSplitClip}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onCommitHistory={commitTimelineHistory}
+                onSplitAtPlayhead={handleSplitAtPlayhead}
+                onTrimToPlayhead={handleTrimToPlayhead}
+                onDuplicateSelected={handleDuplicateSelected}
+                onDeleteSelected={handleDeleteSelected}
+                onUpdateBrolls={setBrolls}
+                onUpdateCaptions={setCaptions}
+                onUpdateVideoClips={handleUpdateVideoClips}
+                onQuickAddCaption={handleQuickAddCaption}
+                onQuickAddBroll={() => setIsDocBrollOpen(true)}
                 onDeleteBroll={handleDeleteBroll}
                 onDeleteCaption={handleDeleteCaption}
                 onDeleteClip={handleDeleteClip}
@@ -886,7 +1238,7 @@ export default function App() {
       </div>
 
       {/* 3. Full-Width Compact Bottom Multitrack Timeline (Desktop >= lg) */}
-      <div className="hidden lg:block h-[196px] shrink-0 border-t border-zinc-800/90">
+      <div className="hidden lg:block h-[204px] shrink-0 border-t border-zinc-800/90">
         <Timeline
           duration={duration}
           currentTime={currentTime}
@@ -895,9 +1247,24 @@ export default function App() {
           brolls={brolls}
           videoClips={videoClips}
           audioDucking={audioDucking}
+          selectedItem={selectedTimelineItem}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onSelectItem={setSelectedTimelineItem}
           onSeek={setCurrentTime}
           onTogglePlay={handleTogglePlay}
-          onSplitClip={handleSplitClip}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onCommitHistory={commitTimelineHistory}
+          onSplitAtPlayhead={handleSplitAtPlayhead}
+          onTrimToPlayhead={handleTrimToPlayhead}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDeleteSelected={handleDeleteSelected}
+          onUpdateBrolls={setBrolls}
+          onUpdateCaptions={setCaptions}
+          onUpdateVideoClips={handleUpdateVideoClips}
+          onQuickAddCaption={handleQuickAddCaption}
+          onQuickAddBroll={() => setIsDocBrollOpen(true)}
           onDeleteBroll={handleDeleteBroll}
           onDeleteCaption={handleDeleteCaption}
           onDeleteClip={handleDeleteClip}
