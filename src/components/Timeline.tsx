@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -127,19 +127,202 @@ export const Timeline: React.FC<TimelineProps> = ({
   onDropLibraryItem,
   onLibraryDragEnd,
 }) => {
+  const timelineViewportRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const trackContentRef = useRef<HTMLDivElement>(null);
   const dragCommittedRef = useRef<boolean>(false);
+  const pendingScrollLeftRef = useRef<number | null>(null);
+  const wheelStatusTimerRef = useRef<number | null>(null);
 
   const [zoomLevel, setZoomLevel] = useState(1);
+  const zoomLevelRef = useRef<number>(1);
+  zoomLevelRef.current = zoomLevel;
+
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [dragState, setDragState] = useState<DragAction | null>(null);
   const [dragTooltip, setDragTooltip] = useState<string | null>(null);
+  const [wheelHint, setWheelHint] = useState<string | null>(null);
   const [dropIndicatorSec, setDropIndicatorSec] = useState<number | null>(null);
 
   const totalDuration = Math.max(5, duration || 15);
   const MIN_CLIP_DUR = 0.5;
+  const MIN_ZOOM = 1;
+  const MAX_ZOOM = 8;
+
+  const showTransientHint = useCallback((msg: string) => {
+    setWheelHint(msg);
+    if (wheelStatusTimerRef.current !== null) {
+      window.clearTimeout(wheelStatusTimerRef.current);
+    }
+    wheelStatusTimerRef.current = window.setTimeout(() => {
+      setWheelHint(null);
+      wheelStatusTimerRef.current = null;
+    }, 950);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (wheelStatusTimerRef.current !== null) {
+        window.clearTimeout(wheelStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Apply scrollLeft synchronously after zoomLevel layout update so cursor/playhead anchor stays rock-solid
+  useLayoutEffect(() => {
+    if (pendingScrollLeftRef.current !== null && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollLeft = pendingScrollLeftRef.current;
+      pendingScrollLeftRef.current = null;
+    }
+  }, [zoomLevel]);
+
+  // Zoom anchored to cursor X (for Ctrl+Scroll) or playhead (for buttons & Ctrl+/-)
+  const applyZoomAnchored = useCallback(
+    (targetZoom: number, anchorClientX?: number) => {
+      const clampedZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, Math.round(targetZoom * 100) / 100)
+      );
+      const oldZoom = zoomLevelRef.current;
+      const scroller = scrollContainerRef.current;
+
+      if (scroller && clampedZoom !== oldZoom) {
+        const viewportW = Math.max(1, scroller.clientWidth);
+        const effectiveScrollLeft =
+          pendingScrollLeftRef.current !== null
+            ? pendingScrollLeftRef.current
+            : scroller.scrollLeft;
+        if (clampedZoom <= MIN_ZOOM) {
+          pendingScrollLeftRef.current = 0;
+        } else if (typeof anchorClientX === 'number') {
+          const rect = scroller.getBoundingClientRect();
+          const pointerX = Math.max(0, Math.min(viewportW, anchorClientX - rect.left));
+          const anchorRatio = (effectiveScrollLeft + pointerX) / (viewportW * oldZoom);
+          pendingScrollLeftRef.current = Math.max(
+            0,
+            anchorRatio * viewportW * clampedZoom - pointerX
+          );
+        } else {
+          const playheadRatio = Math.max(0, Math.min(1, currentTime / totalDuration));
+          const oldPlayheadPx = playheadRatio * viewportW * oldZoom;
+          const inViewX = oldPlayheadPx - effectiveScrollLeft;
+          const keepX = inViewX >= 0 && inViewX <= viewportW ? inViewX : viewportW * 0.5;
+          pendingScrollLeftRef.current = Math.max(
+            0,
+            playheadRatio * viewportW * clampedZoom - keepX
+          );
+        }
+      }
+
+      zoomLevelRef.current = clampedZoom;
+      setZoomLevel(clampedZoom);
+      return clampedZoom;
+    },
+    [currentTime, totalDuration]
+  );
+
+  // CapCut-standard Mouse Wheel Shortcuts (non-passive so browser zoom/scroll is prevented cleanly):
+  // - Ctrl/Cmd + Scroll (or trackpad pinch): Zoom In / Zoom Out timeline anchored at cursor
+  // - Shift + Scroll: Pan / Scroll timeline horizontally left & right
+  useEffect(() => {
+    const viewport = timelineViewportRef.current;
+    if (!viewport) return;
+
+    const normalizeDelta = (delta: number, deltaMode: number, pageSize: number) => {
+      if (deltaMode === 1) return delta * 20;
+      if (deltaMode === 2) return delta * pageSize;
+      return delta;
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+
+      // 1. Ctrl/Cmd + Scroll (or trackpad pinch) -> Zoom Timeline In/Out
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const raw = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        const deltaPx = normalizeDelta(raw, e.deltaMode, scroller.clientHeight || 200);
+        if (deltaPx === 0) return;
+
+        const clampedPx = Math.max(-240, Math.min(240, deltaPx));
+        const factor = Math.exp(-clampedPx * 0.0022);
+        const nextZoom = applyZoomAnchored(zoomLevelRef.current * factor, e.clientX);
+        showTransientHint(`Zoom ${Math.round(nextZoom * 100)}%`);
+        return;
+      }
+
+      // 2. Shift + Scroll -> Scroll Timeline Left / Right
+      if (e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        // Windows Chrome/Edge may swap deltaY into deltaX when Shift is held
+        const raw = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        const deltaPx = normalizeDelta(raw, e.deltaMode, scroller.clientWidth);
+        if (deltaPx === 0) return;
+
+        const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+        if (maxScroll <= 0) {
+          showTransientHint('Perbesar timeline (Ctrl+Scroll) untuk geser');
+          return;
+        }
+        const nextScroll = Math.max(0, Math.min(maxScroll, scroller.scrollLeft + deltaPx * 1.15));
+        scroller.scrollLeft = nextScroll;
+        return;
+      }
+
+      // 3. Native 2-finger horizontal swipe over track headers -> forward to horizontal timeline scroll
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !scroller.contains(e.target as Node)) {
+        const deltaPx = normalizeDelta(e.deltaX, e.deltaMode, scroller.clientWidth);
+        if (deltaPx !== 0) {
+          e.preventDefault();
+          scroller.scrollLeft += deltaPx;
+        }
+      }
+    };
+
+    viewport.addEventListener('wheel', handleWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handleWheel);
+  }, [applyZoomAnchored, showTransientHint]);
+
+  // CapCut-standard Keyboard Zoom Shortcuts:
+  // - Ctrl/Cmd + '=' or '+' : Zoom In
+  // - Ctrl/Cmd + '-'        : Zoom Out
+  // - Shift + Z             : Zoom to Fit (100%)
+  useEffect(() => {
+    const handleZoomKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        const next = applyZoomAnchored(zoomLevelRef.current * 1.25);
+        showTransientHint(`Zoom ${Math.round(next * 100)}%`);
+      } else if (mod && (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        const next = applyZoomAnchored(zoomLevelRef.current / 1.25);
+        showTransientHint(`Zoom ${Math.round(next * 100)}%`);
+      } else if (!mod && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        applyZoomAnchored(1);
+        showTransientHint('Fit Timeline (100%)');
+      }
+    };
+
+    window.addEventListener('keydown', handleZoomKeyDown);
+    return () => window.removeEventListener('keydown', handleZoomKeyDown);
+  }, [applyZoomAnchored, showTransientHint]);
 
   const formatTime = (secs: number) => {
     const safe = Math.max(0, secs || 0);
@@ -537,9 +720,11 @@ export const Timeline: React.FC<TimelineProps> = ({
       ? 5
       : effectiveSecsPerScreen > 18
       ? 2
-      : 1;
+      : effectiveSecsPerScreen > 8
+      ? 1
+      : 0.5;
   const ticks: number[] = [];
-  for (let i = 0; i <= totalDuration; i += tickStep) {
+  for (let i = 0; i <= totalDuration + 0.0001; i = Number((i + tickStep).toFixed(2))) {
     ticks.push(i);
   }
 
@@ -727,6 +912,10 @@ export const Timeline: React.FC<TimelineProps> = ({
             <span className="hidden md:inline text-[11px] font-mono tabular-nums text-amber-300 ml-1">
               {dragTooltip}
             </span>
+          ) : wheelHint ? (
+            <span className="hidden md:inline text-[11px] font-mono tabular-nums text-cyan-300 ml-1">
+              {wheelHint}
+            </span>
           ) : selectedSummary ? (
             <span className="hidden xl:inline text-[11px] text-zinc-400 truncate max-w-[200px] ml-1">
               · {selectedSummary}
@@ -750,38 +939,42 @@ export const Timeline: React.FC<TimelineProps> = ({
             <span className="hidden sm:inline">Snap</span>
           </button>
 
-          <div className="flex items-center gap-1.5 bg-[#1c1f26] px-2 py-0.5 rounded border border-zinc-800">
+          <div
+            className="flex items-center gap-1.5 bg-[#1c1f26] px-2 py-0.5 rounded border border-zinc-800"
+            title="Shortcut CapCut: Ctrl+Scroll = Zoom Timeline · Shift+Scroll = Geser Kiri/Kanan · Shift+Z = Fit 100%"
+          >
             <button
               type="button"
-              onClick={() => setZoomLevel((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+              onClick={() => applyZoomAnchored(zoomLevel / 1.25)}
               className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
-              title="Perkecil Timeline"
+              title="Perkecil Timeline (Ctrl + Scroll Bawah / Ctrl + -)"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
             <input
               type="range"
-              min={1}
-              max={4}
+              min={MIN_ZOOM}
+              max={MAX_ZOOM}
               step={0.1}
               value={zoomLevel}
-              onChange={(e) => setZoomLevel(parseFloat(e.target.value))}
+              onChange={(e) => applyZoomAnchored(parseFloat(e.target.value))}
               aria-label="Zoom Timeline"
+              title="Ctrl + Scroll untuk zoom, Shift + Scroll untuk geser kiri/kanan"
               className="hidden sm:block w-16 md:w-20 accent-cyan-400 cursor-pointer h-1"
             />
             <button
               type="button"
-              onClick={() => setZoomLevel(1)}
-              className="font-mono tabular-nums text-[10px] text-zinc-300 hover:text-cyan-400 w-8 text-center cursor-pointer"
-              title="Reset zoom ke 100%"
+              onClick={() => applyZoomAnchored(1)}
+              className="font-mono tabular-nums text-[10px] text-zinc-300 hover:text-cyan-400 w-9 text-center cursor-pointer"
+              title="Reset zoom ke 100% / Fit Timeline (Shift + Z)"
             >
               {Math.round(zoomLevel * 100)}%
             </button>
             <button
               type="button"
-              onClick={() => setZoomLevel((z) => Math.min(4, Number((z + 0.5).toFixed(1))))}
+              onClick={() => applyZoomAnchored(zoomLevel * 1.25)}
               className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
-              title="Perbesar Timeline (untuk potong presisi)"
+              title="Perbesar Timeline (Ctrl + Scroll Atas / Ctrl + +)"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -789,8 +982,11 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
       </div>
 
-      {/* Multitrack Rows (Vertical Scroll syncs headers + tracks cleanly) */}
-      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden">
+      {/* Multitrack Rows (Vertical Scroll syncs headers + tracks cleanly; Ctrl+Scroll zooms, Shift+Scroll pans horizontally) */}
+      <div
+        ref={timelineViewportRef}
+        className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden"
+      >
         <div className="flex min-h-full w-full">
           {/* Track Headers (with quick + add buttons) */}
           <div className="w-24 sm:w-28 shrink-0 bg-[#111318] border-r border-zinc-800/90 flex flex-col text-[11px] text-zinc-400">
@@ -906,7 +1102,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-[9px] font-mono tabular-nums text-zinc-500 pointer-events-none flex items-center"
                     style={{ left: `${(t / totalDuration) * 100}%` }}
                   >
-                    {t}s
+                    {Number.isInteger(t) ? `${t}s` : `${t.toFixed(1)}s`}
                   </div>
                 ))}
               </div>
