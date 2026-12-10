@@ -158,11 +158,25 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const clipVideosMap = useRef<Map<string, HTMLVideoElement>>(new Map());
   const currentTimeRef = useRef<number>(currentTime);
   const lastEmittedTimeRef = useRef<number>(currentTime);
+  const emittedPlaybackTimesRef = useRef<Set<number>>(new Set());
   const lastStateUpdateTimeRef = useRef<number>(0);
   const lastBrollTitleRef = useRef<string | null>(null);
   const activeClipIdRef = useRef<string | null>(null);
   const drawFrameRef = useRef<() => void>(() => {});
   const overlayClearedRef = useRef<boolean>(false);
+  const videoZoomWrapRef = useRef<HTMLDivElement>(null);
+  const brollsRef = useRef<BrollItem[]>(brolls);
+  brollsRef.current = brolls;
+
+  const recordEmittedPlaybackTime = useCallback((t: number) => {
+    lastEmittedTimeRef.current = t;
+    const set = emittedPlaybackTimesRef.current;
+    set.add(t);
+    if (set.size > 32) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  }, []);
 
   // Normalize clips to use
   const clipsToUse: VideoClip[] = useMemo(() => {
@@ -420,10 +434,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   // Synchronize explicit seek/scrub ONLY when paused or when user jumps playhead (NEVER fight decoder mid-playback!)
   useEffect(() => {
-    const isPlaybackTick =
-      isPlaying && Math.abs(currentTime - lastEmittedTimeRef.current) < 0.35;
+    const isOwnPlaybackTick =
+      isPlaying &&
+      (emittedPlaybackTimesRef.current.has(currentTime) ||
+        Math.abs(currentTime - lastEmittedTimeRef.current) < 0.5);
 
-    if (isPlaybackTick) {
+    if (isOwnPlaybackTick) {
       return;
     }
 
@@ -453,6 +469,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           // ignore if metadata not yet loaded
         }
       }
+      // If user explicitly sought while playing, ensure video keeps playing smoothly
+      if (isPlaying && activeVid.paused && !activeVid.ended) {
+        activeVid.play().catch(() => {});
+      }
     }
 
     if (secVid && layoutSettings.type !== 'solo' && !isExplainerActive && secVid.readyState >= 1) {
@@ -463,6 +483,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         } catch {
           // ignore
         }
+      }
+      if (isPlaying && secVid.paused && !secVid.ended) {
+        secVid.play().catch(() => {});
       }
     }
 
@@ -478,6 +501,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           // ignore
         }
       }
+      if (isPlaying && expAudio.paused && !expAudio.ended) {
+        expAudio.play().catch(() => {});
+      }
+    }
+
+    // Keep header B-Roll label in sync on explicit seek/pause without calling setState inside drawFrame
+    const brollNow = brollsRef.current.find(
+      (b) => currentTime >= b.startSec && currentTime <= b.startSec + b.duration
+    );
+    const nextTitle = brollNow ? brollNow.title : null;
+    if (lastBrollTitleRef.current !== nextTitle) {
+      lastBrollTitleRef.current = nextTitle;
+      setActiveBrollTitle(nextTitle);
     }
 
     drawFrameRef.current();
@@ -661,45 +697,33 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       Boolean(videoUrl) &&
       primaryVideo === videoRef.current;
 
-    // Apply GPU zoom directly to <video> in Direct Hardware Preview mode (zero React re-renders)
-    if (videoRef.current) {
+    // Apply GPU zoom directly on dedicated wrapper (never overwritten by React re-renders of <video style>)
+    if (videoZoomWrapRef.current) {
       const nextTransform =
         useDirectHardwareLayer && currentZoom !== 1 ? `scale(${currentZoom})` : '';
-      if (videoRef.current.style.transform !== nextTransform) {
-        videoRef.current.style.transform = nextTransform;
+      if (videoZoomWrapRef.current.style.transform !== nextTransform) {
+        videoZoomWrapRef.current.style.transform = nextTransform;
       }
     }
 
-    // Pre-resolve active overlays so Direct Hardware Preview can skip canvas work completely when empty
+    // Pre-resolve active overlays (color tint & vignette are GPU CSS overlays during Direct Hardware Preview!)
     const activeBroll = brolls.find(
       (b) => currTime >= b.startSec && currTime <= b.startSec + b.duration
     );
-    const nextBrollTitle = activeBroll ? activeBroll.title : null;
-    if (lastBrollTitleRef.current !== nextBrollTitle) {
-      lastBrollTitleRef.current = nextBrollTitle;
-      setActiveBrollTitle(nextBrollTitle);
-    }
-
     const activeCap = captions.find(
       (c) => currTime >= c.startSec && currTime <= c.endSec
     );
     const hasActiveSticker = stickers.some(
       (st) => currTime >= st.startSec && currTime <= st.endSec
     );
-    const hasColorTint =
-      filterSettings.filter === 'cinematic-teal' ||
-      filterSettings.filter === 'cyberpunk' ||
-      filterSettings.filter === 'vintage' ||
-      filterSettings.filter === 'warm';
-    const hasVignette = filterSettings.vignette > 0;
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.filter = 'none';
 
     if (useDirectHardwareLayer) {
-      // Zero-Copy Fast Path: skip all canvas draw calls when no overlay is active and canvas is already transparent
-      if (!activeBroll && !activeCap && !hasActiveSticker && !hasColorTint && !hasVignette) {
+      // True Zero-Copy Fast Path: 0 Canvas 2D draw calls even with Color Grading & Vignette active!
+      if (!activeBroll && !activeCap && !hasActiveSticker) {
         if (!overlayClearedRef.current) {
           ctx.clearRect(0, 0, width, height);
           overlayClearedRef.current = true;
@@ -922,8 +946,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       drawVideoCover(ctx, primaryVideo, 0, 0, width, height);
     }
 
-    // Safe translucent color-grading tints (source-over only — never triggers Skia black-screen bug!)
-    if (!isExplainerActive || layoutSettings.type !== 'solo') {
+    // Safe translucent color-grading tints & vignette (only baked on canvas when NOT using GPU CSS overlay layer)
+    if (!useDirectHardwareLayer && (!isExplainerActive || layoutSettings.type !== 'solo')) {
       ctx.globalCompositeOperation = 'source-over';
       if (filterSettings.filter === 'cinematic-teal') {
         ctx.fillStyle = 'rgba(6, 182, 212, 0.06)';
@@ -977,7 +1001,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           Math.max(0.5, activeBroll.duration),
           width,
           height,
-          customImg
+          customImg,
+          !isExporting && previewQuality !== 'high'
         );
       } else {
         ctx.globalAlpha = activeBroll.opacity || 0.9;
@@ -1122,6 +1147,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     zoomKeyframes,
     loadedImages,
     isExporting,
+    previewQuality,
     videoUrl,
     isExplainerActive,
     explainerProject,
@@ -1142,8 +1168,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   }, [drawFrame, previewQuality, videoUrl, clipsToUse]);
 
   // Unified stutter-free playback & frame-synced render loop:
-  // - Uses hardware requestVideoFrameCallback (rVFC) during normal video preview so 30fps video stays locked to 30fps even on 120Hz phones!
+  // - Uses hardware requestVideoFrameCallback (rVFC) during normal video preview so 30fps video stays locked to 30fps even on 120Hz phones.
   // - Automatically uses requestAnimationFrame (rAF) during Export, AI Explainer, or animated Documentary B-Roll segments.
+  // - Includes stall/occlusion watchdog + automatic play recovery so B-Roll transitions NEVER freeze or stop playback!
   useEffect(() => {
     if (!isPlaying) return;
 
@@ -1155,10 +1182,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     let cancelled = false;
     let lastTimestamp = performance.now();
+    let lastFrameTickAt = performance.now();
+    let lastBrollDrawAt = 0;
+    let lastPlayNudgeAt = 0;
+    let forceRafUntil = 0;
     let rafId: number | null = null;
     let rvfcId: number | null = null;
     let rvfcVideo: VideoWithRvfc | null = null;
-    const uiThrottleMs = previewQuality === 'draft' ? 85 : 60;
+    const uiThrottleMs = previewQuality === 'draft' ? 95 : 65;
+    const draftBrollIntervalMs = previewQuality === 'draft' ? 30 : 0;
 
     const clearPendingCallbacks = () => {
       if (rafId !== null) {
@@ -1176,9 +1208,29 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     };
 
+    const safeDrawFrame = () => {
+      try {
+        drawFrameRef.current();
+      } catch (err) {
+        console.warn('[VideoCanvas] Skipped overlay frame error:', err);
+      }
+    };
+
+    const syncHeaderBrollTitle = (t: number) => {
+      const brollNow = brollsRef.current.find(
+        (b) => t >= b.startSec && t <= b.startSec + b.duration
+      );
+      const nextTitle = brollNow ? brollNow.title : null;
+      if (lastBrollTitleRef.current !== nextTitle) {
+        lastBrollTitleRef.current = nextTitle;
+        setActiveBrollTitle(nextTitle);
+      }
+    };
+
     const stepClockAndRender = (now: number, reportedMediaTime?: number): boolean => {
       if (cancelled) return false;
 
+      lastFrameTickAt = now;
       const deltaSec = Math.min(0.1, Math.max(0, (now - lastTimestamp) / 1000));
       lastTimestamp = now;
 
@@ -1241,6 +1293,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           }
         } else if (vid && vid.ended) {
           nextTime = currentTimeRef.current + deltaSec;
+        } else if (vid && vid.paused && !vid.ended && currentTimeRef.current < duration - 0.1) {
+          // Recover automatically if Chromium/browser momentarily paused the decoder during an effect or seek
+          if (now - lastPlayNudgeAt > 350) {
+            lastPlayNudgeAt = now;
+            vid.play().catch(() => {});
+          }
         } else {
           // Video is still buffering; advance softly only if it has no valid source
           if (!vid || !vid.src) {
@@ -1255,8 +1313,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       if (nextTime >= duration) {
         if (isExporting) {
           currentTimeRef.current = duration;
-          lastEmittedTimeRef.current = duration;
-          drawFrameRef.current();
+          recordEmittedPlaybackTime(duration);
+          safeDrawFrame();
           onTimeUpdate(duration);
           if (onExportPlaybackEnded) {
             onExportPlaybackEnded();
@@ -1264,22 +1322,35 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           return false;
         }
         currentTimeRef.current = 0;
-        lastEmittedTimeRef.current = 0;
+        recordEmittedPlaybackTime(0);
+        syncHeaderBrollTitle(0);
         onTimeUpdate(0);
         onTogglePlay();
-        drawFrameRef.current();
+        safeDrawFrame();
         return false;
       }
 
       currentTimeRef.current = nextTime;
 
-      // Paint synchronized video/overlay frame (zero-copy no-op when Direct Hardware Preview has no active overlay)
-      drawFrameRef.current();
+      // Paint synchronized video/overlay frame (cap animated draft B-Roll overlay to ~33fps so hardware video never stalls)
+      const isDocBrollNow = brollsRef.current.some(
+        (b) => b.type === 'documentary' && nextTime >= b.startSec && nextTime <= b.startSec + b.duration
+      );
+      if (
+        isExporting ||
+        !isDocBrollNow ||
+        draftBrollIntervalMs === 0 ||
+        now - lastBrollDrawAt >= draftBrollIntervalMs
+      ) {
+        if (isDocBrollNow) lastBrollDrawAt = now;
+        safeDrawFrame();
+      }
 
-      // Throttle React timeline/timecode updates so the UI tree never stutters video decode
+      // Throttle React timeline/timecode & header B-Roll title updates so React never stutters video decode
       if (now - lastStateUpdateTimeRef.current >= uiThrottleMs) {
         lastStateUpdateTimeRef.current = now;
-        lastEmittedTimeRef.current = nextTime;
+        recordEmittedPlaybackTime(nextTime);
+        syncHeaderBrollTitle(nextTime);
         onTimeUpdate(nextTime);
       }
 
@@ -1290,13 +1361,13 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       if (cancelled) return;
       clearPendingCallbacks();
 
-      // Check whether an animated documentary B-Roll needs smooth 60fps rAF right now
+      const now = performance.now();
       const t = currentTimeRef.current;
-      const hasAnimatedBrollNow = brolls.some(
-        (b) => b.type === 'documentary' && t >= b.startSec - 0.1 && t <= b.startSec + b.duration + 0.1
+      const hasAnimatedBrollNow = brollsRef.current.some(
+        (b) => b.type === 'documentary' && t >= b.startSec - 0.15 && t <= b.startSec + b.duration + 0.15
       );
 
-      if (!isExporting && !isExplainerActive && !hasAnimatedBrollNow) {
+      if (!isExporting && !isExplainerActive && !hasAnimatedBrollNow && now >= forceRafUntil) {
         const { clip } = findClipAtTime(t);
         const activeVid = getVideoForClip(clip) as VideoWithRvfc | null;
         if (
@@ -1307,10 +1378,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           typeof activeVid.requestVideoFrameCallback === 'function'
         ) {
           rvfcVideo = activeVid;
-          rvfcId = activeVid.requestVideoFrameCallback((now, meta) => {
+          rvfcId = activeVid.requestVideoFrameCallback((cbNow, meta) => {
             rvfcId = null;
             rvfcVideo = null;
-            if (stepClockAndRender(now, meta?.mediaTime)) {
+            if (stepClockAndRender(cbNow, meta?.mediaTime)) {
               scheduleNext();
             }
           });
@@ -1318,24 +1389,45 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         }
       }
 
-      rafId = requestAnimationFrame((now) => {
+      rafId = requestAnimationFrame((cbNow) => {
         rafId = null;
-        if (stepClockAndRender(now)) {
+        if (stepClockAndRender(cbNow)) {
           scheduleNext();
         }
       });
     };
 
-    // Lightweight watchdog: if rVFC pauses at exact video end before reaching timeline duration, finish cleanly
+    // Robust Stall / Occlusion Watchdog:
+    // If Chromium silences rVFC (e.g., right after an overlay/fullscreen B-Roll) or pauses decoder, immediately recover to rAF & resume!
     const watchdogId = window.setInterval(() => {
       if (cancelled) return;
-      if (rvfcId !== null && rvfcVideo && (rvfcVideo.ended || rvfcVideo.paused)) {
-        clearPendingCallbacks();
-        if (stepClockAndRender(performance.now())) {
+      const now = performance.now();
+
+      if (rvfcId !== null && rvfcVideo) {
+        const rvfcSilent = now - lastFrameTickAt > 200;
+        if (rvfcVideo.ended || rvfcVideo.paused || rvfcSilent) {
+          if (rvfcVideo.paused && !rvfcVideo.ended && currentTimeRef.current < duration - 0.1) {
+            lastPlayNudgeAt = now;
+            rvfcVideo.play().catch(() => {});
+          }
+          if (rvfcSilent) {
+            forceRafUntil = now + 600;
+          }
+          clearPendingCallbacks();
+          if (stepClockAndRender(now)) {
+            scheduleNext();
+          }
+          return;
+        }
+      }
+
+      // Safety net: if neither rAF nor rVFC is pending while playing, re-arm immediately
+      if (rafId === null && rvfcId === null) {
+        if (stepClockAndRender(now)) {
           scheduleNext();
         }
       }
-    }, 180);
+    }, 150);
 
     scheduleNext();
 
@@ -1354,9 +1446,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     explainerProject?.audioUrl,
     layoutSettings.type,
     clipsToUse,
-    brolls,
     findClipAtTime,
     getVideoForClip,
+    recordEmittedPlaybackTime,
     audioRef,
     onTimeUpdate,
     onTogglePlay,
@@ -1413,7 +1505,11 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   useEffect(() => {
     const bgmEl = bgmAudioRef.current;
     if (!bgmEl || !bgmTrack?.url) return;
-    if (isPlaying && Math.abs(currentTime - lastEmittedTimeRef.current) < 0.35) {
+    if (
+      isPlaying &&
+      (emittedPlaybackTimesRef.current.has(currentTime) ||
+        Math.abs(currentTime - lastEmittedTimeRef.current) < 0.5)
+    ) {
       return;
     }
     const bgmDur =
@@ -1539,6 +1635,18 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     layoutSettings.type === 'solo' &&
     Boolean(videoUrl) &&
     (!activeClip || activeClip.sourceUrl === videoUrl);
+
+  // GPU-composited color tint CSS color for Direct Hardware Preview (zero Canvas 2D draw calls!)
+  const directPreviewTintBg =
+    filterSettings.filter === 'cinematic-teal'
+      ? 'rgba(6, 182, 212, 0.06)'
+      : filterSettings.filter === 'cyberpunk'
+      ? 'rgba(168, 85, 247, 0.11)'
+      : filterSettings.filter === 'vintage'
+      ? 'rgba(251, 191, 36, 0.09)'
+      : filterSettings.filter === 'warm'
+      ? 'rgba(251, 146, 60, 0.08)'
+      : null;
 
   return (
     <div className="flex flex-col w-full h-full bg-[#16181d] select-none overflow-hidden">
@@ -1721,37 +1829,57 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           style={getFittedFrameStyle()}
           className="relative bg-black rounded-sm overflow-hidden shadow-2xl ring-1 ring-zinc-800/70 flex items-center justify-center"
         >
-          {/* Single Persistent Hardware Video Element:
+          {/* Single Persistent Hardware Video Element inside GPU zoom wrapper:
               - Visible directly on GPU hardware plane during solo preview (zero-copy, silky smooth on phones & laptops!)
               - Kept decoder-warm off-screen during Export / Split / PIP / Explainer so MediaRecorder & audio capture stay intact */}
-          <video
-            ref={videoRef}
-            src={videoUrl}
-            crossOrigin={isLocalSource ? undefined : 'anonymous'}
-            playsInline
-            preload="auto"
-            muted={shouldMuteMasterVideo}
-            onLoadedMetadata={handleLoadedMetadata}
-            onLoadedData={() => drawFrameRef.current()}
-            onCanPlay={() => drawFrameRef.current()}
-            onSeeked={() => drawFrameRef.current()}
-            style={
-              isDirectHardwarePreview
-                ? { filter: getCanvasCssFilter(), willChange: 'transform' }
-                : undefined
-            }
+          <div
+            ref={videoZoomWrapRef}
             className={
               isDirectHardwarePreview
-                ? 'absolute inset-0 w-full h-full object-cover block pointer-events-none'
+                ? 'absolute inset-0 w-full h-full pointer-events-none will-change-transform'
                 : 'absolute w-px h-px opacity-0 pointer-events-none'
             }
-          />
+          >
+            <video
+              ref={videoRef}
+              src={videoUrl}
+              crossOrigin={isLocalSource ? undefined : 'anonymous'}
+              playsInline
+              preload="auto"
+              muted={shouldMuteMasterVideo}
+              onLoadedMetadata={handleLoadedMetadata}
+              onLoadedData={() => drawFrameRef.current()}
+              onCanPlay={() => drawFrameRef.current()}
+              onSeeked={() => drawFrameRef.current()}
+              style={isDirectHardwarePreview ? { filter: getCanvasCssFilter() } : undefined}
+              className="w-full h-full object-cover block pointer-events-none"
+            />
+          </div>
+
+          {/* Pure GPU CSS Color Tint & Vignette Overlays during Direct Hardware Preview (0 Canvas 2D cost!) */}
+          {isDirectHardwarePreview && directPreviewTintBg && (
+            <div
+              className="absolute inset-0 pointer-events-none z-[1]"
+              style={{ backgroundColor: directPreviewTintBg }}
+            />
+          )}
+          {isDirectHardwarePreview && filterSettings.vignette > 0 && (
+            <div
+              className="absolute inset-0 pointer-events-none z-[1]"
+              style={{
+                background: `radial-gradient(circle, rgba(0,0,0,0) 42%, rgba(0,0,0,${Math.min(
+                  0.75,
+                  filterSettings.vignette
+                )}) 100%)`,
+              }}
+            />
+          )}
 
           {/* Overlay Canvas (transparent in Direct Hardware Preview; full compositor in Export / Split / PIP / Explainer) */}
           <canvas
             ref={canvasRef}
             style={isDirectHardwarePreview ? undefined : { filter: getCanvasCssFilter() }}
-            className="relative z-[1] w-full h-full object-contain cursor-pointer block"
+            className="relative z-[2] w-full h-full object-contain cursor-pointer block"
             onClick={onTogglePlay}
           />
 

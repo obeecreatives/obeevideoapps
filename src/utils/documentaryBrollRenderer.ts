@@ -122,10 +122,16 @@ function drawDocumentaryBackdrop(
   height: number,
   accentColor: string,
   localTime: number,
-  isOverlay: boolean
+  isOverlay: boolean,
+  lightweightPreview = false
 ) {
   if (isOverlay) {
     // Subtle dark scrim so floating documentary graphic pops cleanly over talking-head video
+    if (lightweightPreview) {
+      ctx.fillStyle = 'rgba(6, 9, 16, 0.38)';
+      ctx.fillRect(0, 0, width, height);
+      return;
+    }
     const scrim = ctx.createRadialGradient(
       width / 2,
       height * 0.45,
@@ -149,8 +155,11 @@ function drawDocumentaryBackdrop(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle moving dot-grid
-  const step = Math.max(26, Math.round(Math.min(width, height) * 0.048));
+  // Subtle moving dot-grid (coarser in lightweight preview so CPU stays completely free for video decode)
+  const step = Math.max(
+    lightweightPreview ? 44 : 26,
+    Math.round(Math.min(width, height) * (lightweightPreview ? 0.08 : 0.048))
+  );
   const driftX = (localTime * 8) % step;
   const driftY = (localTime * 4) % step;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
@@ -161,18 +170,26 @@ function drawDocumentaryBackdrop(
   }
 
   // Warm/accent spotlight behind focal card
-  const spot = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.44,
-    0,
-    width * 0.5,
-    height * 0.44,
-    Math.max(width, height) * 0.52
-  );
-  spot.addColorStop(0, `${accentColor}26`);
-  spot.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = spot;
-  ctx.fillRect(0, 0, width, height);
+  if (!lightweightPreview) {
+    const spot = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.44,
+      0,
+      width * 0.5,
+      height * 0.44,
+      Math.max(width, height) * 0.52
+    );
+    spot.addColorStop(0, `${accentColor}26`);
+    spot.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, width, height);
+  }
+}
+
+let _activeLightweightPreview = false;
+
+function getSafeShadowBlur(px: number): number {
+  return _activeLightweightPreview ? 0 : px;
 }
 
 /**
@@ -185,8 +202,10 @@ export function renderDocumentaryBroll(
   duration: number,
   width: number,
   height: number,
-  customImage?: HTMLImageElement | null
+  customImage?: HTMLImageElement | null,
+  lightweightPreview = false
 ): void {
+  _activeLightweightPreview = lightweightPreview;
   const safeDur = Math.max(1, duration);
   const progress = clamp01(localTime / safeDur);
   const isOverlay = config.displayMode === 'overlay';
@@ -202,7 +221,7 @@ export function renderDocumentaryBroll(
   ctx.save();
   ctx.globalAlpha = masterAlpha;
 
-  drawDocumentaryBackdrop(ctx, width, height, accent, localTime, isOverlay);
+  drawDocumentaryBackdrop(ctx, width, height, accent, localTime, isOverlay, lightweightPreview);
 
   // Subtle slow documentary camera zoom (Ken Burns feel)
   const camScale = 1 + progress * 0.035;
@@ -379,7 +398,7 @@ function renderNewspaperHighlight(
   // Realistic paper drop shadow
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-  ctx.shadowBlur = 32;
+  ctx.shadowBlur = getSafeShadowBlur(32);
   ctx.shadowOffsetY = 14;
   ctx.fillStyle = '#f5f1e6';
   ctx.beginPath();
@@ -568,7 +587,7 @@ function renderChartTrend(
 
   // Dark terminal slate card
   ctx.shadowColor = 'rgba(0,0,0,0.65)';
-  ctx.shadowBlur = 28;
+  ctx.shadowBlur = getSafeShadowBlur(28);
   ctx.shadowOffsetY = 10;
   ctx.fillStyle = 'rgba(12, 17, 29, 0.94)';
   ctx.strokeStyle = `${chartColor}66`;
@@ -745,7 +764,7 @@ function renderChartTrend(
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.shadowColor = chartColor;
-    ctx.shadowBlur = 14;
+    ctx.shadowBlur = getSafeShadowBlur(14);
     ctx.stroke();
     ctx.shadowBlur = 0;
 
@@ -833,7 +852,7 @@ function renderBigCounter(
 
   // Dark impact frame
   ctx.shadowColor = 'rgba(0,0,0,0.68)';
-  ctx.shadowBlur = 32;
+  ctx.shadowBlur = getSafeShadowBlur(32);
   ctx.fillStyle = 'rgba(10, 14, 24, 0.92)';
   ctx.strokeStyle = `${accent}77`;
   ctx.lineWidth = 2.5;
@@ -868,7 +887,7 @@ function renderBigCounter(
   ctx.font = `900 ${bigFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
   ctx.fillStyle = accent;
   ctx.shadowColor = `${accent}66`;
-  ctx.shadowBlur = 22;
+  ctx.shadowBlur = getSafeShadowBlur(22);
   ctx.fillText(counterStr, 0, -h * 0.08);
   ctx.shadowBlur = 0;
 
@@ -946,7 +965,7 @@ function renderTimelineOrVs(
   ctx.translate(x, y + (1 - enterT) * 20);
 
   ctx.shadowColor = 'rgba(0,0,0,0.65)';
-  ctx.shadowBlur = 26;
+  ctx.shadowBlur = getSafeShadowBlur(26);
   ctx.fillStyle = 'rgba(12, 16, 26, 0.94)';
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
   ctx.lineWidth = 2;
@@ -1144,7 +1163,7 @@ function renderTimelineOrVs(
       ctx.strokeStyle = accent;
       ctx.lineWidth = 4;
       ctx.shadowColor = accent;
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = getSafeShadowBlur(12);
       ctx.beginPath();
       ctx.moveTo(startX, lineY);
       ctx.lineTo(startX + (endX - startX) * lineProgress, lineY);
@@ -1251,7 +1270,7 @@ function renderPhotoCutout(
 
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-  ctx.shadowBlur = 32;
+  ctx.shadowBlur = getSafeShadowBlur(32);
   ctx.shadowOffsetY = 14;
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
@@ -1384,7 +1403,7 @@ function renderChatBubble(
   // Frosted dark messenger glass frame
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-  ctx.shadowBlur = 32;
+  ctx.shadowBlur = getSafeShadowBlur(32);
   ctx.shadowOffsetY = 12;
   ctx.fillStyle = 'rgba(13, 18, 30, 0.96)';
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
@@ -1605,7 +1624,7 @@ function renderQuoteTweet(
   // Dark editorial social card
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-  ctx.shadowBlur = 34;
+  ctx.shadowBlur = getSafeShadowBlur(34);
   ctx.shadowOffsetY = 14;
   ctx.fillStyle = 'rgba(13, 17, 26, 0.96)';
   ctx.strokeStyle = `${accent}66`;
@@ -1841,7 +1860,7 @@ function renderSearchBar(
   // Crisp White Search Bar Pill with Soft Glow
   ctx.save();
   ctx.shadowColor = `${accent}55`;
-  ctx.shadowBlur = 28;
+  ctx.shadowBlur = getSafeShadowBlur(28);
   ctx.shadowOffsetY = 8;
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
@@ -2052,7 +2071,7 @@ function renderChecklistSteps(
 
   // Dark editorial card
   ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
-  ctx.shadowBlur = 30;
+  ctx.shadowBlur = getSafeShadowBlur(30);
   ctx.shadowOffsetY = 12;
   ctx.fillStyle = 'rgba(11, 15, 25, 0.95)';
   ctx.strokeStyle = `${badgeColor}55`;
