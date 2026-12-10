@@ -33,6 +33,8 @@ import {
   CheckCircle2,
   ArrowRight,
   Sliders,
+  ExternalLink,
+  Link2,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -232,6 +234,64 @@ function parseChartPoints(raw: string): DocumentaryChartPoint[] {
       ];
 }
 
+interface CustomToolLink {
+  id: string;
+  name: string;
+  url: string;
+  category: 'ai' | 'video' | 'photo';
+}
+
+const CUSTOM_TOOLS_STORAGE_KEY = 'obeemotion_custom_broll_tools_v1';
+
+const SUGGESTED_CREATOR_TOOLS: Omit<CustomToolLink, 'id'>[] = [
+  { name: 'Canva', url: 'https://www.canva.com/', category: 'photo' },
+  { name: 'Google Whisk', url: 'https://labs.google/fx/tools/whisk', category: 'ai' },
+  { name: 'Photopea', url: 'https://www.photopea.com/', category: 'photo' },
+  { name: 'Remove.bg', url: 'https://www.remove.bg/', category: 'photo' },
+  { name: 'CapCut Web', url: 'https://www.capcut.com/editor', category: 'video' },
+  { name: 'Pexels Video', url: 'https://www.pexels.com/videos/', category: 'video' },
+];
+
+function sanitizeExternalUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function loadCustomToolLinks(): CustomToolLink[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_TOOLS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CustomToolLink =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          typeof item.name === 'string' &&
+          typeof item.url === 'string' &&
+          sanitizeExternalUrl(item.url) !== null
+      )
+      .map((item) => ({
+        id: item.id,
+        name: item.name.slice(0, 32),
+        url: sanitizeExternalUrl(item.url)!,
+        category: item.category === 'video' || item.category === 'photo' ? item.category : 'ai',
+      }));
+  } catch {
+    return [];
+  }
+}
+
 export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   isOpen,
   onClose,
@@ -358,6 +418,62 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   const [isEnrichingPrompts, setIsEnrichingPrompts] = useState<boolean>(false);
   const [promptError, setPromptError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'flow' | 'gemini' | 'stock' | null>(null);
+
+  // User-customizable favorite Photo / Video / AI tool links (saved in localStorage)
+  const [customTools, setCustomTools] = useState<CustomToolLink[]>(() => loadCustomToolLinks());
+  const [showAddToolForm, setShowAddToolForm] = useState<boolean>(false);
+  const [newToolName, setNewToolName] = useState<string>('');
+  const [newToolUrl, setNewToolUrl] = useState<string>('');
+  const [newToolCategory, setNewToolCategory] = useState<'ai' | 'video' | 'photo'>('photo');
+  const [newToolError, setNewToolError] = useState<string | null>(null);
+
+  const persistCustomTools = (next: CustomToolLink[]) => {
+    setCustomTools(next);
+    try {
+      localStorage.setItem(CUSTOM_TOOLS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handleAddCustomTool = (preset?: Omit<CustomToolLink, 'id'>) => {
+    const name = (preset ? preset.name : newToolName).trim();
+    const rawUrl = (preset ? preset.url : newToolUrl).trim();
+    const category = preset ? preset.category : newToolCategory;
+
+    if (!name) {
+      setNewToolError('Isi nama tool dulu (misal: Canva atau Photopea).');
+      return;
+    }
+    const safeUrl = sanitizeExternalUrl(rawUrl);
+    if (!safeUrl) {
+      setNewToolError('Masukkan alamat web yang valid (misal: canva.com atau https://...).');
+      return;
+    }
+    const exists = customTools.some(
+      (t) => t.url.replace(/\/+$/, '').toLowerCase() === safeUrl.replace(/\/+$/, '').toLowerCase()
+    );
+    if (exists) {
+      setNewToolError('Link tersebut sudah ada di daftar favoritmu.');
+      return;
+    }
+
+    const created: CustomToolLink = {
+      id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: name.slice(0, 32),
+      url: safeUrl,
+      category,
+    };
+    persistCustomTools([...customTools, created]);
+    setNewToolName('');
+    setNewToolUrl('');
+    setNewToolError(null);
+    if (!preset) setShowAddToolForm(false);
+  };
+
+  const handleRemoveCustomTool = (id: string) => {
+    persistCustomTools(customTools.filter((t) => t.id !== id));
+  };
 
   // Live Preview Playback State
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
@@ -1417,20 +1533,192 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         >
           {activeTab === 'prompts' ? (
             <div className="space-y-4">
-              {/* Intro + Context Summary */}
-              <div className="p-3.5 rounded-xl bg-violet-950/30 border border-violet-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-xs font-bold text-violet-200 flex items-center gap-1.5">
-                    <Wand2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                    <span>Generator Prompt Google Flow (Veo) & Gemini</span>
+              {/* Intro + Direct Launch Bar (Google Flow, Gemini & Custom Favorite Tools) */}
+              <div className="p-3.5 rounded-xl bg-violet-950/30 border border-violet-500/35 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-bold text-violet-200 flex items-center gap-1.5">
+                      <Wand2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                      <span>Generator Prompt Google Flow (Veo) & Gemini</span>
+                    </div>
+                    <p className="text-[11px] text-zinc-300 leading-relaxed">
+                      Klik langsung tombol tool di bawah — prompt otomatis tersalin agar tinggal tempel (Ctrl+V), atau tambahkan link editor foto/video favoritmu sendiri.
+                    </p>
                   </div>
-                  <p className="text-[11px] text-zinc-300 leading-relaxed">
-                    Salin prompt bahasa Inggris siap pakai untuk membuat klip video di Google Flow atau gambar editorial di Gemini, lalu unggah hasilnya langsung ke timeline obeeMotion.
-                  </p>
+                  <span className="px-2 py-1 rounded-lg bg-zinc-950/80 border border-violet-500/30 text-[10px] font-mono text-violet-200 shrink-0 self-start sm:self-center">
+                    {aspectRatio} · {Number(clipDuration || 4).toFixed(1)}s
+                  </span>
                 </div>
-                <span className="px-2 py-1 rounded-lg bg-zinc-950/80 border border-violet-500/30 text-[10px] font-mono text-violet-200 shrink-0 self-start sm:self-center">
-                  {aspectRatio} · {Number(clipDuration || 4).toFixed(1)}s
-                </span>
+
+                {/* Quick Launch Shortcuts */}
+                <div className="pt-2 border-t border-violet-500/20 space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <a
+                      href="https://flow.google"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => handleCopyPromptText(activePrompts.flowVeoPrompt, 'flow')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 text-[11px] font-bold transition-colors"
+                      title="Otomatis menyalin prompt video & membuka Google Flow di tab baru"
+                    >
+                      <Film className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                      <span>Buka Google Flow</span>
+                      <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
+                    </a>
+                    <a
+                      href="https://gemini.google.com/app"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => handleCopyPromptText(activePrompts.geminiImagePrompt, 'gemini')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-bold transition-colors"
+                      title="Otomatis menyalin prompt gambar & membuka Gemini di tab baru"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>Buka Gemini</span>
+                      <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
+                    </a>
+
+                    {customTools.map((tool) => (
+                      <div
+                        key={tool.id}
+                        className="inline-flex items-center rounded-lg bg-zinc-900/90 border border-zinc-700 hover:border-violet-400/60 overflow-hidden transition-colors"
+                      >
+                        <a
+                          href={tool.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 text-[11px] font-semibold text-zinc-200 hover:text-white"
+                          title={`Buka ${tool.name} (${tool.url})`}
+                        >
+                          {tool.category === 'video' ? (
+                            <Film className="w-3 h-3 text-cyan-400 shrink-0" />
+                          ) : tool.category === 'photo' ? (
+                            <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                          ) : (
+                            <Link2 className="w-3 h-3 text-violet-400 shrink-0" />
+                          )}
+                          <span>{tool.name}</span>
+                          <ExternalLink className="w-2.5 h-2.5 text-zinc-400 shrink-0" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomTool(tool.id)}
+                          className="px-1.5 py-1.5 text-zinc-500 hover:text-rose-400 hover:bg-zinc-800/80 transition-colors cursor-pointer"
+                          title={`Hapus ${tool.name}`}
+                          aria-label={`Hapus ${tool.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddToolForm((prev) => !prev);
+                        setNewToolError(null);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-dashed transition-colors cursor-pointer ${
+                        showAddToolForm
+                          ? 'bg-violet-500/20 border-violet-400 text-violet-200'
+                          : 'bg-zinc-950/70 hover:bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah Link Sendiri</span>
+                    </button>
+                  </div>
+
+                  {showAddToolForm && (
+                    <div className="p-3 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-zinc-200">
+                          Simpan Link Editor Foto / Video Favoritmu
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAddToolForm(false)}
+                          className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto_auto] gap-2">
+                        <input
+                          type="text"
+                          value={newToolName}
+                          onChange={(e) => {
+                            setNewToolName(e.target.value);
+                            setNewToolError(null);
+                          }}
+                          placeholder="Nama (cth: Canva)"
+                          className="bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-violet-400"
+                        />
+                        <input
+                          type="text"
+                          value={newToolUrl}
+                          onChange={(e) => {
+                            setNewToolUrl(e.target.value);
+                            setNewToolError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomTool();
+                            }
+                          }}
+                          placeholder="URL (cth: https://canva.com)"
+                          className="bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-violet-400"
+                        />
+                        <select
+                          value={newToolCategory}
+                          onChange={(e) =>
+                            setNewToolCategory(e.target.value as 'ai' | 'video' | 'photo')
+                          }
+                          className="bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs text-zinc-200 outline-none focus:border-violet-400"
+                        >
+                          <option value="photo">Foto</option>
+                          <option value="video">Video</option>
+                          <option value="ai">AI Tool</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleAddCustomTool()}
+                          className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          Simpan
+                        </button>
+                      </div>
+
+                      {newToolError && (
+                        <p className="text-[11px] text-rose-400">{newToolError}</p>
+                      )}
+
+                      {/* 1-click Popular Tool Suggestions */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="text-[10px] text-zinc-500 mr-0.5">Tambah cepat:</span>
+                        {SUGGESTED_CREATOR_TOOLS.filter(
+                          (s) =>
+                            !customTools.some(
+                              (t) =>
+                                t.url.replace(/\/+$/, '').toLowerCase() ===
+                                s.url.replace(/\/+$/, '').toLowerCase()
+                            )
+                        ).map((preset) => (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            onClick={() => handleAddCustomTool(preset)}
+                            className="px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-600 text-[10px] text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                          >
+                            + {preset.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Brief & Mood Controls */}
@@ -1570,27 +1858,40 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyPromptText(activePrompts.flowVeoPrompt, 'flow')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer ${
-                      copiedField === 'flow'
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
-                    }`}
-                  >
-                    {copiedField === 'flow' ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Tersalin!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Salin Prompt</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPromptText(activePrompts.flowVeoPrompt, 'flow')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer ${
+                        copiedField === 'flow'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                          : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                      }`}
+                    >
+                      {copiedField === 'flow' ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Tersalin!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Salin</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href="https://flow.google"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => handleCopyPromptText(activePrompts.flowVeoPrompt, 'flow')}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 transition-colors"
+                      title="Salin prompt & buka Google Flow di tab baru"
+                    >
+                      <span>Buka Flow</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
                 </div>
                 <textarea
                   readOnly
@@ -1606,27 +1907,40 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                   <span className="text-xs font-bold text-amber-300">
                     2. Prompt Gambar / Ilustrasi — Gemini
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyPromptText(activePrompts.geminiImagePrompt, 'gemini')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer ${
-                      copiedField === 'gemini'
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
-                    }`}
-                  >
-                    {copiedField === 'gemini' ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Tersalin!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Salin Prompt</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPromptText(activePrompts.geminiImagePrompt, 'gemini')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer ${
+                        copiedField === 'gemini'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                          : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                      }`}
+                    >
+                      {copiedField === 'gemini' ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Tersalin!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Salin</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href="https://gemini.google.com/app"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => handleCopyPromptText(activePrompts.geminiImagePrompt, 'gemini')}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 transition-colors"
+                      title="Salin prompt & buka Gemini di tab baru"
+                    >
+                      <span>Buka Gemini</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
                 </div>
                 <textarea
                   readOnly
@@ -1667,6 +1981,26 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                   </div>
                   <div className="px-2.5 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100">
                     {activePrompts.stockKeywordsEn}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <a
+                      href={`https://www.pexels.com/search/videos/${encodeURIComponent(activePrompts.stockKeywordsEn)}/`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold transition-colors"
+                    >
+                      <span>Cari di Pexels</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                    <a
+                      href={`https://pixabay.com/videos/search/${encodeURIComponent(activePrompts.stockKeywordsEn)}/`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[10px] font-semibold transition-colors"
+                    >
+                      <span>Cari di Pixabay</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
                   </div>
                 </div>
 
