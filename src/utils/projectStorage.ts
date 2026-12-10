@@ -198,6 +198,11 @@ export async function saveProjectSnapshot(
         }
       : null;
 
+    const sanitizedBrolls: BrollItem[] = (data.brolls || []).map((b) => ({
+      ...b,
+      url: b.url && b.url.startsWith('blob:') ? '' : b.url,
+    }));
+
     const record: StoredProjectSnapshot = {
       id: AUTOSAVE_KEY,
       savedAt,
@@ -205,6 +210,7 @@ export async function saveProjectSnapshot(
         ...data,
         currentProject: sanitizedProject,
         videoClips: sanitizedClips,
+        brolls: sanitizedBrolls,
         bgmTrack: sanitizedBgm,
         explainerProject: sanitizedExplainer,
       },

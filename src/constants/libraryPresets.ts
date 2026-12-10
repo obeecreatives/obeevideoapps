@@ -81,6 +81,20 @@ export const BROLL_PRESET_CARDS: BrollPresetCard[] = [
     accentColor: '#fb7185',
     defaultDuration: 4.2,
   },
+  {
+    template: 'dashboard-mockup',
+    name: 'Mockup Dashboard',
+    desc: 'Jendela UI SaaS/analitik + KPI & kurva live',
+    accentColor: '#38bdf8',
+    defaultDuration: 4.2,
+  },
+  {
+    template: 'kinetic-quote',
+    name: 'Tipografi Kinetik',
+    desc: 'Kutipan editorial tegas + sapuan stabilo neon',
+    accentColor: '#facc15',
+    defaultDuration: 3.6,
+  },
 ];
 
 export interface CaptionPresetCard {
@@ -339,6 +353,48 @@ export function createDocumentaryBrollFromTemplate(
           'SOP tim berjalan rapi tanpa harus diawasi terus',
         ],
         stampText: 'WAJIB CEK',
+      };
+      break;
+    case 'dashboard-mockup':
+      title = 'Dashboard Performa Real-Time';
+      config = {
+        template: 'dashboard-mockup',
+        displayMode: 'cutaway',
+        accentColor: '#38bdf8',
+        headline: 'Analitik Retensi & Revenue',
+        subheadline: 'Performa funnel otomatis 30 hari terakhir',
+        sourceName: 'LIVE ANALYTICS',
+        dashboardDomain: 'app.analytics.io/revenue',
+        dashboardMetricValue: 'Rp 1,42M',
+        dashboardMetricLabel: 'Net Revenue Bulanan',
+        dashboardDelta: '+38.4%',
+        isPositiveTrend: true,
+        dashboardKpis: [
+          { label: 'Conversion', value: '6.8%' },
+          { label: 'Repeat Order', value: '54%' },
+          { label: 'Net Margin', value: '27.5%' },
+        ],
+        dataPoints: [
+          { label: 'W1', value: 42 },
+          { label: 'W2', value: 58 },
+          { label: 'W3', value: 76 },
+          { label: 'W4', value: 112 },
+          { label: 'W5', value: 148 },
+        ],
+        stampText: 'LIVE',
+      };
+      break;
+    case 'kinetic-quote':
+      title = 'Kutipan Kinetik Kunci';
+      config = {
+        template: 'kinetic-quote',
+        displayMode: 'overlay',
+        accentColor: '#facc15',
+        sourceName: 'INSIGHT UTAMA',
+        headline: 'Sistem yang rapi selalu mengalahkan kerja keras tanpa arah.',
+        highlightPhrase: 'mengalahkan kerja keras',
+        subheadline: 'Fokus bangun sistem yang bisa diukur setiap minggu',
+        stampText: 'CATAT INI',
       };
       break;
     case 'newspaper-highlight':

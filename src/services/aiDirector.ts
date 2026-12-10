@@ -106,3 +106,35 @@ export async function requestAutoCaptionFromAudio(params: {
   };
 }
 
+export async function requestEnrichedBrollPrompts(params: {
+  topic: string;
+  headline?: string;
+  subheadline?: string;
+  customVisualNote?: string;
+  mood: string;
+  cameraMotion: string;
+  aspectRatio: string;
+  durationSec: number;
+  displayMode: 'cutaway' | 'overlay';
+}) {
+  const res = await fetch('/api/ai/broll-prompts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memperkaya prompt (${res.status})`);
+  }
+
+  return data as {
+    success: boolean;
+    flowVeoPrompt: string;
+    geminiImagePrompt: string;
+    stockKeywordsEn: string;
+    visualDirectionId: string;
+  };
+}
+
+

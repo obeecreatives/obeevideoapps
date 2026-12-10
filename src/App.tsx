@@ -569,6 +569,9 @@ export default function App() {
       if (bgmTrack?.mediaId) {
         activeIds.add(bgmTrack.mediaId);
       }
+      brolls.forEach((b) => {
+        if (b.mediaId) activeIds.add(b.mediaId);
+      });
       pruneUnusedMediaBlobs(activeIds).catch(() => {});
 
       setActionLogs((prev) => [
@@ -1478,6 +1481,28 @@ export default function App() {
           }
         }
 
+        // Restore saved custom uploaded B-Roll video/image blobs if present
+        const restoredBrolls: BrollItem[] = [];
+        for (const b of saved.brolls || []) {
+          if (b.mediaId) {
+            let restoredBrollUrl = urlByMediaId.get(b.mediaId);
+            if (!restoredBrollUrl) {
+              const mediaRec = await getMediaBlob(b.mediaId);
+              if (mediaRec?.blob) {
+                restoredBrollUrl = URL.createObjectURL(mediaRec.blob);
+                urlByMediaId.set(b.mediaId, restoredBrollUrl);
+              }
+            }
+            if (restoredBrollUrl) {
+              restoredBrolls.push({ ...b, url: restoredBrollUrl });
+            } else {
+              restoredBrolls.push(b);
+            }
+          } else {
+            restoredBrolls.push(b);
+          }
+        }
+
         if (cancelled) return;
 
         if (restoredClips.length > 0 || restoredExplainer?.active) {
@@ -1500,7 +1525,7 @@ export default function App() {
           if (saved.layoutSettings) setLayoutSettings(saved.layoutSettings);
           if (saved.filterSettings) setFilterSettings(saved.filterSettings);
           if (Array.isArray(saved.captions)) setCaptions(saved.captions);
-          if (Array.isArray(saved.brolls)) setBrolls(saved.brolls);
+          if (Array.isArray(saved.brolls)) setBrolls(restoredBrolls);
           if (Array.isArray(saved.scripts)) setScripts(saved.scripts);
           if (Array.isArray(saved.stickers)) setStickers(saved.stickers);
           if (Array.isArray(saved.zoomKeyframes)) setZoomKeyframes(saved.zoomKeyframes);

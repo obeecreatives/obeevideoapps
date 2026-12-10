@@ -34,6 +34,8 @@ import {
   AudioLines,
   AlertCircle,
   CheckCircle2,
+  LayoutDashboard,
+  Quote,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -107,6 +109,10 @@ const renderBrollIcon = (template: DocumentaryBrollTemplate, color: string) => {
       return <Search className="w-4 h-4 shrink-0" style={style} />;
     case 'checklist-steps':
       return <ListChecks className="w-4 h-4 shrink-0" style={style} />;
+    case 'dashboard-mockup':
+      return <LayoutDashboard className="w-4 h-4 shrink-0" style={style} />;
+    case 'kinetic-quote':
+      return <Quote className="w-4 h-4 shrink-0" style={style} />;
     case 'photo-cutout':
     default:
       return <ImagePlus className="w-4 h-4 shrink-0" style={style} />;
@@ -656,6 +662,14 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                       ? 'Search'
                       : tmpl === 'checklist-steps'
                       ? 'Checklist'
+                      : tmpl === 'dashboard-mockup'
+                      ? 'Dashboard'
+                      : tmpl === 'kinetic-quote'
+                      ? 'Kinetik'
+                      : b.type === 'video'
+                      ? 'Video B-Roll'
+                      : b.type === 'image'
+                      ? 'Gambar B-Roll'
                       : 'Visual';
                   return (
                     <div

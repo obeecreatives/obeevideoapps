@@ -26,10 +26,19 @@ import {
   ListChecks,
   Plus,
   Trash2,
+  LayoutDashboard,
+  Quote,
+  Film,
+  Copy,
+  CheckCircle2,
+  ArrowRight,
+  Sliders,
 } from 'lucide-react';
 import {
   AspectRatio,
   BrollItem,
+  BrollOverlayLayout,
+  BrollOverlayPosition,
   DocumentaryBrollConfig,
   DocumentaryBrollTemplate,
   DocumentaryChartPoint,
@@ -37,7 +46,20 @@ import {
   DocumentaryTimelineItem,
 } from '../types/editor';
 import { generateDocumentaryBrolls } from '../services/aiDocumentaryBroll';
-import { renderDocumentaryBroll } from '../utils/documentaryBrollRenderer';
+import { requestEnrichedBrollPrompts } from '../services/aiDirector';
+import {
+  computeBrollOverlayRect,
+  renderDocumentaryBroll,
+} from '../utils/documentaryBrollRenderer';
+import {
+  BROLL_CAMERA_MOTIONS,
+  BROLL_VISUAL_MOODS,
+  BrollCameraMotionId,
+  BrollVisualMoodId,
+  buildLocalBrollPrompts,
+  GeneratedBrollPrompts,
+} from '../utils/brollPromptBuilder';
+import { saveMediaBlob } from '../utils/projectStorage';
 
 interface DocumentaryBrollModalProps {
   isOpen: boolean;
@@ -132,6 +154,27 @@ const TEMPLATE_CARDS: {
     desc: 'Daftar langkah/kesalahan animasi centang',
     icon: <ListChecks className="w-4 h-4 text-rose-400" />,
   },
+  {
+    id: 'dashboard-mockup',
+    name: 'Mockup Dashboard',
+    desc: 'Jendela UI SaaS/analitik + KPI & kurva live',
+    icon: <LayoutDashboard className="w-4 h-4 text-sky-400" />,
+  },
+  {
+    id: 'kinetic-quote',
+    name: 'Tipografi Kinetik',
+    desc: 'Kutipan editorial tegas + sapuan stabilo neon',
+    icon: <Quote className="w-4 h-4 text-amber-400" />,
+  },
+];
+
+const OVERLAY_POSITIONS: { id: BrollOverlayPosition; label: string }[] = [
+  { id: 'top-left', label: 'Kiri Atas' },
+  { id: 'top-center', label: 'Tengah Atas' },
+  { id: 'top-right', label: 'Kanan Atas' },
+  { id: 'center', label: 'Tengah' },
+  { id: 'bottom-left', label: 'Kiri Bawah' },
+  { id: 'bottom-right', label: 'Kanan Bawah' },
 ];
 
 const DEFAULT_CHAT_MESSAGES: DocumentaryChatMessage[] = [
@@ -162,6 +205,8 @@ const BUILTIN_DEFAULT_HEADLINES = new Set([
   'Konten bagus tanpa distribusi hanyalah buku harian. Fokus ke hook 3 detik pertama agar algoritma bekerja untukmu.',
   'kenapa 70% bisnis baru gagal di tahun pertama?',
   'Checklist Wajib Sebelum Scale Up',
+  'Analitik Retensi & Revenue',
+  'Sistem yang rapi selalu mengalahkan kerja keras tanpa arah.',
 ]);
 
 function parseChartPoints(raw: string): DocumentaryChartPoint[] {
@@ -198,7 +243,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   onUpdateBroll,
 }) => {
   const isEditing = Boolean(editingBroll);
-  const [activeTab, setActiveTab] = useState<'ai' | 'manual'>('ai');
+  const [activeTab, setActiveTab] = useState<'ai' | 'manual' | 'prompts'>('ai');
+  const [brollSourceType, setBrollSourceType] = useState<'documentary' | 'media'>('documentary');
   const [editAsDocumentary, setEditAsDocumentary] = useState<boolean>(true);
   const [simpleCategory, setSimpleCategory] = useState<string>('tech');
 
@@ -213,6 +259,9 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   // --- Manual / Edit Tab State ---
   const [template, setTemplate] = useState<DocumentaryBrollTemplate>('newspaper-highlight');
   const [displayMode, setDisplayMode] = useState<'cutaway' | 'overlay'>('cutaway');
+  const [overlayPosition, setOverlayPosition] = useState<BrollOverlayPosition>('top-right');
+  const [overlayScale, setOverlayScale] = useState<number>(0.62);
+  const [overlayOpacity, setOverlayOpacity] = useState<number>(0.96);
   const [accentColor, setAccentColor] = useState<string>('#facc15');
   const [startSec, setStartSec] = useState<number>(Number(currentTime.toFixed(1)));
   const [clipDuration, setClipDuration] = useState<number>(3.5);
@@ -275,11 +324,40 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     'Margin bersih minimal 20% setelah semua biaya\nDana darurat operasional aman minimal 6 bulan\nRepeat order pelanggan di atas 40% per kuartal\nSOP tim berjalan rapi tanpa harus diawasi terus'
   );
 
+  // Dashboard Mockup UI fields
+  const [dashboardDomain, setDashboardDomain] = useState('app.analytics.io/revenue');
+  const [dashboardMetricLabel, setDashboardMetricLabel] = useState('Net Revenue Bulanan');
+  const [dashboardMetricValue, setDashboardMetricValue] = useState('Rp 1,42M');
+  const [dashboardDelta, setDashboardDelta] = useState('+38.4%');
+  const [dashboardKpisRaw, setDashboardKpisRaw] = useState(
+    'Conversion:6.8%, Repeat Order:54%, Net Margin:27.5%'
+  );
+
   // Custom Photo / Screenshot Upload (used by photo-cutout, newspaper-highlight, quote-tweet)
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string>('');
   const imageInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const [previewImgEl, setPreviewImgEl] = useState<HTMLImageElement | null>(null);
+
+  // Custom Uploaded Video / Image B-Roll (from Google Flow / Gemini / Stock)
+  const [customMediaKind, setCustomMediaKind] = useState<'video' | 'image' | null>(null);
+  const [customMediaUrl, setCustomMediaUrl] = useState<string>('');
+  const [customMediaId, setCustomMediaId] = useState<string | undefined>(undefined);
+  const [customMediaName, setCustomMediaName] = useState<string>('');
+  const [isUploadingMedia, setIsUploadingMedia] = useState<boolean>(false);
+  const [customMediaError, setCustomMediaError] = useState<string | null>(null);
+  const [customMediaImgEl, setCustomMediaImgEl] = useState<HTMLImageElement | null>(null);
+  const customMediaInputRef = useRef<HTMLInputElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
+
+  // Google Flow (Veo) & Gemini Prompt Generator Tab State
+  const [promptMood, setPromptMood] = useState<BrollVisualMoodId>('cinematic_dark');
+  const [promptCamera, setPromptCamera] = useState<BrollCameraMotionId>('dolly_in');
+  const [promptCustomNote, setPromptCustomNote] = useState<string>('');
+  const [aiEnrichedPrompts, setAiEnrichedPrompts] = useState<GeneratedBrollPrompts | null>(null);
+  const [isEnrichingPrompts, setIsEnrichingPrompts] = useState<boolean>(false);
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<'flow' | 'gemini' | 'stock' | null>(null);
 
   // Live Preview Playback State
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
@@ -294,6 +372,9 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       return;
     }
     setErrorMsg(null);
+    setCustomMediaError(null);
+    setPromptError(null);
+    setAiEnrichedPrompts(null);
     setIsPreviewPlaying(false);
 
     if (editingBroll) {
@@ -307,10 +388,33 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       setSimpleCategory(editingBroll.category || 'tech');
 
       const mg = editingBroll.motionGraphic;
+      const savedOverlay = editingBroll.overlayLayout;
+      if (savedOverlay) {
+        setDisplayMode(savedOverlay.mode || 'cutaway');
+        setOverlayPosition(savedOverlay.position || 'top-right');
+        setOverlayScale(
+          typeof savedOverlay.scale === 'number' && Number.isFinite(savedOverlay.scale)
+            ? savedOverlay.scale
+            : 0.62
+        );
+        setOverlayOpacity(
+          typeof savedOverlay.opacity === 'number' && Number.isFinite(savedOverlay.opacity)
+            ? savedOverlay.opacity
+            : 0.96
+        );
+      } else {
+        setOverlayPosition('center');
+        setOverlayScale(0.68);
+        setOverlayOpacity(1.0);
+      }
+
       if (editingBroll.type === 'documentary' && mg) {
         setEditAsDocumentary(true);
+        setBrollSourceType('documentary');
         setTemplate(mg.template || 'newspaper-highlight');
-        setDisplayMode(mg.displayMode || 'cutaway');
+        if (!savedOverlay) {
+          setDisplayMode(mg.displayMode || 'cutaway');
+        }
         setAccentColor(mg.accentColor || '#facc15');
         setHeadline(mg.headline || editingBroll.title || '');
         setSubheadline(mg.subheadline || '');
@@ -362,33 +466,81 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         if (mg.checklistItems && mg.checklistItems.length > 0) {
           setChecklistItemsRaw(mg.checklistItems.join('\n'));
         }
+        setDashboardDomain(mg.dashboardDomain || 'app.analytics.io/revenue');
+        setDashboardMetricLabel(mg.dashboardMetricLabel || mg.headline || 'Net Revenue Bulanan');
+        setDashboardMetricValue(mg.dashboardMetricValue || 'Rp 1,42M');
+        setDashboardDelta(mg.dashboardDelta || '+38.4%');
+        if (mg.dashboardKpis && mg.dashboardKpis.length > 0) {
+          setDashboardKpisRaw(mg.dashboardKpis.map((k) => `${k.label}:${k.value}`).join(', '));
+        }
         setUploadedImageUrl(mg.imageUrl || editingBroll.url || '');
+        setCustomMediaKind(null);
+        setCustomMediaUrl('');
+        setCustomMediaId(undefined);
+        setCustomMediaName('');
+      } else if (editingBroll.type === 'video' || editingBroll.type === 'image') {
+        setEditAsDocumentary(true);
+        setBrollSourceType('media');
+        setHeadline(editingBroll.title || 'B-Roll Media');
+        setCustomMediaKind(editingBroll.type);
+        setCustomMediaUrl(editingBroll.url || '');
+        setCustomMediaId(editingBroll.mediaId);
+        setCustomMediaName(editingBroll.mediaFileName || editingBroll.title || 'Media B-Roll');
+        if (!savedOverlay) {
+          setDisplayMode('cutaway');
+        }
       } else {
-        // Procedural / Image B-Roll clip
+        // Legacy Procedural B-Roll clip
         setEditAsDocumentary(false);
+        setBrollSourceType('documentary');
         setHeadline(editingBroll.title || 'B-Roll Visual');
         setUploadedImageUrl(editingBroll.url || '');
       }
     } else {
       setEditAsDocumentary(true);
+      setBrollSourceType('documentary');
       setStartSec(Number(currentTime.toFixed(1)));
+      setOverlayPosition('top-right');
+      setOverlayScale(0.62);
+      setOverlayOpacity(0.96);
+      setCustomMediaKind(null);
+      setCustomMediaUrl('');
+      setCustomMediaId(undefined);
+      setCustomMediaName('');
       previewElapsedRef.current = 1.4;
       setPreviewElapsed(1.4);
     }
   }, [isOpen, editingBroll, currentTime]);
 
-  // Load image element for live preview canvas
+  // Load image element for documentary live preview canvas
   useEffect(() => {
     if (!uploadedImageUrl) {
       setPreviewImgEl(null);
       return;
     }
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!uploadedImageUrl.startsWith('data:') && !uploadedImageUrl.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => setPreviewImgEl(img);
     img.onerror = () => setPreviewImgEl(null);
     img.src = uploadedImageUrl;
   }, [uploadedImageUrl]);
+
+  // Load image element for uploaded custom image B-Roll live preview canvas
+  useEffect(() => {
+    if (customMediaKind !== 'image' || !customMediaUrl) {
+      setCustomMediaImgEl(null);
+      return;
+    }
+    const img = new Image();
+    if (!customMediaUrl.startsWith('data:') && !customMediaUrl.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => setCustomMediaImgEl(img);
+    img.onerror = () => setCustomMediaImgEl(null);
+    img.src = customMediaUrl;
+  }, [customMediaKind, customMediaUrl]);
 
   // Build live DocumentaryBrollConfig from current form fields
   const liveConfig: DocumentaryBrollConfig = useMemo(() => {
@@ -469,6 +621,19 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 4),
+      dashboardDomain: dashboardDomain.trim() || 'app.analytics.io/revenue',
+      dashboardMetricLabel: dashboardMetricLabel.trim() || headline.trim() || 'Net Revenue Bulanan',
+      dashboardMetricValue: dashboardMetricValue.trim() || 'Rp 1,42M',
+      dashboardDelta: dashboardDelta.trim() || '+38.4%',
+      dashboardKpis: dashboardKpisRaw
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .map((part) => {
+          const [lbl, val] = part.split(':').map((s) => s.trim());
+          return { label: lbl || 'KPI', value: val || '-' };
+        }),
       imageUrl: uploadedImageUrl || undefined,
     };
   }, [
@@ -507,8 +672,52 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     searchSuggestionsRaw,
     checklistMode,
     checklistItemsRaw,
+    dashboardDomain,
+    dashboardMetricLabel,
+    dashboardMetricValue,
+    dashboardDelta,
+    dashboardKpisRaw,
     uploadedImageUrl,
   ]);
+
+  const liveOverlayLayout: BrollOverlayLayout = useMemo(
+    () => ({
+      mode: displayMode,
+      position: overlayPosition,
+      scale: overlayScale,
+      opacity: displayMode === 'overlay' ? overlayOpacity : 1,
+    }),
+    [displayMode, overlayPosition, overlayScale, overlayOpacity]
+  );
+
+  // Instant local prompts (always up-to-date even before clicking "Perkaya via AI")
+  const localPrompts = useMemo(
+    () =>
+      buildLocalBrollPrompts({
+        topic: topicOrScript.slice(0, 120),
+        headline,
+        subheadline,
+        durationSec: clipDuration,
+        aspectRatio,
+        mood: promptMood,
+        cameraMotion: promptCamera,
+        customVisualNote: promptCustomNote,
+        displayMode,
+      }),
+    [
+      topicOrScript,
+      headline,
+      subheadline,
+      clipDuration,
+      aspectRatio,
+      promptMood,
+      promptCamera,
+      promptCustomNote,
+      displayMode,
+    ]
+  );
+
+  const activePrompts = aiEnrichedPrompts || localPrompts;
 
   const previewTotalDur = Math.max(1.5, Number(clipDuration) || 3.5);
 
@@ -519,6 +728,29 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       setPreviewElapsed(previewTotalDur);
     }
   }, [previewTotalDur]);
+
+  // Sync hidden preview <video> when custom video B-Roll is active
+  useEffect(() => {
+    const pv = previewVideoRef.current;
+    if (!pv || brollSourceType !== 'media' || customMediaKind !== 'video' || !customMediaUrl) {
+      return;
+    }
+    if (isPreviewPlaying) {
+      pv.play().catch(() => {});
+    } else {
+      pv.pause();
+      if (pv.readyState >= 1 && Number.isFinite(pv.duration) && pv.duration > 0.1) {
+        const target = previewElapsed % pv.duration;
+        if (Math.abs(pv.currentTime - target) > 0.06) {
+          try {
+            pv.currentTime = target;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }, [brollSourceType, customMediaKind, customMediaUrl, isPreviewPlaying, previewElapsed]);
 
   // 60 FPS animation loop when user clicks Play Preview
   useEffect(() => {
@@ -564,12 +796,124 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle dark video frame backdrop behind overlay mode so user sees transparency
+    // Subtle simulated footage backdrop behind overlay mode so user clearly sees floating PIP position & opacity
     const bgGrad = ctx.createLinearGradient(0, 0, w, h);
-    bgGrad.addColorStop(0, '#181c26');
-    bgGrad.addColorStop(1, '#0b0d12');
+    bgGrad.addColorStop(0, '#1e2533');
+    bgGrad.addColorStop(0.55, '#131823');
+    bgGrad.addColorStop(1, '#0b0e15');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
+
+    if (displayMode === 'overlay') {
+      // Subtle stylized presenter silhouette hint so overlay placement is immediately obvious
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.beginPath();
+      ctx.arc(w / 2, h * 0.42, Math.min(w, h) * 0.13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(w / 2, h * 0.78, Math.min(w, h) * 0.28, Math.min(w, h) * 0.24, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.32)';
+      ctx.font = `600 ${Math.max(9, Math.round(Math.min(w, h) * 0.032))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('Area Video Utama', w / 2, h - 10);
+      ctx.restore();
+    }
+
+    if (brollSourceType === 'media') {
+      const pv = previewVideoRef.current;
+      const hasVid = Boolean(
+        customMediaKind === 'video' && pv && pv.readyState >= 2 && pv.videoWidth > 0
+      );
+      const hasImg = Boolean(
+        customMediaKind === 'image' && customMediaImgEl && customMediaImgEl.complete && customMediaImgEl.naturalWidth > 0
+      );
+
+      if (hasVid && pv) {
+        ctx.save();
+        ctx.globalAlpha = displayMode === 'overlay' ? overlayOpacity : 1;
+        if (displayMode === 'overlay') {
+          const rect = computeBrollOverlayRect(w, h, liveOverlayLayout, pv.videoWidth / pv.videoHeight);
+          const radius = Math.max(8, Math.round(Math.min(rect.w, rect.h) * 0.06));
+          ctx.beginPath();
+          ctx.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+          ctx.clip();
+          const ratio = Math.max(rect.w / pv.videoWidth, rect.h / pv.videoHeight);
+          const dw = pv.videoWidth * ratio;
+          const dh = pv.videoHeight * ratio;
+          ctx.drawImage(pv, rect.x + (rect.w - dw) / 2, rect.y + (rect.h - dh) / 2, dw, dh);
+          ctx.restore();
+          ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+          ctx.stroke();
+        } else {
+          const ratio = Math.max(w / pv.videoWidth, h / pv.videoHeight);
+          const dw = pv.videoWidth * ratio;
+          const dh = pv.videoHeight * ratio;
+          ctx.drawImage(pv, (w - dw) / 2, (h - dh) / 2, dw, dh);
+          ctx.restore();
+        }
+      } else if (hasImg && customMediaImgEl) {
+        ctx.save();
+        ctx.globalAlpha = displayMode === 'overlay' ? overlayOpacity : 1;
+        if (displayMode === 'overlay') {
+          const rect = computeBrollOverlayRect(
+            w,
+            h,
+            liveOverlayLayout,
+            customMediaImgEl.naturalWidth / customMediaImgEl.naturalHeight
+          );
+          const radius = Math.max(8, Math.round(Math.min(rect.w, rect.h) * 0.06));
+          ctx.beginPath();
+          ctx.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+          ctx.clip();
+          const ratio = Math.max(rect.w / customMediaImgEl.naturalWidth, rect.h / customMediaImgEl.naturalHeight);
+          const dw = customMediaImgEl.naturalWidth * ratio;
+          const dh = customMediaImgEl.naturalHeight * ratio;
+          ctx.drawImage(customMediaImgEl, rect.x + (rect.w - dw) / 2, rect.y + (rect.h - dh) / 2, dw, dh);
+          ctx.restore();
+          ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+          ctx.stroke();
+        } else {
+          const ratio = Math.max(w / customMediaImgEl.naturalWidth, h / customMediaImgEl.naturalHeight);
+          const dw = customMediaImgEl.naturalWidth * ratio;
+          const dh = customMediaImgEl.naturalHeight * ratio;
+          ctx.drawImage(customMediaImgEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
+          ctx.restore();
+        }
+      } else {
+        // Placeholder card showing target floating/cutaway box before user uploads file
+        const rect =
+          displayMode === 'overlay'
+            ? computeBrollOverlayRect(w, h, liveOverlayLayout, 16 / 9)
+            : { x: 14, y: 14, w: w - 28, h: h - 28 };
+        ctx.save();
+        ctx.globalAlpha = displayMode === 'overlay' ? overlayOpacity : 1;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.setLineDash([6, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = `700 ${Math.max(11, Math.round(Math.min(rect.w, rect.h) * 0.085))}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('Unggah Video / Gambar B-Roll', rect.x + rect.w / 2, rect.y + rect.h / 2);
+        ctx.restore();
+      }
+      return;
+    }
 
     renderDocumentaryBroll(
       ctx,
@@ -578,16 +922,25 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       previewTotalDur,
       w,
       h,
-      previewImgEl
+      previewImgEl,
+      false,
+      displayMode === 'overlay' ? liveOverlayLayout : undefined
     );
   }, [
     isOpen,
     activeTab,
     editAsDocumentary,
+    brollSourceType,
+    displayMode,
+    overlayOpacity,
     liveConfig,
+    liveOverlayLayout,
     previewElapsed,
     previewTotalDur,
     previewImgEl,
+    customMediaKind,
+    customMediaUrl,
+    customMediaImgEl,
   ]);
 
   const handleTogglePreviewPlay = () => {
@@ -641,6 +994,19 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         setSubheadline('Pastikan 4 fondasi ini aman sebelum tambah cabang');
         setAccentColor('#4ade80');
         setStampText('WAJIB CEK');
+      } else if (nextTemplate === 'dashboard-mockup') {
+        setHeadline('Analitik Retensi & Revenue');
+        setSubheadline('Performa funnel otomatis 30 hari terakhir');
+        setAccentColor('#38bdf8');
+        setStampText('LIVE');
+      } else if (nextTemplate === 'kinetic-quote') {
+        setHeadline('Sistem yang rapi selalu mengalahkan kerja keras tanpa arah.');
+        setHighlightPhrase('mengalahkan kerja keras');
+        setSubheadline('Fokus bangun sistem yang bisa diukur setiap minggu');
+        setSourceName('INSIGHT UTAMA');
+        setDisplayMode('overlay');
+        setAccentColor('#facc15');
+        setStampText('CATAT INI');
       } else if (nextTemplate === 'newspaper-highlight') {
         setHeadline('70% Bisnis F&B Tutup di Tahun Pertama');
         setSubheadline('Bukan karena produknya jelek, tapi salah hitung cashflow');
@@ -694,6 +1060,103 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     e.target.value = '';
   };
 
+  // Upload custom Video (MP4/WebM from Google Flow/Veo) or Image (from Gemini) & persist in IndexedDB
+  const handleCustomMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+    if (!isVideo && !isImage) {
+      setCustomMediaError('Format tidak didukung. Pilih file video MP4/WebM atau gambar JPG/PNG/WebP.');
+      return;
+    }
+
+    setIsUploadingMedia(true);
+    setCustomMediaError(null);
+    try {
+      const mediaId = `broll-media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await saveMediaBlob(mediaId, file, file.name);
+      const objectUrl = URL.createObjectURL(file);
+
+      setCustomMediaKind(isVideo ? 'video' : 'image');
+      setCustomMediaUrl(objectUrl);
+      setCustomMediaId(mediaId);
+      setCustomMediaName(file.name);
+
+      if (!isEditing && BUILTIN_DEFAULT_HEADLINES.has(headline.trim())) {
+        const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 32);
+        setHeadline(cleanName || (isVideo ? 'Video B-Roll Kustom' : 'Gambar B-Roll Kustom'));
+      }
+
+      if (isVideo) {
+        const tempVid = document.createElement('video');
+        tempVid.preload = 'metadata';
+        tempVid.src = objectUrl;
+        tempVid.onloadedmetadata = () => {
+          if (Number.isFinite(tempVid.duration) && tempVid.duration > 0.8 && !isEditing) {
+            const suggested = Number(Math.max(1.5, Math.min(8, tempVid.duration)).toFixed(1));
+            setClipDuration(suggested);
+          }
+        };
+      }
+    } catch (err: any) {
+      setCustomMediaError(err?.message || 'Gagal menyimpan file media B-Roll.');
+    } finally {
+      setIsUploadingMedia(false);
+    }
+  };
+
+  const handleEnrichPromptsWithAI = async () => {
+    setIsEnrichingPrompts(true);
+    setPromptError(null);
+    try {
+      const res = await requestEnrichedBrollPrompts({
+        topic: topicOrScript.slice(0, 160),
+        headline: headline.trim(),
+        subheadline: subheadline.trim(),
+        customVisualNote: promptCustomNote.trim(),
+        mood: promptMood,
+        cameraMotion: promptCamera,
+        aspectRatio,
+        durationSec: clipDuration,
+        displayMode,
+      });
+      setAiEnrichedPrompts({
+        flowVeoPrompt: res.flowVeoPrompt,
+        geminiImagePrompt: res.geminiImagePrompt,
+        stockKeywordsEn: res.stockKeywordsEn,
+        visualDirectionId: res.visualDirectionId,
+      });
+    } catch (err: any) {
+      setPromptError(err?.message || 'Gagal memperkaya prompt via AI.');
+    } finally {
+      setIsEnrichingPrompts(false);
+    }
+  };
+
+  const handleCopyPromptText = async (
+    text: string,
+    field: 'flow' | 'gemini' | 'stock'
+  ) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
+    } catch {
+      // Fallback selection copy
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
+    }
+  };
+
   const handleGenerateAI = async () => {
     if (!topicOrScript.trim()) {
       setErrorMsg('Tuliskan topik atau potongan naskah video terlebih dahulu.');
@@ -724,6 +1187,44 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     const safeStart = Math.max(0, Math.min(Math.max(0, duration - 0.5), Number(startSec) || 0));
     const safeDur = Math.max(0.5, Math.min(Math.max(10, duration), Number(clipDuration) || 3.5));
 
+    // Handle Custom Uploaded Video / Image B-Roll (from Google Flow / Gemini / Local)
+    if (brollSourceType === 'media') {
+      if (!customMediaUrl || !customMediaKind) {
+        setCustomMediaError('Pilih dan unggah file video (MP4/WebM) atau gambar (JPG/PNG) terlebih dahulu.');
+        return;
+      }
+
+      const mediaItem: BrollItem = {
+        id: isEditing && editingBroll ? editingBroll.id : `media-broll-${Date.now()}`,
+        mediaId: customMediaId,
+        mediaFileName: customMediaName || undefined,
+        title: headline.trim().slice(0, 34) || customMediaName.replace(/\.[^.]+$/, '') || 'Media B-Roll',
+        type: customMediaKind,
+        url: customMediaUrl,
+        startSec: safeStart,
+        duration: safeDur,
+        category: customMediaKind === 'video' ? 'video-broll' : 'image-broll',
+        opacity: displayMode === 'overlay' ? overlayOpacity : 1,
+        blendMode: 'source-over',
+        overlayLayout: liveOverlayLayout,
+        stockSearchQueryEn: activePrompts.stockKeywordsEn,
+      };
+
+      if (isEditing && editingBroll && onUpdateBroll) {
+        onUpdateBroll(mediaItem);
+        onClose();
+        return;
+      }
+
+      onAddBrolls(
+        [mediaItem],
+        false,
+        `Menambahkan B-Roll ${customMediaKind === 'video' ? 'video' : 'gambar'} (${displayMode === 'overlay' ? 'Overlay Mengambang' : 'Cutaway'}) di detik ${safeStart.toFixed(1)}s.`
+      );
+      onClose();
+      return;
+    }
+
     if (isEditing && editingBroll && onUpdateBroll) {
       if (!editAsDocumentary) {
         const updatedSimple: BrollItem = {
@@ -745,11 +1246,14 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         title: headline.trim().slice(0, 32) || 'B-Roll Dokumenter',
         type: 'documentary',
         url: uploadedImageUrl || '',
+        mediaId: undefined,
+        mediaFileName: undefined,
         startSec: safeStart,
         duration: safeDur,
         category: 'documentary',
-        opacity: 1,
+        opacity: displayMode === 'overlay' ? overlayOpacity : 1,
         blendMode: 'source-over',
+        overlayLayout: displayMode === 'overlay' ? liveOverlayLayout : undefined,
         motionGraphic: liveConfig,
       };
       onUpdateBroll(updatedDoc);
@@ -765,8 +1269,9 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       startSec: safeStart,
       duration: safeDur,
       category: 'documentary',
-      opacity: 1,
+      opacity: displayMode === 'overlay' ? overlayOpacity : 1,
       blendMode: 'source-over',
+      overlayLayout: displayMode === 'overlay' ? liveOverlayLayout : undefined,
       motionGraphic: liveConfig,
     };
 
@@ -842,37 +1347,64 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
           </button>
         </div>
 
-        {/* Mode Tabs (Hidden when editing an existing clip) */}
-        {!isEditing && (
-          <div className="px-5 pt-3 pb-2 bg-zinc-950/50 border-b border-zinc-800/80 flex gap-2 shrink-0">
+        {/* Mode Tabs (Prompt Flow & Gemini accessible in BOTH Create & Edit modes) */}
+        <div className="px-5 pt-3 pb-2 bg-zinc-950/50 border-b border-zinc-800/80 flex flex-wrap gap-2 shrink-0">
+          {!isEditing && (
             <button
               type="button"
               onClick={() => setActiveTab('ai')}
-              className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
+              className={`flex-1 min-w-[140px] py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
                 activeTab === 'ai'
                   ? 'bg-amber-400 text-black border-amber-300 shadow-md shadow-amber-500/20'
                   : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
               }`}
             >
-              <Sparkles className="w-4 h-4" />
-              <span>Auto-Generate dari Naskah (AI)</span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Auto-Generate AI</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setStartSec(Number(currentTime.toFixed(1)));
-                setActiveTab('manual');
-              }}
-              className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer border ${
-                activeTab === 'manual'
-                  ? 'bg-cyan-500 text-black border-cyan-400 shadow-md shadow-cyan-500/20'
-                  : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-              }`}
-            >
-              <ImagePlus className="w-4 h-4" />
-              <span>Buat Klip Manual / Upload Foto</span>
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (!isEditing) setStartSec(Number(currentTime.toFixed(1)));
+              setActiveTab('manual');
+            }}
+            className={`flex-1 min-w-[155px] py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
+              activeTab === 'manual'
+                ? 'bg-cyan-500 text-black border-cyan-400 shadow-md shadow-cyan-500/20'
+                : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5 shrink-0" />
+            <span>{isEditing ? 'Edit B-Roll & Layout' : 'Manual & Upload Media'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('prompts')}
+            className={`flex-1 min-w-[165px] py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
+              activeTab === 'prompts'
+                ? 'bg-violet-500 text-white border-violet-400 shadow-md shadow-violet-500/25'
+                : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:text-white hover:border-violet-500/40'
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Prompt Flow & Gemini</span>
+          </button>
+        </div>
+
+        {/* Hidden preview <video> element for uploaded Video B-Roll playback inside modal */}
+        {customMediaKind === 'video' && customMediaUrl && (
+          <video
+            ref={previewVideoRef}
+            src={customMediaUrl}
+            muted
+            loop
+            playsInline
+            preload="auto"
+            onLoadedData={() => setPreviewElapsed((v) => (v < 0.02 ? 0.02 : Number((v + 0.001).toFixed(3))))}
+            onSeeked={() => setPreviewElapsed((v) => Number((v + 0.0005).toFixed(4)))}
+            className="hidden"
+          />
         )}
 
         {/* Body */}
@@ -883,7 +1415,286 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
               : 'flex-1 overflow-y-auto p-5 space-y-4'
           }
         >
-          {activeTab === 'ai' ? (
+          {activeTab === 'prompts' ? (
+            <div className="space-y-4">
+              {/* Intro + Context Summary */}
+              <div className="p-3.5 rounded-xl bg-violet-950/30 border border-violet-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-xs font-bold text-violet-200 flex items-center gap-1.5">
+                    <Wand2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                    <span>Generator Prompt Google Flow (Veo) & Gemini</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-300 leading-relaxed">
+                    Salin prompt bahasa Inggris siap pakai untuk membuat klip video di Google Flow atau gambar editorial di Gemini, lalu unggah hasilnya langsung ke timeline obeeMotion.
+                  </p>
+                </div>
+                <span className="px-2 py-1 rounded-lg bg-zinc-950/80 border border-violet-500/30 text-[10px] font-mono text-violet-200 shrink-0 self-start sm:self-center">
+                  {aspectRatio} · {Number(clipDuration || 4).toFixed(1)}s
+                </span>
+              </div>
+
+              {/* Brief & Mood Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-zinc-300 block">
+                    Topik / Headline Klip B-Roll
+                  </label>
+                  <input
+                    type="text"
+                    value={headline}
+                    onChange={(e) => {
+                      setHeadline(e.target.value);
+                      setAiEnrichedPrompts(null);
+                    }}
+                    placeholder="Contoh: 70% Bisnis F&B Tutup di Tahun Pertama"
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-zinc-300 block">
+                    Arahan Visual Tambahan (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={promptCustomNote}
+                    onChange={(e) => {
+                      setPromptCustomNote(e.target.value);
+                      setAiEnrichedPrompts(null);
+                    }}
+                    placeholder="Contoh: close-up tangan hitung struk belanja di kafe malam"
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-400"
+                  />
+                </div>
+              </div>
+
+              {/* 4 Visual Mood Presets */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-zinc-300 block">
+                  Mood Visual:
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {BROLL_VISUAL_MOODS.map((m) => {
+                    const active = promptMood === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setPromptMood(m.id);
+                          setAiEnrichedPrompts(null);
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                          active
+                            ? 'bg-violet-500/20 border-violet-400 text-white'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold text-zinc-100 leading-tight">
+                          {m.label}
+                        </div>
+                        <div className="text-[9px] text-zinc-400 mt-0.5 leading-snug line-clamp-2">
+                          {m.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Camera Motion & AI Enrich Button */}
+              <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
+                <div className="flex-1 space-y-1.5">
+                  <label className="text-[11px] font-semibold text-zinc-300 block">
+                    Gerakan Kamera (Google Flow / Veo):
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {BROLL_CAMERA_MOTIONS.map((cam) => {
+                      const active = promptCamera === cam.id;
+                      return (
+                        <button
+                          key={cam.id}
+                          type="button"
+                          onClick={() => {
+                            setPromptCamera(cam.id);
+                            setAiEnrichedPrompts(null);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {cam.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleEnrichPromptsWithAI}
+                  disabled={isEnrichingPrompts}
+                  className="px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-violet-500/20 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  {isEnrichingPrompts ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Memperkaya via AI...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Perkaya via AI</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {promptError && (
+                <div className="p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{promptError}</span>
+                </div>
+              )}
+
+              {/* Output 1: Google Flow (Veo) Video Prompt */}
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-cyan-300">
+                      1. Prompt Video — Google Flow (Veo)
+                    </span>
+                    {aiEnrichedPrompts && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 text-[9px] font-bold">
+                        AI ENRICHED
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPromptText(activePrompts.flowVeoPrompt, 'flow')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer ${
+                      copiedField === 'flow'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                    }`}
+                  >
+                    {copiedField === 'flow' ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Tersalin!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Salin Prompt</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  rows={4}
+                  value={activePrompts.flowVeoPrompt}
+                  className="w-full bg-zinc-900/80 border border-zinc-800 rounded-lg p-2.5 text-[11px] text-zinc-200 leading-relaxed resize-none outline-none font-mono"
+                />
+              </div>
+
+              {/* Output 2: Gemini Image / Illustration Prompt */}
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-300">
+                    2. Prompt Gambar / Ilustrasi — Gemini
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPromptText(activePrompts.geminiImagePrompt, 'gemini')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-colors cursor-pointer ${
+                      copiedField === 'gemini'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                    }`}
+                  >
+                    {copiedField === 'gemini' ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Tersalin!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Salin Prompt</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  rows={3}
+                  value={activePrompts.geminiImagePrompt}
+                  className="w-full bg-zinc-900/80 border border-zinc-800 rounded-lg p-2.5 text-[11px] text-zinc-200 leading-relaxed resize-none outline-none font-mono"
+                />
+              </div>
+
+              {/* Output 3: Stock Keywords EN + Visual Tip + Direct Jump to Upload */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-emerald-300">
+                      3. Kata Kunci Stok (Pexels / Pixabay)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPromptText(activePrompts.stockKeywordsEn, 'stock')}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 border cursor-pointer ${
+                        copiedField === 'stock'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                          : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                      }`}
+                    >
+                      {copiedField === 'stock' ? (
+                        <>
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Salin</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-100">
+                    {activePrompts.stockKeywordsEn}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-col justify-between gap-2">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-bold text-zinc-200 block">
+                      Tips Penempatan di Timeline
+                    </span>
+                    <p className="text-[11px] text-zinc-400 leading-snug">
+                      {activePrompts.visualDirectionId}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBrollSourceType('media');
+                      setActiveTab('manual');
+                    }}
+                    className="w-full py-2 px-3 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-300 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Unggah Hasil Video / Gambar di Sini</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : activeTab === 'ai' ? (
             <>
               {/* Quick Presets */}
               <div className="space-y-1.5">
@@ -1207,6 +2018,165 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
 
               {/* RIGHT COLUMN: Scrollable Editing Fields */}
               <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {/* 0. Source Type Switcher: Motion Graphic Templates vs Custom Uploaded Video/Image */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setBrollSourceType('documentary')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    brollSourceType === 'documentary'
+                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/60'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Motion Graphic (11 Gaya)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBrollSourceType('media')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    brollSourceType === 'media'
+                      ? 'bg-violet-500/20 text-violet-200 border border-violet-400/60'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Video / Gambar</span>
+                </button>
+              </div>
+
+              {/* CUSTOM UPLOADED VIDEO / IMAGE B-ROLL PANEL */}
+              {brollSourceType === 'media' ? (
+                <div className="space-y-3.5">
+                  <input
+                    ref={customMediaInputRef}
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,image/*"
+                    onChange={handleCustomMediaUpload}
+                    className="hidden"
+                  />
+                  <div className="p-4 rounded-xl bg-zinc-950 border border-dashed border-zinc-700 hover:border-violet-400/70 transition-colors space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-11 h-11 rounded-xl bg-violet-500/15 border border-violet-500/30 text-violet-300 flex items-center justify-center shrink-0">
+                          {customMediaKind === 'video' ? (
+                            <Film className="w-5 h-5" />
+                          ) : (
+                            <ImagePlus className="w-5 h-5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-zinc-100 truncate">
+                            {customMediaUrl
+                              ? customMediaName || (customMediaKind === 'video' ? 'Video B-Roll Siap' : 'Gambar B-Roll Siap')
+                              : 'Unggah Video (MP4/WebM) atau Gambar (JPG/PNG)'}
+                          </div>
+                          <p className="text-[11px] text-zinc-400">
+                            {customMediaUrl
+                              ? `Tersimpan lokal di browser (${customMediaKind === 'video' ? 'Video Looping' : 'Gambar HD'}) · Siap dipakai di Preview & Ekspor`
+                              : 'Cocok untuk klip hasil Google Flow (Veo), Gemini Image, atau footage stok.'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isUploadingMedia}
+                        onClick={() => customMediaInputRef.current?.click()}
+                        className="px-3.5 py-2 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        {isUploadingMedia ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{customMediaUrl ? 'Ganti File' : 'Pilih File'}</span>
+                      </button>
+                    </div>
+
+                    {customMediaError && (
+                      <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-[11px] text-rose-200 flex items-center gap-2">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span>{customMediaError}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Clip Title, Timing & Mode */}
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-zinc-300">
+                      Nama Klip di Timeline
+                    </label>
+                    <input
+                      type="text"
+                      value={headline}
+                      onChange={(e) => setHeadline(e.target.value)}
+                      placeholder="Contoh: B-Roll Flow Kopi Sinematik"
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none focus:border-cyan-400"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1.5">
+                      <label className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-cyan-400" />
+                        Mulai & Durasi (detik)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={Math.max(1, duration)}
+                          step={0.5}
+                          value={startSec}
+                          onChange={(e) => setStartSec(parseFloat(e.target.value) || 0)}
+                          className="w-1/2 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-zinc-100 font-mono"
+                        />
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={Math.max(15, duration)}
+                          step={0.5}
+                          value={clipDuration}
+                          onChange={(e) => setClipDuration(parseFloat(e.target.value) || 3.5)}
+                          className="w-1/2 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-zinc-100 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1.5">
+                      <label className="text-[11px] font-semibold text-zinc-400 block">
+                        Mode Penempatan B-Roll
+                      </label>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setDisplayMode('cutaway')}
+                          className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            displayMode === 'cutaway'
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          Cutaway Penuh
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDisplayMode('overlay')}
+                          className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                            displayMode === 'overlay'
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          Overlay Mengambang
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
               {/* 1. Template Picker */}
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-zinc-300 block">
@@ -1323,7 +2293,81 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                   </div>
                 </div>
               </div>
+                </>
+              )}
 
+              {/* FLEXIBLE FLOATING OVERLAY (PIP) CONTROLS — Shared for Motion Graphic & Uploaded Media */}
+              {displayMode === 'overlay' && (
+                <div className="p-3.5 rounded-xl bg-cyan-950/20 border border-cyan-500/35 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5" />
+                      Pengaturan Overlay Mengambang (PIP)
+                    </span>
+                    <span className="text-[10px] font-mono text-zinc-400">
+                      {Math.round(overlayScale * 100)}% · Opasitas {Math.round(overlayOpacity * 100)}%
+                    </span>
+                  </div>
+
+                  {/* 6 Position Selector */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {OVERLAY_POSITIONS.map((pos) => (
+                      <button
+                        key={pos.id}
+                        type="button"
+                        onClick={() => setOverlayPosition(pos.id)}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                          overlayPosition === pos.id
+                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {pos.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Scale & Opacity Sliders */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-300">
+                        <span>Skala Kartu / PIP</span>
+                        <span className="font-mono text-cyan-300">{Math.round(overlayScale * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.35}
+                        max={0.88}
+                        step={0.01}
+                        value={overlayScale}
+                        onChange={(e) => setOverlayScale(parseFloat(e.target.value))}
+                        aria-label="Skala Overlay Mengambang"
+                        className="w-full accent-cyan-400 h-1.5 cursor-pointer"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-300">
+                        <span>Opasitas Overlay</span>
+                        <span className="font-mono text-cyan-300">{Math.round(overlayOpacity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={1}
+                        step={0.05}
+                        value={overlayOpacity}
+                        onChange={(e) => setOverlayOpacity(parseFloat(e.target.value))}
+                        aria-label="Opasitas Overlay Mengambang"
+                        className="w-full accent-cyan-400 h-1.5 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Motion Graphic Text & Template-Specific Fields */}
+              {brollSourceType === 'documentary' && (
+                <>
               {/* 3. Shared Headline, Subheadline & Stamp */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2 space-y-1">
@@ -1332,6 +2376,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                       ? 'Kata Kunci Pencarian (Efek Ketik)'
                       : template === 'quote-tweet'
                       ? 'Isi Postingan / Kutipan Utama'
+                      : template === 'kinetic-quote'
+                      ? 'Kalimat Kutipan Kinetik'
                       : template === 'chat-bubble'
                       ? 'Judul Klip (Label di Timeline)'
                       : template === 'checklist-steps'
@@ -1874,6 +2920,118 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                     <span>{uploadedImageUrl ? 'Ganti Foto' : 'Pilih Foto'}</span>
                   </button>
                 </div>
+              )}
+
+              {template === 'dashboard-mockup' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">URL / Domain Jendela App</label>
+                      <input
+                        type="text"
+                        value={dashboardDomain}
+                        onChange={(e) => setDashboardDomain(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Label Metrik Utama</label>
+                      <input
+                        type="text"
+                        value={dashboardMetricLabel}
+                        onChange={(e) => setDashboardMetricLabel(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-sky-300 font-semibold">Angka Utama</label>
+                      <input
+                        type="text"
+                        value={dashboardMetricValue}
+                        onChange={(e) => setDashboardMetricValue(e.target.value)}
+                        className="w-full bg-zinc-900 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-xs font-bold text-sky-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Badge Delta</label>
+                      <input
+                        type="text"
+                        value={dashboardDelta}
+                        onChange={(e) => setDashboardDelta(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Status Tren</label>
+                      <button
+                        type="button"
+                        onClick={() => setIsPositiveTrend((v) => !v)}
+                        className={`w-full py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                          isPositiveTrend
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                        }`}
+                      >
+                        {isPositiveTrend ? '▲ Naik' : '▼ Turun'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      3 Kartu KPI Bawah (format Label:Nilai dipisah koma)
+                    </label>
+                    <input
+                      type="text"
+                      value={dashboardKpisRaw}
+                      onChange={(e) => setDashboardKpisRaw(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      Data Kurva Sparkline (format Label:Angka dipisah koma)
+                    </label>
+                    <input
+                      type="text"
+                      value={chartDataInput}
+                      onChange={(e) => setChartDataInput(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {template === 'kinetic-quote' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Label Atas (Kicker)</label>
+                      <input
+                        type="text"
+                        value={sourceName}
+                        onChange={(e) => setSourceName(e.target.value)}
+                        placeholder="INSIGHT UTAMA"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-amber-300 font-semibold">
+                        Kata / Frasa yang Disapu Stabilo
+                      </label>
+                      <input
+                        type="text"
+                        value={highlightPhrase}
+                        onChange={(e) => setHighlightPhrase(e.target.value)}
+                        placeholder="mengalahkan kerja keras"
+                        className="w-full bg-zinc-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-amber-200"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+                </>
               )}
 
               <div className="flex items-center gap-2 pt-1">

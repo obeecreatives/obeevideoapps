@@ -42,7 +42,24 @@ export type DocumentaryBrollTemplate =
   | 'chat-bubble'
   | 'quote-tweet'
   | 'search-bar'
-  | 'checklist-steps';
+  | 'checklist-steps'
+  | 'dashboard-mockup'
+  | 'kinetic-quote';
+
+export type BrollOverlayPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'center'
+  | 'bottom-left'
+  | 'bottom-right';
+
+export interface BrollOverlayLayout {
+  mode: 'cutaway' | 'overlay';
+  position: BrollOverlayPosition;
+  scale: number; // 0.35 - 0.88
+  opacity: number; // 0.25 - 1.0
+}
 
 export interface DocumentaryChartPoint {
   label: string;
@@ -106,10 +123,18 @@ export interface DocumentaryBrollConfig {
   // Checklist / Key Points fields
   checklistMode?: 'check' | 'warning';
   checklistItems?: string[];
+  // Dashboard Mockup UI fields
+  dashboardDomain?: string;
+  dashboardMetricValue?: string;
+  dashboardMetricLabel?: string;
+  dashboardDelta?: string;
+  dashboardKpis?: Array<{ label: string; value: string }>;
 }
 
 export interface BrollItem {
   id: string;
+  mediaId?: string;
+  mediaFileName?: string;
   title: string;
   type: 'video' | 'image' | 'procedural' | 'documentary';
   url: string;
@@ -118,6 +143,8 @@ export interface BrollItem {
   category: string;
   opacity: number;
   blendMode: 'source-over' | 'screen' | 'multiply' | 'overlay';
+  overlayLayout?: BrollOverlayLayout;
+  stockSearchQueryEn?: string;
   motionGraphic?: DocumentaryBrollConfig;
 }
 

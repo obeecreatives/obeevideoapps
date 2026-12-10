@@ -1,4 +1,4 @@
-import { DocumentaryBrollConfig } from '../types/editor';
+import { BrollOverlayLayout, DocumentaryBrollConfig } from '../types/editor';
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -192,6 +192,95 @@ function getSafeShadowBlur(px: number): number {
   return _activeLightweightPreview ? 0 : px;
 }
 
+export interface BrollRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Shared floating overlay geometry calculator used by Canvas playback, HD Export,
+ * and the B-Roll Studio live preview player.
+ */
+export function computeBrollOverlayRect(
+  width: number,
+  height: number,
+  layout: BrollOverlayLayout,
+  mediaAspect?: number
+): BrollRect {
+  const isPortrait = height > width * 1.05;
+  const clampedScale = Math.max(0.35, Math.min(0.88, Number(layout.scale) || (isPortrait ? 0.78 : 0.62)));
+
+  const marginX = Math.round(width * 0.045);
+  const topMargin = Math.round(height * (isPortrait ? 0.065 : 0.055));
+  // Leave breathing room at bottom for subtitles
+  const bottomMargin = Math.round(height * (isPortrait ? 0.14 : 0.095));
+
+  const maxW = Math.max(120, width - marginX * 2);
+  const maxH = Math.max(100, height - topMargin - bottomMargin);
+
+  let boxW: number;
+  let boxH: number;
+
+  if (mediaAspect && Number.isFinite(mediaAspect) && mediaAspect > 0.2) {
+    boxW = maxW * clampedScale;
+    boxH = boxW / mediaAspect;
+    if (boxH > maxH * clampedScale) {
+      boxH = maxH * clampedScale;
+      boxW = boxH * mediaAspect;
+    }
+    // Keep within safe bounds
+    if (boxW > maxW) {
+      boxW = maxW;
+      boxH = boxW / mediaAspect;
+    }
+    if (boxH > maxH) {
+      boxH = maxH;
+      boxW = boxH * mediaAspect;
+    }
+  } else {
+    // Documentary motion graphic card aspect
+    boxW = maxW * clampedScale;
+    const targetCardAspect = isPortrait ? 1.18 : 1.56;
+    boxH = Math.min(maxH * Math.min(0.95, clampedScale + 0.12), boxW / targetCardAspect);
+    boxH = Math.max(Math.min(maxH, isPortrait ? height * 0.24 : height * 0.34), boxH);
+  }
+
+  let x = (width - boxW) / 2;
+  let y = topMargin + (maxH - boxH) * 0.44;
+
+  switch (layout.position) {
+    case 'top-left':
+      x = marginX;
+      y = topMargin;
+      break;
+    case 'top-center':
+      x = (width - boxW) / 2;
+      y = topMargin;
+      break;
+    case 'top-right':
+      x = width - marginX - boxW;
+      y = topMargin;
+      break;
+    case 'bottom-left':
+      x = marginX;
+      y = height - bottomMargin - boxH;
+      break;
+    case 'bottom-right':
+      x = width - marginX - boxW;
+      y = height - bottomMargin - boxH;
+      break;
+    case 'center':
+    default:
+      x = (width - boxW) / 2;
+      y = topMargin + (maxH - boxH) * 0.44;
+      break;
+  }
+
+  return { x, y, w: boxW, h: boxH };
+}
+
 /**
  * Renders a Raymond Chin / Documentary Motion Graphics B-Roll at 60 FPS.
  */
@@ -203,37 +292,58 @@ export function renderDocumentaryBroll(
   width: number,
   height: number,
   customImage?: HTMLImageElement | null,
-  lightweightPreview = false
+  lightweightPreview = false,
+  overlayLayout?: BrollOverlayLayout
 ): void {
   _activeLightweightPreview = lightweightPreview;
   const safeDur = Math.max(1, duration);
   const progress = clamp01(localTime / safeDur);
-  const isOverlay = config.displayMode === 'overlay';
+  const isOverlay = overlayLayout ? overlayLayout.mode === 'overlay' : config.displayMode === 'overlay';
   const accent = config.accentColor || '#facc15';
-  const unit = Math.min(width, height);
   const isPortrait = height > width * 1.05;
 
   // Smooth fade-in and subtle fade-out
   const fadeIn = easeOutCubic(localTime / 0.28);
   const fadeOut = clamp01((safeDur - localTime) / 0.25);
-  const masterAlpha = Math.min(fadeIn, fadeOut);
+  const overlayOpacity =
+    isOverlay && overlayLayout ? Math.max(0.25, Math.min(1, Number(overlayLayout.opacity) || 1)) : 1;
+  const masterAlpha = Math.min(fadeIn, fadeOut) * overlayOpacity;
 
   ctx.save();
   ctx.globalAlpha = masterAlpha;
 
-  drawDocumentaryBackdrop(ctx, width, height, accent, localTime, isOverlay, lightweightPreview);
+  // When floating overlay uses explicit corner/PIP layout, keep talking-head background unobstructed
+  const hasCustomFloatingLayout = Boolean(isOverlay && overlayLayout);
+  if (!hasCustomFloatingLayout) {
+    drawDocumentaryBackdrop(ctx, width, height, accent, localTime, isOverlay, lightweightPreview);
+  }
 
-  // Subtle slow documentary camera zoom (Ken Burns feel)
-  const camScale = 1 + progress * 0.035;
-  ctx.translate(width / 2, height / 2);
-  ctx.scale(camScale, camScale);
-  ctx.translate(-width / 2, -height / 2);
+  // Safe zone geometry
+  let cardX: number;
+  let cardY: number;
+  let safeW: number;
+  let safeH: number;
 
-  // Safe vertical zone (leaves room at bottom for subtitles)
-  const safeW = width * (isOverlay ? (isPortrait ? 0.86 : 0.72) : isPortrait ? 0.88 : 0.8);
-  const safeH = height * (isOverlay ? (isPortrait ? 0.5 : 0.62) : isPortrait ? 0.64 : 0.68);
-  const cardX = (width - safeW) / 2;
-  const cardY = (height - safeH) * (isPortrait ? 0.36 : 0.4);
+  if (hasCustomFloatingLayout && overlayLayout) {
+    const rect = computeBrollOverlayRect(width, height, overlayLayout);
+    cardX = rect.x;
+    cardY = rect.y;
+    safeW = rect.w;
+    safeH = rect.h;
+  } else {
+    // Subtle slow documentary camera zoom (Ken Burns feel)
+    const camScale = 1 + progress * 0.035;
+    ctx.translate(width / 2, height / 2);
+    ctx.scale(camScale, camScale);
+    ctx.translate(-width / 2, -height / 2);
+
+    safeW = width * (isOverlay ? (isPortrait ? 0.86 : 0.72) : isPortrait ? 0.88 : 0.8);
+    safeH = height * (isOverlay ? (isPortrait ? 0.5 : 0.62) : isPortrait ? 0.64 : 0.68);
+    cardX = (width - safeW) / 2;
+    cardY = (height - safeH) * (isPortrait ? 0.36 : 0.4);
+  }
+
+  const unit = hasCustomFloatingLayout ? Math.min(safeW, safeH) * 1.12 : Math.min(width, height);
 
   switch (config.template) {
     case 'newspaper-highlight':
@@ -364,6 +474,35 @@ export function renderDocumentaryBroll(
         accent,
         localTime,
         safeDur
+      );
+      break;
+    case 'dashboard-mockup':
+      renderDashboardMockup(
+        ctx,
+        config,
+        cardX,
+        cardY,
+        safeW,
+        safeH,
+        unit,
+        accent,
+        localTime,
+        safeDur
+      );
+      break;
+    case 'kinetic-quote':
+      renderKineticQuote(
+        ctx,
+        config,
+        cardX,
+        cardY,
+        safeW,
+        safeH,
+        unit,
+        accent,
+        localTime,
+        safeDur,
+        isOverlay
       );
       break;
   }
@@ -2246,4 +2385,490 @@ function renderChecklistSteps(
 
   ctx.restore();
 }
+
+/**
+ * TEMPLATE 10: Mockup Dashboard Analitik UI (SaaS browser chrome + Hero KPI + Live Sparkline + KPI Row)
+ */
+function renderDashboardMockup(
+  ctx: CanvasRenderingContext2D,
+  config: DocumentaryBrollConfig,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  unit: number,
+  accent: string,
+  localTime: number,
+  _duration: number
+) {
+  const enterT = easeOutBack(localTime / 0.42);
+  const isPositive = config.isPositiveTrend !== false;
+  const trendColor = isPositive ? '#4ade80' : '#f43f5e';
+  const points =
+    config.dataPoints && config.dataPoints.length >= 2
+      ? config.dataPoints
+      : [
+          { label: 'W1', value: 40 },
+          { label: 'W2', value: 58 },
+          { label: 'W3', value: 74 },
+          { label: 'W4', value: 110 },
+          { label: 'W5', value: 148 },
+        ];
+  const kpis = (
+    config.dashboardKpis && config.dashboardKpis.length > 0
+      ? config.dashboardKpis
+      : [
+          { label: 'Conversion', value: '6.8%' },
+          { label: 'Retention', value: '54%' },
+          { label: 'Net Margin', value: '27.5%' },
+        ]
+  ).slice(0, 3);
+
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2 + (1 - enterT) * 26);
+  ctx.scale(0.94 + 0.06 * enterT, 0.94 + 0.06 * enterT);
+
+  // Outer SaaS dark glass window
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+  ctx.shadowBlur = getSafeShadowBlur(30);
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = 'rgba(10, 15, 28, 0.96)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-w / 2, -h / 2, w, h, 18);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Clip window contents
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(-w / 2, -h / 2, w, h, 18);
+  ctx.clip();
+
+  const chromeH = Math.max(30, Math.round(h * 0.11));
+  const pad = Math.max(12, Math.round(Math.min(w, h) * 0.055));
+
+  // Browser / App Chrome Header
+  ctx.fillStyle = 'rgba(19, 27, 45, 0.98)';
+  ctx.fillRect(-w / 2, -h / 2, w, chromeH);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.fillRect(-w / 2, -h / 2 + chromeH - 1, w, 1);
+
+  // Traffic light dots
+  const dotR = Math.max(3.5, Math.min(5.5, chromeH * 0.14));
+  const dotColors = ['#ef4444', '#f59e0b', '#22c55e'];
+  dotColors.forEach((col, i) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(-w / 2 + pad + i * (dotR * 3.1), -h / 2 + chromeH / 2, dotR, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Domain pill in center of header
+  const domainText = (config.dashboardDomain || 'app.analytics.io/revenue').slice(0, 34);
+  const domFs = Math.max(9, Math.round(chromeH * 0.34));
+  ctx.font = `600 ${domFs}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  const domW = Math.min(w * 0.48, ctx.measureText(domainText).width + 24);
+  const domH = Math.max(18, chromeH * 0.62);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(-domW / 2, -h / 2 + (chromeH - domH) / 2, domW, domH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(domainText, 0, -h / 2 + chromeH / 2 + 0.5);
+
+  // Live indicator on right of header
+  const pulseAlpha = 0.55 + 0.45 * Math.sin(localTime * 6);
+  ctx.fillStyle = `rgba(74, 222, 128, ${pulseAlpha})`;
+  ctx.beginPath();
+  ctx.arc(w / 2 - pad - 4, -h / 2 + chromeH / 2, dotR * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hero Metric Row
+  const contentTop = -h / 2 + chromeH + pad * 0.85;
+  const innerX = -w / 2 + pad;
+  const innerW = w - pad * 2;
+
+  const labelFs = Math.max(10, Math.round(Math.min(w * 0.028, h * 0.044)));
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `700 ${labelFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(
+    (config.dashboardMetricLabel || config.headline || 'Net Revenue Bulanan').slice(0, 38),
+    innerX,
+    contentTop
+  );
+
+  const metricFs = Math.max(20, Math.round(Math.min(w * 0.072, h * 0.13)));
+  const metricY = contentTop + labelFs + 5;
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = `900 ${metricFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  const metricText = (config.dashboardMetricValue || 'Rp 1,42M').slice(0, 18);
+  ctx.fillText(metricText, innerX, metricY);
+
+  // Delta badge next to metric
+  const deltaText = `${isPositive ? '▲' : '▼'} ${(config.dashboardDelta || '+38.4%').replace(/^[▲▼]\s*/, '')}`;
+  const deltaFs = Math.max(10, Math.round(metricFs * 0.42));
+  ctx.font = `800 ${deltaFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  const deltaW = ctx.measureText(deltaText).width + 16;
+  const deltaH = deltaFs + 10;
+  const deltaPop = easeOutBack((localTime - 0.32) / 0.32);
+  if (deltaPop > 0.01) {
+    const dx = w / 2 - pad - deltaW;
+    const dy = metricY + Math.max(0, (metricFs - deltaH) * 0.45);
+    ctx.save();
+    ctx.translate(dx + deltaW / 2, dy + deltaH / 2);
+    ctx.scale(deltaPop, deltaPop);
+    ctx.fillStyle = `${trendColor}24`;
+    ctx.strokeStyle = `${trendColor}aa`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-deltaW / 2, -deltaH / 2, deltaW, deltaH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = trendColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(deltaText, 0, 0.5);
+    ctx.restore();
+  }
+
+  // Bottom KPI row dimensions
+  const kpiRowH = Math.max(44, Math.round(h * 0.2));
+  const kpiRowY = h / 2 - pad - kpiRowH;
+
+  // Sparkline / Area Chart Panel between metric and KPI cards
+  const chartY = metricY + metricFs + Math.max(10, pad * 0.65);
+  const chartH = Math.max(54, kpiRowY - chartY - Math.max(10, pad * 0.65));
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(innerX, chartY, innerW, chartH, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  // Horizontal subtle gridlines inside sparkline box
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+  ctx.lineWidth = 1;
+  for (let g = 1; g <= 3; g++) {
+    const gy = chartY + (chartH / 4) * g;
+    ctx.beginPath();
+    ctx.moveTo(innerX + 10, gy);
+    ctx.lineTo(innerX + innerW - 10, gy);
+    ctx.stroke();
+  }
+
+  // Compute chart points
+  const chartPadX = 16;
+  const chartPadY = 14;
+  const plotX = innerX + chartPadX;
+  const plotY = chartY + chartPadY;
+  const plotW = Math.max(40, innerW - chartPadX * 2);
+  const plotH = Math.max(24, chartH - chartPadY * 2);
+
+  const vals = points.map((p) => Number(p.value) || 0);
+  const minV = Math.min(...vals) * 0.85;
+  const maxV = Math.max(...vals, 1) * 1.1;
+  const rng = Math.max(1, maxV - minV);
+  const revealT = easeOutCubic((localTime - 0.18) / 1.05);
+
+  const coords = points.map((pt, idx) => ({
+    x: plotX + (idx / Math.max(1, points.length - 1)) * plotW,
+    y: plotY + plotH - ((pt.value - minV) / rng) * plotH,
+  }));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotX - 4, chartY, (plotW + 8) * revealT, chartH);
+  ctx.clip();
+
+  const areaGrad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
+  areaGrad.addColorStop(0, `${accent}52`);
+  areaGrad.addColorStop(1, `${accent}00`);
+
+  ctx.beginPath();
+  ctx.moveTo(coords[0].x, plotY + plotH);
+  coords.forEach((c) => ctx.lineTo(c.x, c.y));
+  ctx.lineTo(coords[coords.length - 1].x, plotY + plotH);
+  ctx.closePath();
+  ctx.fillStyle = areaGrad;
+  ctx.fill();
+
+  ctx.beginPath();
+  coords.forEach((c, i) => {
+    if (i === 0) ctx.moveTo(c.x, c.y);
+    else ctx.lineTo(c.x, c.y);
+  });
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = Math.max(2.5, unit * 0.0055);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.shadowColor = accent;
+  ctx.shadowBlur = getSafeShadowBlur(12);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Pulsing live dot on last node
+  const lastC = coords[coords.length - 1];
+  ctx.fillStyle = '#090b10';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(lastC.x, lastC.y, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Bottom 3 KPI mini-cards
+  const kpiGap = Math.max(8, Math.round(innerW * 0.025));
+  const kpiW = (innerW - kpiGap * (kpis.length - 1)) / kpis.length;
+  const kpiLblFs = Math.max(9, Math.round(Math.min(kpiW * 0.095, kpiRowH * 0.24)));
+  const kpiValFs = Math.max(12, Math.round(Math.min(kpiW * 0.16, kpiRowH * 0.42)));
+
+  kpis.forEach((kpi, idx) => {
+    const kt = easeOutCubic((localTime - (0.35 + idx * 0.14)) / 0.35);
+    if (kt <= 0.01) return;
+    const kx = innerX + idx * (kpiW + kpiGap);
+    ctx.save();
+    ctx.globalAlpha = kt;
+    ctx.translate(0, (1 - kt) * 10);
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    ctx.strokeStyle = idx === kpis.length - 1 ? `${accent}66` : 'rgba(148, 163, 184, 0.14)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(kx, kpiRowY, kpiW, kpiRowH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 ${kpiLblFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.fillText(kpi.label.slice(0, 18), kx + 10, kpiRowY + Math.max(6, kpiRowH * 0.14));
+
+    ctx.fillStyle = idx === kpis.length - 1 ? accent : '#f8fafc';
+    ctx.font = `800 ${kpiValFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+    ctx.fillText(
+      kpi.value.slice(0, 14),
+      kx + 10,
+      kpiRowY + Math.max(6, kpiRowH * 0.14) + kpiLblFs + 4
+    );
+    ctx.restore();
+  });
+
+  ctx.restore(); // end clip
+
+  if (config.stampText) {
+    drawStamp(
+      ctx,
+      config.stampText,
+      w / 2 - Math.min(w * 0.16, 74),
+      -h / 2 + chromeH + 34,
+      unit,
+      accent,
+      localTime,
+      0.85
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * TEMPLATE 11: Tipografi Kinetik / Kutipan Editorial dengan Sapuan Stabilo Dinamis
+ */
+function renderKineticQuote(
+  ctx: CanvasRenderingContext2D,
+  config: DocumentaryBrollConfig,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  unit: number,
+  accent: string,
+  localTime: number,
+  _duration: number,
+  isOverlay: boolean
+) {
+  const enterT = easeOutCubic(localTime / 0.36);
+
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2 + (1 - enterT) * 22);
+  ctx.scale(0.95 + 0.05 * enterT, 0.95 + 0.05 * enterT);
+
+  const pad = Math.max(16, Math.round(Math.min(w, h) * 0.085));
+
+  // Lightweight frosted dark editorial container so typography pops cleanly over any footage
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+  ctx.shadowBlur = getSafeShadowBlur(26);
+  ctx.shadowOffsetY = 10;
+  ctx.fillStyle = isOverlay ? 'rgba(9, 12, 20, 0.84)' : 'rgba(13, 18, 30, 0.92)';
+  ctx.strokeStyle = `${accent}66`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-w / 2, -h / 2, w, h, 18);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Animated vertical accent spine on the left
+  const spineH = (h - pad * 2) * easeOutCubic((localTime - 0.05) / 0.45);
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.roundRect(-w / 2 + pad * 0.65, -h / 2 + pad, 5, Math.max(8, spineH), 3);
+  ctx.fill();
+
+  const textX = -w / 2 + pad * 0.65 + 22;
+  const textMaxW = w - pad * 1.65 - 22;
+
+  // Kicker label pill
+  const kicker = (config.sourceName || 'INSIGHT UTAMA').toUpperCase().slice(0, 28);
+  const kickFs = Math.max(10, Math.round(Math.min(w * 0.026, h * 0.048)));
+  ctx.font = `800 ${kickFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  const kickW = ctx.measureText(kicker).width + 18;
+  const kickH = kickFs + 10;
+  const kickY = -h / 2 + pad;
+
+  ctx.fillStyle = `${accent}24`;
+  ctx.beginPath();
+  ctx.roundRect(textX, kickY, kickW, kickH, 6);
+  ctx.fill();
+
+  ctx.fillStyle = accent;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(kicker, textX + 9, kickY + kickH / 2 + 0.5);
+
+  // Main Kinetic Quote Typography with animated glowing highlighter block sweep
+  const quoteText = (config.headline || 'Sistem yang rapi mengalahkan kerja keras tanpa arah.').trim();
+  const quoteFs = Math.max(18, Math.round(Math.min(w * 0.056, h * 0.115)));
+  const quoteLineH = quoteFs * 1.32;
+  ctx.font = `900 ${quoteFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+  const lines = wrapLines(ctx, quoteText, textMaxW, 4);
+
+  const highlightPhrase = (config.highlightPhrase || '').trim().toLowerCase();
+  const quoteStartY = kickY + kickH + Math.max(14, h * 0.065);
+
+  lines.forEach((line, idx) => {
+    const lineT = easeOutCubic((localTime - (0.1 + idx * 0.12)) / 0.32);
+    if (lineT <= 0.01) return;
+    const ly = quoteStartY + idx * quoteLineH;
+
+    ctx.save();
+    ctx.globalAlpha = lineT;
+    ctx.translate(0, (1 - lineT) * 14);
+
+    // Check if highlightPhrase (or a meaningful word from it) appears in this line
+    let hlStartIdx = -1;
+    let hlLen = 0;
+    const lowerLine = line.toLowerCase();
+    if (highlightPhrase) {
+      const exactPos = lowerLine.indexOf(highlightPhrase);
+      if (exactPos >= 0) {
+        hlStartIdx = exactPos;
+        hlLen = highlightPhrase.length;
+      } else {
+        // Match contiguous words from highlightPhrase that exist on this line
+        const hlWords = highlightPhrase.split(/\s+/).filter((w) => w.length >= 3);
+        for (const hw of hlWords) {
+          const pos = lowerLine.indexOf(hw);
+          if (pos >= 0) {
+            hlStartIdx = pos;
+            hlLen = hw.length;
+            break;
+          }
+        }
+      }
+    }
+
+    const sweepT = easeOutCubic((localTime - (0.36 + idx * 0.18)) / 0.38);
+
+    if (hlStartIdx >= 0 && hlLen > 0) {
+      const beforeStr = line.slice(0, hlStartIdx);
+      const matchStr = line.slice(hlStartIdx, hlStartIdx + hlLen);
+      const afterStr = line.slice(hlStartIdx + hlLen);
+
+      const beforeW = ctx.measureText(beforeStr).width;
+      const matchW = ctx.measureText(matchStr).width;
+
+      // Animated marker block behind highlighted phrase
+      if (sweepT > 0.01) {
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.roundRect(
+          textX + beforeW - 5,
+          ly - 3,
+          (matchW + 10) * sweepT,
+          quoteFs * 1.18,
+          6
+        );
+        ctx.fill();
+      }
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#f8fafc';
+      if (beforeStr) ctx.fillText(beforeStr, textX, ly);
+      ctx.fillStyle = sweepT > 0.35 ? '#090b10' : accent;
+      ctx.fillText(matchStr, textX + beforeW, ly);
+      ctx.fillStyle = '#f8fafc';
+      if (afterStr) ctx.fillText(afterStr, textX + beforeW + matchW, ly);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(line, textX, ly);
+    }
+
+    ctx.restore();
+  });
+
+  // Optional subheadline footer note
+  if (config.subheadline) {
+    const subT = easeOutCubic((localTime - 0.55) / 0.35);
+    if (subT > 0.01) {
+      const subFs = Math.max(11, Math.round(quoteFs * 0.48));
+      const subY = Math.min(h / 2 - pad - subFs, quoteStartY + lines.length * quoteLineH + 12);
+      ctx.save();
+      ctx.globalAlpha = subT;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `600 ${subFs}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(config.subheadline.slice(0, 68), textX, subY);
+      ctx.restore();
+    }
+  }
+
+  if (config.stampText) {
+    drawStamp(
+      ctx,
+      config.stampText,
+      w / 2 - Math.min(w * 0.18, 86),
+      -h / 2 + Math.min(h * 0.2, 46),
+      unit,
+      accent,
+      localTime,
+      0.8
+    );
+  }
+
+  ctx.restore();
+}
+
 

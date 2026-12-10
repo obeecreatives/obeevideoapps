@@ -727,12 +727,14 @@ Kembalikan HANYA JSON valid dengan format persis seperti ini (JANGAN tambah teks
 
 ATURAN:
 - Hasilkan tepat ${count} objek di dalam array "clips".
-- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs", "chat-bubble", "quote-tweet", "search-bar", "checklist-steps".
+- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs", "chat-bubble", "quote-tweet", "search-bar", "checklist-steps", "dashboard-mockup", "kinetic-quote".
 - Untuk "timeline-vs" boleh pakai "timelineMode": "timeline" dengan "timelineItems": [{"label":"2022","title":"Fase 1","desc":"Singkat maks 5 kata"}, ...3 item] ATAU "vs".
 - Untuk "chat-bubble" isi: "chatContactName", "chatStatus" ("Online"), "chatMessages": [{"sender":"left"|"right","text":"pesan singkat","time":"09:41"}, ...2-3 item].
 - Untuk "quote-tweet" isi: "headline" (isi tweet maks 18 kata), "highlightPhrase" (frasa kunci), "socialAuthor", "socialHandle" ("@handle"), "socialLikes" ("18,4K"), "socialReposts" ("3,1K"), "socialReplies" ("640").
 - Untuk "search-bar" isi: "headline" (kata kunci pencarian), "subheadline" (ringkasan jawaban instan), "searchSuggestions": [3 saran pencarian].
 - Untuk "checklist-steps" isi: "headline", "checklistMode": "check"|"warning", "checklistItems": [3-4 poin singkat].
+- Untuk "dashboard-mockup" isi: "dashboardDomain" ("app.analytics.io/revenue"), "dashboardMetricLabel", "dashboardMetricValue" ("Rp 1,4M"), "dashboardDelta" ("+38%"), "isPositiveTrend": true|false, "dashboardKpis": [{"label":"Margin","value":"26%"}, ...3 item], "dataPoints": [5 titik].
+- Untuk "kinetic-quote" isi: "sourceName" ("INSIGHT UTAMA"), "headline" (kutipan tajam maks 14 kata), "highlightPhrase" (2-4 kata kunci persis dari headline), "subheadline" (catatan singkat).
 - Warna accentColor pilih dari: "#facc15", "#4ade80", "#f43f5e", "#38bdf8".
 - Semua teks HARUS ringkas, padat, dan dalam Bahasa Indonesia.`;
 
@@ -741,7 +743,7 @@ ATURAN:
       maxOutputTokens: 2048,
     };
 
-    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     let parsed: any = null;
     let lastGenErr: any = null;
 
@@ -813,6 +815,8 @@ ATURAN:
       'quote-tweet',
       'search-bar',
       'checklist-steps',
+      'dashboard-mockup',
+      'kinetic-quote',
     ]);
 
     const slotDuration = totalDur / rawClips.length;
@@ -823,7 +827,7 @@ ATURAN:
       const adjustedDur = Number(Math.min(clipDur, Math.max(2.0, totalDur - startSec)).toFixed(2));
       const template = validTemplates.has(c.template)
         ? c.template
-        : (['newspaper-highlight', 'chart-trend', 'big-counter', 'timeline-vs', 'chat-bubble', 'quote-tweet', 'search-bar', 'checklist-steps'][idx % 8]);
+        : (['newspaper-highlight', 'chart-trend', 'big-counter', 'timeline-vs', 'chat-bubble', 'quote-tweet', 'search-bar', 'checklist-steps', 'dashboard-mockup', 'kinetic-quote'][idx % 10]);
 
       return {
         id: `doc-broll-${Date.now()}-${idx}`,
@@ -871,6 +875,11 @@ ATURAN:
           searchSuggestions: Array.isArray(c.searchSuggestions) ? c.searchSuggestions.slice(0, 3) : [],
           checklistMode: c.checklistMode === 'warning' ? 'warning' : 'check',
           checklistItems: Array.isArray(c.checklistItems) ? c.checklistItems.slice(0, 4) : [],
+          dashboardDomain: c.dashboardDomain || 'app.analytics.io/revenue',
+          dashboardMetricLabel: c.dashboardMetricLabel || c.headline || 'Net Revenue',
+          dashboardMetricValue: c.dashboardMetricValue || 'Rp 1,4M',
+          dashboardDelta: c.dashboardDelta || '+38%',
+          dashboardKpis: Array.isArray(c.dashboardKpis) ? c.dashboardKpis.slice(0, 3) : [],
         },
       };
     });
@@ -1063,6 +1072,122 @@ app.post('/api/ai/auto-caption-audio', async (req: Request, res: Response) => {
         ? 'Server AI transkripsi sedang padat sementara (503). Coba klik ulang beberapa detik lagi.'
         : err?.message || 'Gagal mentranskripsi suara video menjadi subtitle.';
     return res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+  }
+});
+
+// Enriched Google Flow (Veo) Video Prompt & Gemini Image Prompt Generator for B-Roll clips
+app.post('/api/ai/broll-prompts', async (req: Request, res: Response) => {
+  try {
+    const {
+      topic = '',
+      headline = '',
+      subheadline = '',
+      customVisualNote = '',
+      mood = 'cinematic_dark',
+      cameraMotion = 'dolly_in',
+      aspectRatio = '9:16',
+      durationSec = 4,
+      displayMode = 'cutaway',
+    } = req.body || {};
+
+    const contextText = String(headline || topic || customVisualNote || '').trim();
+    if (!contextText) {
+      return res.status(400).json({
+        error: 'Masukkan topik, judul klip, atau arahan visual terlebih dahulu.',
+      });
+    }
+
+    const ai = createAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY belum tersedia di server.',
+      });
+    }
+
+    const durSec = Math.max(2, Math.min(8, Math.round(Number(durationSec) || 4)));
+    const promptRequest = `You are a senior documentary cinematographer and prompt engineer for Google Flow (Veo) video generation and Gemini image generation.
+
+Turn the following Indonesian/English B-Roll brief into production-ready prompts:
+- Topic / Clip Title: ${String(topic || '').slice(0, 160)}
+- Headline / Key Point: ${String(headline || '').slice(0, 220)}
+- Subheadline / Extra Detail: ${String(subheadline || '').slice(0, 220)}
+- Creator Visual Direction: ${String(customVisualNote || '').slice(0, 260)}
+- Visual Mood Preset: ${String(mood)}
+- Camera Motion: ${String(cameraMotion)}
+- Aspect Ratio: ${String(aspectRatio)}
+- Target Clip Duration: ${durSec} seconds
+- Placement Mode: ${displayMode === 'overlay' ? 'Floating PIP overlay over talking-head video' : 'Full-screen cutaway B-Roll'}
+
+Return ONLY valid JSON matching this exact shape:
+{
+  "flowVeoPrompt": "Rich English video generation prompt for Google Flow (Veo), 45-75 words, specifying concrete tangible visual metaphor (not generic buzzwords), lighting, lens/depth of field, exact camera motion, ${durSec}s duration, ${aspectRatio} framing, and explicitly ending with no embedded text, no letters, no watermarks.",
+  "geminiImagePrompt": "Rich English image/editorial illustration prompt for Gemini, 40-65 words, tailored for ${aspectRatio} aspect ratio with clean negative space, dramatic lighting matching the mood, and zero embedded text or watermarks.",
+  "stockKeywordsEn": "3 to 5 concise English stock footage search keywords suitable for Pexels or Pixabay (space-separated, no hashtags)",
+  "visualDirectionId": "1-2 kalimat singkat dalam Bahasa Indonesia tentang cara terbaik memasang hasil B-Roll ini di timeline (cutaway atau overlay mengambang)."
+}`;
+
+    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+    let parsed: any = null;
+    let lastErr: any = null;
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: promptRequest,
+            config: {
+              responseMimeType: 'application/json',
+              maxOutputTokens: 1024,
+            },
+          });
+          const raw = (response.text || '').trim();
+          const cleaned = raw
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+          const candidate = JSON.parse(cleaned);
+          if (candidate && candidate.flowVeoPrompt && candidate.geminiImagePrompt) {
+            parsed = candidate;
+            break;
+          }
+          throw new Error('Respons AI tidak lengkap.');
+        } catch (err: any) {
+          lastErr = err;
+          const code = err?.status || err?.statusCode;
+          const msg = String(err?.message || '');
+          if (attempt === 0 && (code === 503 || code === 429 || msg.includes('503') || msg.includes('JSON'))) {
+            await new Promise((r) => setTimeout(r, 700));
+            continue;
+          }
+          break;
+        }
+      }
+      if (parsed) break;
+    }
+
+    if (!parsed) {
+      throw lastErr || new Error('Gagal memperkaya prompt B-Roll via AI.');
+    }
+
+    return res.json({
+      success: true,
+      flowVeoPrompt: String(parsed.flowVeoPrompt || '').trim(),
+      geminiImagePrompt: String(parsed.geminiImagePrompt || '').trim(),
+      stockKeywordsEn: String(parsed.stockKeywordsEn || '').trim(),
+      visualDirectionId: String(parsed.visualDirectionId || '').trim(),
+    });
+  } catch (err: any) {
+    console.error('Error in /api/ai/broll-prompts:', err);
+    const status = err?.status || err?.statusCode || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error:
+        status === 429
+          ? 'Kuota API sedang penuh (429). Gunakan prompt instan lokal atau coba lagi sebentar.'
+          : status === 503
+          ? 'Server AI sedang padat sementara (503). Coba klik ulang sebentar lagi.'
+          : err?.message || 'Gagal memperkaya prompt via AI.',
+    });
   }
 });
 
