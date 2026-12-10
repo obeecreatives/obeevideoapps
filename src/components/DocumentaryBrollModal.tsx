@@ -70,6 +70,7 @@ interface DocumentaryBrollModalProps {
   currentTime: number;
   aspectRatio?: AspectRatio;
   editingBroll?: BrollItem | null;
+  initialTranscript?: string;
   onAddBrolls: (items: BrollItem[], replaceExisting: boolean, summary?: string) => void;
   onUpdateBroll?: (updated: BrollItem) => void;
 }
@@ -299,6 +300,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   currentTime,
   aspectRatio = '16:9',
   editingBroll = null,
+  initialTranscript = '',
   onAddBrolls,
   onUpdateBroll,
 }) => {
@@ -625,8 +627,12 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       setCustomMediaName('');
       previewElapsedRef.current = 1.4;
       setPreviewElapsed(1.4);
+      if (initialTranscript && initialTranscript.trim().length > 0) {
+        setTopicOrScript(initialTranscript.trim());
+        setActiveTab('ai');
+      }
     }
-  }, [isOpen, editingBroll, currentTime]);
+  }, [isOpen, editingBroll, currentTime, initialTranscript]);
 
   // Load image element for documentary live preview canvas
   useEffect(() => {

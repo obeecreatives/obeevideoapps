@@ -47,6 +47,7 @@ import {
   formatSavedTime,
 } from './utils/projectStorage';
 import { extractVideoAudioWavBase64 } from './utils/audioExtractor';
+import { buildCaptionsFromRawTranscript } from './utils/captionBuilder';
 import { FolderOpen, Sparkles, Layers } from 'lucide-react';
 
 export default function App() {
@@ -184,9 +185,18 @@ export default function App() {
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isExplainerOpen, setIsExplainerOpen] = useState(false);
   const [isDocBrollOpen, setIsDocBrollOpen] = useState(false);
+  const [brollModalInitialScript, setBrollModalInitialScript] = useState<string>('');
   const [editingBroll, setEditingBroll] = useState<BrollItem | null>(null);
   const [editingCaption, setEditingCaption] = useState<CaptionItem | null>(null);
   const [editingScript, setEditingScript] = useState<ScriptItem | null>(null);
+
+  // Editable Raw Transcript State (extracted from all V1 timeline video clips)
+  const [rawTranscript, setRawTranscript] = useState<string>('');
+  const [transcriptSpan, setTranscriptSpan] = useState<{
+    startOffsetSec: number;
+    durationSec: number;
+    clipCount: number;
+  } | null>(null);
 
   // Shared Canvas, Video & Audio Refs for Export
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1695,14 +1705,28 @@ export default function App() {
     setTimeout(() => setStatusMessage(''), 2400);
   }, []);
 
-  // Real AI Auto-Caption directly from the imported video's spoken audio track
+  // Real AI Auto-Caption / Raw Transcript Extraction across ALL audible V1 video clips
+  // (Never modifies B-Roll, motion graphics, color, layout, or video clip cuts)
   const handleAutoCaptionFromAudio = useCallback(
     async (
-      style: CaptionItem['style']
-    ): Promise<{ ok: boolean; count?: number; error?: string; wasTrimmed?: boolean }> => {
+      style: CaptionItem['style'],
+      options?: { applyImmediately?: boolean }
+    ): Promise<{
+      ok: boolean;
+      count?: number;
+      transcript?: string;
+      clipCount?: number;
+      error?: string;
+      wasTrimmed?: boolean;
+    }> => {
+      const applyImmediately = options?.applyImmediately ?? true;
       try {
         setIsPlaying(false);
-        setStatusMessage('Mengekstrak suara asli dari video...');
+        setStatusMessage(
+          videoClips.length > 1
+            ? `Mengekstrak audio ringan dari ${videoClips.length} klip V1 di timeline...`
+            : 'Mengekstrak audio ringan dari footage video...'
+        );
         const extracted = await extractVideoAudioWavBase64(videoClips, videoUrl);
 
         setStatusMessage('Mentranskripsi ucapan suara dengan Gemini AI...');
@@ -1713,20 +1737,61 @@ export default function App() {
           style,
         });
 
-        if (!result.captions || result.captions.length === 0) {
+        const transcriptText = (result.transcript || '').trim();
+        if (!transcriptText && (!result.captions || result.captions.length === 0)) {
           throw new Error('Tidak ada kalimat ucapan yang terdeteksi pada audio video.');
         }
 
-        const startOffset = videoClips[0]?.startSec || 0;
-        const mappedCaptions: CaptionItem[] = result.captions.map((c, idx) => ({
-          id: c.id || `auto-cap-${Date.now()}-${idx}`,
-          text: c.text,
-          startSec: Number((c.startSec + startOffset).toFixed(2)),
-          endSec: Number((c.endSec + startOffset).toFixed(2)),
-          style: c.style || style,
-          color: c.color || '#FACC15',
-          highlightWord: c.highlightWord,
-        }));
+        const resolvedTranscript =
+          transcriptText ||
+          (result.captions || [])
+            .map((c) => c.text)
+            .join(' ')
+            .trim();
+
+        setRawTranscript(resolvedTranscript);
+        setTranscriptSpan({
+          startOffsetSec: extracted.startOffsetSec,
+          durationSec: extracted.durationSec,
+          clipCount: extracted.clipCount,
+        });
+
+        if (!applyImmediately) {
+          setStatusMessage(
+            `Transkrip mentah berhasil diekstrak dari ${extracted.clipCount} klip! Silakan cek/edit dulu lalu klik Pasang Subtitle.`
+          );
+          setTimeout(() => setStatusMessage(''), 4500);
+          return {
+            ok: true,
+            count: 0,
+            transcript: resolvedTranscript,
+            clipCount: extracted.clipCount,
+            wasTrimmed: extracted.wasTrimmed,
+          };
+        }
+
+        const startOffset = extracted.startOffsetSec;
+        const mappedCaptions: CaptionItem[] =
+          result.captions && result.captions.length > 0
+            ? result.captions.map((c, idx) => ({
+                id: c.id || `auto-cap-${Date.now()}-${idx}`,
+                text: c.text,
+                startSec: Number((c.startSec + startOffset).toFixed(2)),
+                endSec: Number((c.endSec + startOffset).toFixed(2)),
+                style: c.style || style,
+                color: c.color || '#FACC15',
+                highlightWord: c.highlightWord,
+              }))
+            : buildCaptionsFromRawTranscript({
+                transcript: resolvedTranscript,
+                startOffsetSec: startOffset,
+                durationSec: extracted.durationSec,
+                style,
+              });
+
+        if (mappedCaptions.length === 0) {
+          throw new Error('Tidak ada kalimat ucapan yang terdeteksi pada audio video.');
+        }
 
         commitTimelineHistory();
         setCaptions(mappedCaptions);
@@ -1737,22 +1802,25 @@ export default function App() {
           {
             id: `autocap-log-${Date.now()}`,
             timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-            command: 'Auto-Caption dari Suara Video (AI)',
-            actionSummary: `Berhasil mentranskripsi suara asli video menjadi ${mappedCaptions.length} subtitle tersinkronisasi.`,
-            directorTip: 'Klik ganda segmen Teks di timeline jika ingin mengoreksi ejaan atau menggeser timing kata.',
+            command: `Ekstrak Caption (${extracted.clipCount} klip V1)`,
+            actionSummary: `Berhasil mentranskripsi suara dari ${extracted.clipCount} klip video menjadi ${mappedCaptions.length} subtitle tanpa mengubah B-Roll atau potongan.`,
+            directorTip:
+              'Kamu bisa koreksi ejaan langsung di kotak Transkrip Mentah lalu klik Perbarui Subtitle tanpa perlu transkripsi ulang.',
             source: 'voice',
           },
           ...prev,
         ]);
 
         setStatusMessage(
-          `Auto-Caption selesai! ${mappedCaptions.length} subtitle dipasang ke timeline.`
+          `Auto-Caption selesai! ${mappedCaptions.length} subtitle dipasang dari ${extracted.clipCount} klip video.`
         );
         setTimeout(() => setStatusMessage(''), 4000);
 
         return {
           ok: true,
           count: mappedCaptions.length,
+          transcript: resolvedTranscript,
+          clipCount: extracted.clipCount,
           wasTrimmed: extracted.wasTrimmed,
         };
       } catch (err: any) {
@@ -1764,6 +1832,53 @@ export default function App() {
     },
     [videoClips, videoUrl, commitTimelineHistory]
   );
+
+  // Instant 0ms rebuild of timeline subtitles from the user-edited Raw Transcript
+  // (Never touches B-Rolls, motion graphics, color, layout, or V1 video cuts)
+  const handleApplyRawTranscriptToTimeline = useCallback(
+    (transcriptText: string, style: CaptionItem['style']) => {
+      const cleaned = transcriptText.trim();
+      if (!cleaned) return 0;
+
+      const sortedClips = [...videoClips].sort((a, b) => a.startSec - b.startSec);
+      const fallbackStart = sortedClips[0]?.startSec ?? 0;
+      const fallbackEnd =
+        sortedClips.length > 0
+          ? sortedClips.reduce((max, c) => Math.max(max, c.startSec + c.duration), duration)
+          : duration;
+
+      const startOffsetSec = transcriptSpan?.startOffsetSec ?? fallbackStart;
+      const durationSec = transcriptSpan?.durationSec ?? Math.max(2, fallbackEnd - fallbackStart);
+
+      const built = buildCaptionsFromRawTranscript({
+        transcript: cleaned,
+        startOffsetSec,
+        durationSec,
+        style,
+      });
+
+      if (built.length === 0) return 0;
+
+      setRawTranscript(transcriptText);
+      commitTimelineHistory();
+      setCaptions(built);
+      setCurrentTime(built[0].startSec);
+      setSelectedTimelineItem({ track: 'caption', id: built[0].id });
+      setStatusMessage(
+        `${built.length} subtitle diperbarui dari transkrip mentah (B-Roll & potongan tetap aman).`
+      );
+      setTimeout(() => setStatusMessage(''), 3500);
+      return built.length;
+    },
+    [videoClips, duration, transcriptSpan, commitTimelineHistory]
+  );
+
+  // Send the verified raw transcript straight into the AI B-Roll Studio generator
+  const handleSendTranscriptToBrollAI = useCallback((transcriptText: string) => {
+    setBrollModalInitialScript(transcriptText.trim());
+    setEditingBroll(null);
+    setIsDocBrollOpen(true);
+  }, []);
 
   // Start Fresh New Project & Wipe IndexedDB Local Cache
   const handleResetNewProject = useCallback(async () => {
@@ -1816,6 +1931,9 @@ export default function App() {
     setAudioDucking(false);
     setBgmTrack(null);
     setExplainerProject(null);
+    setRawTranscript('');
+    setTranscriptSpan(null);
+    setBrollModalInitialScript('');
     setSelectedTimelineItem(null);
     setUndoStack([]);
     setRedoStack([]);
@@ -1956,6 +2074,11 @@ export default function App() {
             onUpdateBgm={handleUpdateBgm}
             onRemoveBgm={handleRemoveBgm}
             onAutoCaptionFromAudio={handleAutoCaptionFromAudio}
+            rawTranscript={rawTranscript}
+            transcriptSpan={transcriptSpan}
+            onChangeRawTranscript={setRawTranscript}
+            onApplyRawTranscript={handleApplyRawTranscriptToTimeline}
+            onSendTranscriptToBrollAI={handleSendTranscriptToBrollAI}
             onOpenRecorder={() => setIsRecorderOpen(true)}
             onOpenExplainer={() => setIsExplainerOpen(true)}
             onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
@@ -2238,6 +2361,11 @@ export default function App() {
                 onUpdateBgm={handleUpdateBgm}
                 onRemoveBgm={handleRemoveBgm}
                 onAutoCaptionFromAudio={handleAutoCaptionFromAudio}
+                rawTranscript={rawTranscript}
+                transcriptSpan={transcriptSpan}
+                onChangeRawTranscript={setRawTranscript}
+                onApplyRawTranscript={handleApplyRawTranscriptToTimeline}
+                onSendTranscriptToBrollAI={handleSendTranscriptToBrollAI}
                 onOpenRecorder={() => setIsRecorderOpen(true)}
                 onOpenExplainer={() => setIsExplainerOpen(true)}
                 onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
@@ -2365,11 +2493,13 @@ export default function App() {
         onClose={() => {
           setIsDocBrollOpen(false);
           setEditingBroll(null);
+          setBrollModalInitialScript('');
         }}
         duration={duration}
         currentTime={currentTime}
         aspectRatio={aspectRatio}
         editingBroll={editingBroll}
+        initialTranscript={brollModalInitialScript}
         onAddBrolls={handleAddDocumentaryBrolls}
         onUpdateBroll={handleUpdateSingleBroll}
       />

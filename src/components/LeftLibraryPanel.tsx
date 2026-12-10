@@ -36,6 +36,9 @@ import {
   CheckCircle2,
   LayoutDashboard,
   Quote,
+  Copy,
+  Check,
+  Sparkles,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -71,8 +74,21 @@ interface LeftLibraryPanelProps {
   onUpdateBgm?: (updated: BgmTrack) => void;
   onRemoveBgm?: () => void;
   onAutoCaptionFromAudio?: (
-    style: CaptionItem['style']
-  ) => Promise<{ ok: boolean; count?: number; error?: string; wasTrimmed?: boolean }>;
+    style: CaptionItem['style'],
+    options?: { applyImmediately?: boolean }
+  ) => Promise<{
+    ok: boolean;
+    count?: number;
+    transcript?: string;
+    clipCount?: number;
+    error?: string;
+    wasTrimmed?: boolean;
+  }>;
+  rawTranscript?: string;
+  transcriptSpan?: { startOffsetSec: number; durationSec: number; clipCount: number } | null;
+  onChangeRawTranscript?: (text: string) => void;
+  onApplyRawTranscript?: (text: string, style: CaptionItem['style']) => number;
+  onSendTranscriptToBrollAI?: (text: string) => void;
   onOpenRecorder: () => void;
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
@@ -149,6 +165,11 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onUpdateBgm,
   onRemoveBgm,
   onAutoCaptionFromAudio,
+  rawTranscript = '',
+  transcriptSpan = null,
+  onChangeRawTranscript,
+  onApplyRawTranscript,
+  onSendTranscriptToBrollAI,
   onOpenRecorder,
   onOpenExplainer,
   onOpenDocumentaryBroll,
@@ -174,6 +195,9 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState(false);
   const [autoCaptionStyle, setAutoCaptionStyle] = useState<CaptionItem['style']>('alex-hormozi');
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [transcribeMode, setTranscribeMode] = useState<'apply' | 'review'>('apply');
+  const [showRawTranscriptEditor, setShowRawTranscriptEditor] = useState(false);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [autoCaptionFeedback, setAutoCaptionFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -200,19 +224,38 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
     }
   };
 
-  const handleTriggerAudioAutoCaption = async () => {
+  const handleTriggerAudioAutoCaption = async (
+    applyImmediately: boolean,
+    switchToTextTab: boolean = false
+  ) => {
     if (!onAutoCaptionFromAudio || isTranscribingAudio) return;
     setIsTranscribingAudio(true);
+    setTranscribeMode(applyImmediately ? 'apply' : 'review');
     setAutoCaptionFeedback(null);
     try {
-      const res = await onAutoCaptionFromAudio(autoCaptionStyle);
+      const res = await onAutoCaptionFromAudio(autoCaptionStyle, { applyImmediately });
       if (res.ok) {
-        setAutoCaptionFeedback({
-          type: 'success',
-          text: res.wasTrimmed
-            ? `${res.count || 0} subtitle dibuat (2m45d pertama agar hemat kuota).`
-            : `${res.count || 0} subtitle otomatis dari suara video berhasil dipasang!`,
-        });
+        setShowRawTranscriptEditor(true);
+        if (switchToTextTab) {
+          setActiveTab('text');
+        }
+        const clipNote =
+          res.clipCount && res.clipCount > 1 ? ` dari ${res.clipCount} klip V1` : '';
+        if (!applyImmediately) {
+          setAutoCaptionFeedback({
+            type: 'success',
+            text: res.wasTrimmed
+              ? `Transkrip mentah siap${clipNote} (2m45d pertama). Cek/edit ejaan di bawah lalu klik Pasang Subtitle.`
+              : `Transkrip mentah siap${clipNote}! Cek/edit teks di bawah lalu klik Pasang Subtitle (B-Roll & potongan tetap aman).`,
+          });
+        } else {
+          setAutoCaptionFeedback({
+            type: 'success',
+            text: res.wasTrimmed
+              ? `${res.count || 0} subtitle dipasang${clipNote} (2m45d pertama). Bisa tetap diedit di kotak Transkrip Mentah.`
+              : `${res.count || 0} subtitle dipasang${clipNote} tanpa mengubah B-Roll atau potongan video!`,
+          });
+        }
       } else {
         setAutoCaptionFeedback({
           type: 'error',
@@ -227,6 +270,39 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
     } finally {
       setIsTranscribingAudio(false);
     }
+  };
+
+  const handleApplyEditedTranscript = () => {
+    if (!onApplyRawTranscript || !rawTranscript.trim()) return;
+    const count = onApplyRawTranscript(rawTranscript, autoCaptionStyle);
+    if (count > 0) {
+      setAutoCaptionFeedback({
+        type: 'success',
+        text: `${count} subtitle diperbarui dari transkrip editanmu (B-Roll & potongan tetap utuh).`,
+      });
+    }
+  };
+
+  const handleCopyRawTranscript = async () => {
+    if (!rawTranscript.trim()) return;
+    try {
+      await navigator.clipboard.writeText(rawTranscript);
+      setCopiedTranscript(true);
+      setTimeout(() => setCopiedTranscript(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleLoadTranscriptFromCaptions = () => {
+    if (!onChangeRawTranscript || captions.length === 0) return;
+    const merged = [...captions]
+      .sort((a, b) => a.startSec - b.startSec)
+      .map((c) => c.text.trim())
+      .filter(Boolean)
+      .join(' ');
+    onChangeRawTranscript(merged);
+    setShowRawTranscriptEditor(true);
   };
 
   const startLibraryDrag = (e: React.DragEvent, payload: LibraryDragPayload) => {
@@ -436,6 +512,59 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Quick Shortcut: Extract Raw Transcript / Caption Directly from Footage */}
+            {onAutoCaptionFromAudio && videoClips.length > 0 && (
+              <div className="pt-2.5 border-t border-zinc-800/80">
+                <div className="p-2.5 rounded-xl bg-gradient-to-br from-cyan-950/30 to-[#12151c] border border-cyan-500/30 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-200">
+                      <AudioLines className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span>Ekstrak Transkrip Footage</span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[9px] font-mono text-zinc-400 shrink-0">
+                      {videoClips.length} klip V1
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 leading-snug">
+                    Ambil naskah ucapan dari semua klip video di timeline (audio proxy ringan) untuk dicek/diedit dulu tanpa mengubah B-Roll atau potongan.
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerAudioAutoCaption(false, true)}
+                      disabled={isTranscribingAudio}
+                      className="flex-1 py-1.5 px-2.5 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-black font-bold rounded-lg text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {isTranscribingAudio ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Mengekstrak Audio...</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Ekstrak Transkrip</span>
+                        </>
+                      )}
+                    </button>
+                    {rawTranscript.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRawTranscriptEditor(true);
+                          setActiveTab('text');
+                        }}
+                        className="py-1.5 px-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-cyan-300 text-[10px] font-semibold cursor-pointer shrink-0"
+                        title="Buka editor transkrip mentah di tab Teks"
+                      >
+                        Lihat Naskah
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Real Background Music (BGM) Track Section */}
             {onUploadBgm && (
@@ -800,18 +929,21 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
               })}
             </div>
 
-            {/* Real AI Auto-Caption from Video Audio */}
+            {/* Real AI Auto-Caption & Editable Raw Transcript from All V1 Video Clips */}
             {onAutoCaptionFromAudio && (
               <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
-                <div className="p-2.5 rounded-xl bg-gradient-to-br from-cyan-950/35 to-[#12151c] border border-cyan-500/35 space-y-2">
+                <div className="p-2.5 rounded-xl bg-gradient-to-br from-cyan-950/35 to-[#12151c] border border-cyan-500/35 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-200">
                       <AudioLines className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span>Auto-Caption dari Suara Video</span>
+                      <span>Ekstrak Caption dari Footage</span>
                     </div>
+                    <span className="px-1.5 py-0.5 rounded bg-zinc-900/90 border border-cyan-500/25 text-[9px] font-mono text-cyan-300 shrink-0">
+                      {videoClips.length} klip V1
+                    </span>
                   </div>
                   <p className="text-[10px] text-zinc-400 leading-snug">
-                    Mentranskripsi ucapan asli dari video di timeline menjadi subtitle tersinkronisasi otomatis.
+                    Membaca audio ringan dari seluruh urutan klip V1 di timeline tanpa mengubah B-Roll, motion graphic, warna, atau potongan video.
                   </p>
 
                   {/* Style selector */}
@@ -838,24 +970,45 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                     ))}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleTriggerAudioAutoCaption}
-                    disabled={isTranscribingAudio || videoClips.length === 0}
-                    className="w-full py-2 px-3 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-black font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {isTranscribingAudio ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Mentranskripsi Suara...</span>
-                      </>
-                    ) : (
-                      <>
-                        <AudioLines className="w-3.5 h-3.5" />
-                        <span>Transkripsi Suara Video (AI)</span>
-                      </>
-                    )}
-                  </button>
+                  {/* Two explicit modes: Direct Apply vs Extract to Raw Transcript first */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerAudioAutoCaption(true, false)}
+                      disabled={isTranscribingAudio || videoClips.length === 0}
+                      className="py-2 px-2.5 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-black font-bold rounded-lg text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {isTranscribingAudio && transcribeMode === 'apply' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>Mentranskripsi...</span>
+                        </>
+                      ) : (
+                        <>
+                          <AudioLines className="w-3.5 h-3.5 shrink-0" />
+                          <span>Ekstrak & Pasang</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerAudioAutoCaption(false, false)}
+                      disabled={isTranscribingAudio || videoClips.length === 0}
+                      className="py-2 px-2.5 bg-[#0f1115] hover:bg-zinc-800 disabled:opacity-60 border border-cyan-500/45 text-cyan-200 font-semibold rounded-lg text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {isTranscribingAudio && transcribeMode === 'review' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>Mengekstrak...</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          <span>Ke Transkrip Dulu</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
 
                   {autoCaptionFeedback && (
                     <div
@@ -871,6 +1024,105 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                         <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
                       )}
                       <span>{autoCaptionFeedback.text}</span>
+                    </div>
+                  )}
+
+                  {/* Raw Transcript Editor Toggle & Panel */}
+                  {(showRawTranscriptEditor || rawTranscript.trim().length > 0) ? (
+                    <div className="pt-2 border-t border-cyan-500/20 space-y-2">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-bold text-zinc-200 flex items-center gap-1">
+                          <FileText className="w-3 h-3 text-cyan-400" />
+                          <span>Transkrip Mentah</span>
+                          {transcriptSpan && (
+                            <span className="text-[9px] font-mono text-zinc-400 font-normal">
+                              ({transcriptSpan.durationSec.toFixed(1)}s)
+                            </span>
+                          )}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {captions.length > 0 && !rawTranscript.trim() && (
+                            <button
+                              type="button"
+                              onClick={handleLoadTranscriptFromCaptions}
+                              className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[9px] text-zinc-300 cursor-pointer"
+                            >
+                              Muat dari Timeline
+                            </button>
+                          )}
+                          {rawTranscript.trim().length > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleCopyRawTranscript}
+                              className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[10px] text-zinc-300 flex items-center gap-1 cursor-pointer"
+                              title="Salin seluruh naskah transkrip"
+                            >
+                              {copiedTranscript ? (
+                                <>
+                                  <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                  <span className="text-emerald-300">Tersalin</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-2.5 h-2.5" />
+                                  <span>Salin</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <textarea
+                        rows={4}
+                        value={rawTranscript}
+                        onChange={(e) => onChangeRawTranscript?.(e.target.value)}
+                        placeholder="Hasil transkrip ucapan akan muncul di sini. Koreksi ejaan, nama, atau tanda titik/koma sebelum dipasang ke timeline..."
+                        className="w-full bg-[#0b0d12] border border-zinc-700 focus:border-cyan-400 rounded-lg p-2 text-[11px] text-zinc-100 leading-relaxed resize-y outline-none"
+                      />
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleApplyEditedTranscript}
+                          disabled={!rawTranscript.trim()}
+                          className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-50 border border-emerald-400/50 text-emerald-200 font-bold text-[11px] flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Pasang ke Timeline</span>
+                        </button>
+                        {onSendTranscriptToBrollAI && (
+                          <button
+                            type="button"
+                            onClick={() => onSendTranscriptToBrollAI(rawTranscript)}
+                            disabled={!rawTranscript.trim()}
+                            className="py-1.5 px-2.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 disabled:opacity-50 border border-amber-400/45 text-amber-200 font-semibold text-[11px] flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0"
+                            title="Gunakan transkrip ini untuk generate B-Roll otomatis di B-Roll Studio"
+                          >
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                            <span>B-Roll AI</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowRawTranscriptEditor(true)}
+                        className="text-[10px] text-cyan-300/80 hover:text-cyan-200 underline underline-offset-2 cursor-pointer"
+                      >
+                        Buka editor transkrip mentah / tempel naskah
+                      </button>
+                      {captions.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleLoadTranscriptFromCaptions}
+                          className="text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                        >
+                          Edit massal subtitle
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
