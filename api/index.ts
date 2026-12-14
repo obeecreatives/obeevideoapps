@@ -18,6 +18,7 @@ function createAiClient(apiVersion?: string): GoogleGenAI | null {
     apiKey: key,
     ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
+      ...(apiVersion ? { apiVersion } : {}),
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -31,6 +32,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
     status: 'ok',
     hasGeminiKey: Boolean(getGeminiApiKey()),
     runtime: process.env.VERCEL ? 'vercel' : 'node',
+    transcribeApiVersion: 'v1beta',
   });
 });
 
@@ -500,7 +502,7 @@ Buat paket Motion Explainer lengkap dalam format JSON sesuai schema.`;
       },
     };
 
-    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     let response: any = null;
     let lastGenErr: any = null;
 
@@ -919,8 +921,9 @@ app.post('/api/ai/auto-caption-audio', async (req: Request, res: Response) => {
       });
     }
 
-    const ai = createAiClient();
-    if (!ai) {
+    const transcribeAi = createAiClient('v1beta');
+    const defaultAi = createAiClient();
+    if (!transcribeAi || !defaultAi) {
       return res.status(503).json({
         error: 'GEMINI_API_KEY belum tersedia di server. Periksa Environment Variables.',
       });
@@ -941,34 +944,50 @@ app.post('/api/ai/auto-caption-audio', async (req: Request, res: Response) => {
       },
     };
 
+    const transcribePrompt =
+      'Transcribe the spoken audio accurately in its original language (Indonesian or English). Preserve natural punctuation (periods, commas, question marks). Output ONLY the spoken transcript text with no prefixes, labels, or timestamps.';
+
+    // gemini-3.5-transcribe requires v1beta (SDK >=3.0 defaults to v1);
+    // fall back cleanly to fast audio-capable models on transient 503/404.
+    const candidates: Array<{ client: GoogleGenAI; model: string }> = [
+      { client: transcribeAi, model: 'gemini-3.5-transcribe' },
+      { client: transcribeAi, model: 'gemini-3.5-flash-lite' },
+      { client: defaultAi, model: 'gemini-4-hydrogen' },
+    ];
+
     let rawTranscript = '';
     let lastErr: any = null;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const transcribeResp = await ai.models.generateContent({
-          model: 'gemini-3.5-transcribe',
-          contents: {
-            parts: [
-              audioPart,
-              {
-                text: 'Transcribe the spoken audio accurately in its original language (Indonesian or English). Preserve natural punctuation (periods, commas, question marks). Output ONLY the spoken transcript text with no prefixes, labels, or timestamps.',
-              },
-            ],
-          },
-        });
-        rawTranscript = (transcribeResp.text || '').trim();
-        break;
-      } catch (err: any) {
-        lastErr = err;
-        const code = err?.status || err?.statusCode;
-        const msg = String(err?.message || '');
-        if (attempt === 0 && (code === 503 || code === 429 || msg.includes('503') || msg.includes('UNAVAILABLE'))) {
-          await new Promise((r) => setTimeout(r, 900));
-          continue;
+    for (const candidate of candidates) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const transcribeResp = await candidate.client.models.generateContent({
+            model: candidate.model,
+            contents: {
+              parts: [audioPart, { text: transcribePrompt }],
+            },
+          });
+          rawTranscript = (transcribeResp.text || '').trim();
+          if (rawTranscript) {
+            lastErr = null;
+            break;
+          }
+          // Empty output from primary transcribe model: try next candidate
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const code = err?.status || err?.statusCode;
+          const msg = String(err?.message || '');
+          const isTransient =
+            code === 503 || code === 429 || msg.includes('503') || msg.includes('UNAVAILABLE');
+          if (attempt === 0 && isTransient) {
+            await new Promise((r) => setTimeout(r, 850));
+            continue;
+          }
+          break;
         }
-        break;
       }
+      if (rawTranscript) break;
     }
 
     if (!rawTranscript && lastErr) {
