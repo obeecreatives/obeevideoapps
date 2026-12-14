@@ -2185,7 +2185,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                       type="number"
                       min={0}
                       max={Math.max(1, duration)}
-                      step={0.1}
+                      step="any"
                       value={startSec}
                       onChange={(e) => setStartSec(parseFloat(e.target.value) || 0)}
                       className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
@@ -2197,7 +2197,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                       type="number"
                       min={0.5}
                       max={Math.max(10, duration)}
-                      step={0.1}
+                      step="any"
                       value={clipDuration}
                       onChange={(e) => setClipDuration(parseFloat(e.target.value) || 3.0)}
                       className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono"

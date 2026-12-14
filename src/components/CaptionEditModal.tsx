@@ -7,8 +7,9 @@ interface CaptionEditModalProps {
   isOpen: boolean;
   caption: CaptionItem | null;
   duration: number;
+  totalCaptionsCount?: number;
   onClose: () => void;
-  onSave: (updated: CaptionItem) => void;
+  onSave: (updated: CaptionItem, applyStyleToAll?: boolean) => void;
   onDelete: (id: string) => void;
 }
 
@@ -25,6 +26,7 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
   isOpen,
   caption,
   duration,
+  totalCaptionsCount = 1,
   onClose,
   onSave,
   onDelete,
@@ -36,6 +38,7 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
   const [color, setColor] = useState('#FACC15');
   const [startSec, setStartSec] = useState(0);
   const [clipDuration, setClipDuration] = useState(2.5);
+  const [applyStyleToAll, setApplyStyleToAll] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !caption) return;
@@ -45,7 +48,8 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
     setStyle(caption.style || 'alex-hormozi');
     setColor(caption.color || '#FACC15');
     setStartSec(Number(Math.max(0, caption.startSec).toFixed(2)));
-    setClipDuration(Number(Math.max(0.5, caption.endSec - caption.startSec).toFixed(2)));
+    setClipDuration(Number(Math.max(0.3, caption.endSec - caption.startSec).toFixed(2)));
+    setApplyStyleToAll(false);
   }, [isOpen, caption]);
 
   useEffect(() => {
@@ -60,30 +64,35 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
   if (!isOpen || !caption) return null;
 
   const safeMaxDuration = Math.max(5, duration || 15);
+  const safeStartNum = Number.isFinite(startSec) ? Math.max(0, startSec) : 0;
+  const safeDurNum = Number.isFinite(clipDuration) ? Math.max(0.3, clipDuration) : 1.5;
   const computedEnd = Number(
-    Math.min(safeMaxDuration, Math.max(startSec + 0.5, startSec + clipDuration)).toFixed(2)
+    Math.min(safeMaxDuration, Math.max(safeStartNum + 0.3, safeStartNum + safeDurNum)).toFixed(2)
   );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = text.trim() || 'Teks Subtitle';
     const clampedStart = Number(
-      Math.max(0, Math.min(Math.max(0, safeMaxDuration - 0.5), startSec)).toFixed(2)
+      Math.max(0, Math.min(Math.max(0, safeMaxDuration - 0.3), safeStartNum)).toFixed(2)
     );
     const clampedEnd = Number(
-      Math.min(safeMaxDuration, Math.max(clampedStart + 0.5, clampedStart + clipDuration)).toFixed(2)
+      Math.min(safeMaxDuration, Math.max(clampedStart + 0.3, clampedStart + safeDurNum)).toFixed(2)
     );
 
-    onSave({
-      ...caption,
-      text: cleaned,
-      highlightWord: highlightWord.trim() || undefined,
-      emoji: emoji.trim() || undefined,
-      style,
-      color,
-      startSec: clampedStart,
-      endSec: clampedEnd,
-    });
+    onSave(
+      {
+        ...caption,
+        text: cleaned,
+        highlightWord: highlightWord.trim() || undefined,
+        emoji: emoji.trim() || undefined,
+        style,
+        color,
+        startSec: clampedStart,
+        endSec: clampedEnd,
+      },
+      applyStyleToAll
+    );
     onClose();
   };
 
@@ -146,8 +155,8 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
           </button>
         </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-4 space-y-4 text-xs">
+        {/* Form Body (noValidate avoids browser step-mismatch errors on 2-decimal timestamps) */}
+        <form onSubmit={handleSubmit} noValidate className="overflow-y-auto p-4 space-y-4 text-xs">
           {/* Live Visual Preview Box */}
           <div className="rounded-lg border border-zinc-800 bg-gradient-to-b from-[#0b0d12] via-[#131722] to-[#0b0d12] p-5 flex flex-col items-center justify-center min-h-[108px] relative overflow-hidden">
             <span className="absolute top-2 left-2.5 text-[10px] font-medium text-zinc-500">
@@ -277,6 +286,32 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
             </div>
           </div>
 
+          {/* Apply Style & Color to All Captions Toggle */}
+          {totalCaptionsCount > 1 && (
+            <label
+              className={`flex items-center justify-between gap-3 p-3 rounded-xl border transition-colors cursor-pointer select-none ${
+                applyStyleToAll
+                  ? 'bg-cyan-500/15 border-cyan-400/70 text-cyan-100'
+                  : 'bg-[#0d0f13] border-zinc-800 text-zinc-300 hover:border-zinc-700'
+              }`}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs font-bold flex items-center gap-1.5">
+                  <span>Terapkan gaya & warna ini ke SEMUA subtitle ({totalCaptionsCount} klip)</span>
+                </div>
+                <p className="text-[10px] text-zinc-400">
+                  Mengubah tampilan seluruh subtitle di timeline sekaligus tanpa mengubah isi teks atau timing klip lain.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={applyStyleToAll}
+                onChange={(e) => setApplyStyleToAll(e.target.checked)}
+                className="w-4 h-4 accent-cyan-400 rounded cursor-pointer shrink-0"
+              />
+            </label>
+          )}
+
           {/* Timing Controls */}
           <div className="grid grid-cols-2 gap-3 pt-1 border-t border-zinc-800/80">
             <div className="space-y-1">
@@ -286,10 +321,13 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
               <input
                 type="number"
                 min={0}
-                max={Math.max(0, Number((safeMaxDuration - 0.5).toFixed(2)))}
-                step={0.1}
+                max={Math.max(0, Number((safeMaxDuration - 0.3).toFixed(2)))}
+                step="any"
                 value={startSec}
-                onChange={(e) => setStartSec(Math.max(0, parseFloat(e.target.value) || 0))}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  setStartSec(Number.isFinite(val) ? Math.max(0, val) : 0);
+                }}
                 className="w-full bg-[#0d0f13] border border-zinc-800 focus:border-cyan-400 rounded-lg px-3 py-1.5 font-mono tabular-nums text-xs text-zinc-100 outline-none"
               />
             </div>
@@ -299,11 +337,14 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
               </label>
               <input
                 type="number"
-                min={0.5}
+                min={0.3}
                 max={safeMaxDuration}
-                step={0.1}
+                step="any"
                 value={clipDuration}
-                onChange={(e) => setClipDuration(Math.max(0.5, parseFloat(e.target.value) || 0.5))}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  setClipDuration(Number.isFinite(val) ? Math.max(0.3, val) : 0.5);
+                }}
                 className="w-full bg-[#0d0f13] border border-zinc-800 focus:border-cyan-400 rounded-lg px-3 py-1.5 font-mono tabular-nums text-xs text-zinc-100 outline-none"
               />
             </div>

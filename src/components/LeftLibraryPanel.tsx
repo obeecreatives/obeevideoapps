@@ -93,6 +93,7 @@ interface LeftLibraryPanelProps {
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
+  onApplyCaptionStyleToAll?: (patch: { style?: CaptionItem['style']; color?: string }) => void;
   onEditCaption?: (item: CaptionItem) => void;
   onDeleteCaption: (id: string) => void;
   onEditBroll?: (item: BrollItem) => void;
@@ -174,6 +175,7 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onOpenExplainer,
   onOpenDocumentaryBroll,
   onUpdateCaptions,
+  onApplyCaptionStyleToAll,
   onEditCaption,
   onDeleteCaption,
   onEditBroll,
@@ -947,12 +949,13 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                   </p>
 
                   {/* Style selector */}
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-4 gap-1">
                     {(
                       [
                         { id: 'alex-hormozi', label: 'Hormozi' },
                         { id: 'clean-minimal', label: 'Minimal' },
                         { id: 'neon-glow', label: 'Neon' },
+                        { id: 'karaoke', label: 'Karaoke' },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -1158,6 +1161,82 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
               </div>
             </div>
 
+            {/* Bulk Style & Color Controls for ALL Captions */}
+            {captions.length > 0 && onApplyCaptionStyleToAll && (
+              <div className="pt-2 border-t border-zinc-800/80">
+                <div className="p-2.5 rounded-xl bg-[#111318] border border-zinc-800/90 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-zinc-200">
+                      Ubah Gaya Semua Subtitle
+                    </span>
+                    <span className="text-[10px] font-mono text-cyan-300">
+                      {captions.length} klip
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        { id: 'alex-hormozi', label: 'Hormozi' },
+                        { id: 'clean-minimal', label: 'Minimal' },
+                        { id: 'neon-glow', label: 'Neon' },
+                        { id: 'karaoke', label: 'Karaoke' },
+                      ] as const
+                    ).map((opt) => {
+                      const allMatch = captions.every((c) => c.style === opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onApplyCaptionStyleToAll({ style: opt.id })}
+                          className={`py-1 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                            allMatch
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-[#0b0d12] border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                          }`}
+                          title={`Terapkan gaya ${opt.label} ke seluruh ${captions.length} subtitle`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                    <span className="text-[10px] text-zinc-400 shrink-0">Warna aksen:</span>
+                    <div className="flex items-center gap-1.5">
+                      {(
+                        [
+                          { hex: '#FACC15', label: 'Kuning' },
+                          { hex: '#22D3EE', label: 'Cyan' },
+                          { hex: '#4ADE80', label: 'Hijau' },
+                          { hex: '#F43F5E', label: 'Merah' },
+                          { hex: '#A855F7', label: 'Ungu' },
+                          { hex: '#FFFFFF', label: 'Putih' },
+                        ] as const
+                      ).map((swatch) => {
+                        const allColorMatch = captions.every(
+                          (c) => (c.color || '#FACC15').toLowerCase() === swatch.hex.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={swatch.hex}
+                            type="button"
+                            onClick={() => onApplyCaptionStyleToAll({ color: swatch.hex })}
+                            title={`Terapkan warna ${swatch.label} ke semua subtitle`}
+                            className={`w-4 h-4 rounded-full transition-transform cursor-pointer ${
+                              allColorMatch
+                                ? 'ring-2 ring-white ring-offset-1 ring-offset-[#111318] scale-110'
+                                : 'opacity-80 hover:opacity-100 hover:scale-110'
+                            }`}
+                            style={{ backgroundColor: swatch.hex }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Active Captions List on Timeline */}
             <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
@@ -1171,57 +1250,68 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                   Seret preset gaya teks di atas ke timeline atau klik +.
                 </div>
               ) : (
-                captions.map((cap) => (
-                  <div
-                    key={cap.id}
-                    onClick={() => onSeek(cap.startSec)}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      onEditCaption?.(cap);
-                    }}
-                    title="Klik untuk preview · Double-klik atau klik pensil untuk edit detail"
-                    className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-zinc-200 truncate">{cap.text}</div>
-                      <div className="text-[10px] text-zinc-400 font-mono tabular-nums flex items-center gap-1.5">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: cap.color || '#FACC15' }}
-                        />
-                        <span>
-                          {cap.startSec.toFixed(1)}s–{cap.endSec.toFixed(1)}s
-                        </span>
+                captions.map((cap) => {
+                  const styleBadge =
+                    cap.style === 'alex-hormozi'
+                      ? 'Hormozi'
+                      : cap.style === 'neon-glow'
+                      ? 'Neon'
+                      : cap.style === 'karaoke'
+                      ? 'Karaoke'
+                      : 'Minimal';
+                  return (
+                    <div
+                      key={cap.id}
+                      onClick={() => onSeek(cap.startSec)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        onEditCaption?.(cap);
+                      }}
+                      title="Klik untuk preview · Double-klik atau klik pensil untuk edit detail"
+                      className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-200 truncate">{cap.text}</div>
+                        <div className="text-[10px] text-zinc-400 font-mono tabular-nums flex items-center gap-1.5">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: cap.color || '#FACC15' }}
+                          />
+                          <span>
+                            {cap.startSec.toFixed(1)}s–{cap.endSec.toFixed(1)}s
+                          </span>
+                          <span className="text-[9px] text-zinc-500 font-sans">· {styleBadge}</span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {onEditCaption && (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onEditCaption && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditCaption(cap);
+                            }}
+                            className="p-1 text-zinc-400 hover:text-cyan-400 cursor-pointer"
+                            title="Edit detail teks"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onEditCaption(cap);
+                            onDeleteCaption(cap.id);
                           }}
-                          className="p-1 text-zinc-400 hover:text-cyan-400 cursor-pointer"
-                          title="Edit detail teks"
+                          className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                          title="Hapus subtitle"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteCaption(cap.id);
-                        }}
-                        className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
-                        title="Hapus subtitle"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

@@ -273,7 +273,7 @@ export const ScriptEditModal: React.FC<ScriptEditModalProps> = ({
                 type="number"
                 min={0}
                 max={Math.max(0, Number((safeMaxDuration - 0.5).toFixed(2)))}
-                step={0.1}
+                step="any"
                 value={startSec}
                 onChange={(e) => setStartSec(Math.max(0, parseFloat(e.target.value) || 0))}
                 className="w-full bg-[#0d0f13] border border-zinc-800 focus:border-cyan-400 rounded-lg px-3 py-1.5 font-mono tabular-nums text-xs text-zinc-100 outline-none"
@@ -287,7 +287,7 @@ export const ScriptEditModal: React.FC<ScriptEditModalProps> = ({
                 type="number"
                 min={0.5}
                 max={safeMaxDuration}
-                step={0.1}
+                step="any"
                 value={clipDuration}
                 onChange={(e) => setClipDuration(Math.max(0.5, parseFloat(e.target.value) || 0.5))}
                 className="w-full bg-[#0d0f13] border border-zinc-800 focus:border-cyan-400 rounded-lg px-3 py-1.5 font-mono tabular-nums text-xs text-zinc-100 outline-none"

@@ -1206,80 +1206,221 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       ctx.restore();
     }
 
-    // LAYER 3: RESPONSIVE WRAPPED CAPTIONS (Zero clipping & safe bottom margin)
+    // LAYER 3: RESPONSIVE WRAPPED CAPTIONS (All 4 distinct styles + highlightWord + emoji + Karaoke progress)
     if (activeCap) {
       ctx.save();
 
-      const isClean = activeCap.style === 'clean-minimal';
+      const capStyle = activeCap.style || 'alex-hormozi';
+      const accent = activeCap.color || (capStyle === 'neon-glow' ? '#22D3EE' : capStyle === 'karaoke' ? '#4ADE80' : '#FACC15');
+      const isHormozi = capStyle === 'alex-hormozi';
+      const isNeon = capStyle === 'neon-glow';
+      const isClean = capStyle === 'clean-minimal';
+      const isKaraoke = capStyle === 'karaoke';
+
       const baseUnit = Math.min(width, height);
       const fontSize = Math.max(
         14,
         Math.round(
           isClean
-            ? baseUnit * (aspectRatio === '9:16' ? 0.044 : 0.042)
-            : baseUnit * 0.056
+            ? baseUnit * (aspectRatio === '9:16' ? 0.043 : 0.04)
+            : isHormozi
+            ? baseUnit * (aspectRatio === '9:16' ? 0.062 : 0.056)
+            : baseUnit * (aspectRatio === '9:16' ? 0.054 : 0.05)
         )
       );
-      ctx.font = `${isClean ? 700 : 900} ${fontSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
-      ctx.textAlign = 'center';
+      const fontWeight = isHormozi ? 900 : isClean ? 600 : 800;
+      ctx.font = `${fontWeight} ${fontSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
 
+      const fullRawText =
+        (activeCap.text || '').trim() +
+        (activeCap.emoji?.trim() ? ` ${activeCap.emoji.trim()}` : '');
+      const displayText = isHormozi ? fullRawText.toUpperCase() : fullRawText;
+      const rawTokens = displayText.split(/\s+/).filter(Boolean);
+      const spaceW = ctx.measureText(' ').width;
       const maxCapWidth = width * 0.84;
-      const words = activeCap.text.trim().split(/\s+/);
-      const capLines: string[] = [];
-      let lineBuf = '';
-      for (const w of words) {
-        const test = lineBuf ? `${lineBuf} ${w}` : w;
-        if (ctx.measureText(test).width <= maxCapWidth) {
-          lineBuf = test;
-        } else {
-          if (lineBuf) capLines.push(lineBuf);
-          lineBuf = w;
-        }
-      }
-      if (lineBuf) capLines.push(lineBuf);
-      const displayLines = capLines.slice(0, 2);
 
-      const maxMeasuredLineW = displayLines.reduce(
-        (max, l) => Math.max(max, ctx.measureText(l).width),
-        0
+      // Wrap tokens into up to 3 lines (preserving token indices for Karaoke / highlightWord)
+      interface CapLineToken {
+        word: string;
+        globalIndex: number;
+        width: number;
+      }
+      const capLines: CapLineToken[][] = [];
+      let currentLine: CapLineToken[] = [];
+      let currentLineW = 0;
+
+      rawTokens.forEach((word, globalIndex) => {
+        const w = ctx.measureText(word).width;
+        const nextW = currentLine.length === 0 ? w : currentLineW + spaceW + w;
+        if (nextW <= maxCapWidth || currentLine.length === 0) {
+          currentLine.push({ word, globalIndex, width: w });
+          currentLineW = nextW;
+        } else {
+          capLines.push(currentLine);
+          currentLine = [{ word, globalIndex, width: w }];
+          currentLineW = w;
+        }
+      });
+      if (currentLine.length > 0) capLines.push(currentLine);
+      const visibleLines = capLines.slice(0, 3);
+
+      const lineWidths = visibleLines.map(
+        (tokens) =>
+          tokens.reduce((acc, t) => acc + t.width, 0) +
+          Math.max(0, tokens.length - 1) * spaceW
       );
-      const lineHeight = fontSize * 1.28;
-      const boxPadX = fontSize * 0.8;
-      const boxPadY = fontSize * 0.42;
+      const maxMeasuredLineW = lineWidths.reduce((max, w) => Math.max(max, w), 0);
+      const lineHeight = fontSize * (isHormozi ? 1.24 : 1.32);
+      const boxPadX = fontSize * (isClean ? 0.72 : 0.65);
+      const boxPadY = fontSize * (isClean ? 0.38 : 0.36);
       const boxW = Math.min(width * 0.92, maxMeasuredLineW + boxPadX * 2);
-      const boxH = displayLines.length * lineHeight + boxPadY * 2;
+      const boxH = visibleLines.length * lineHeight + boxPadY * 2;
 
       const capY = isExplainerActive
         ? height - boxH / 2 - Math.round(height * 0.045)
         : aspectRatio === '9:16'
         ? height * 0.74
-        : height * 0.85;
+        : height * 0.84;
 
       ctx.translate(width / 2, capY);
 
-      ctx.fillStyle = isClean ? 'rgba(6, 12, 24, 0.88)' : 'rgba(0, 0, 0, 0.85)';
-      ctx.beginPath();
-      ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 12);
-      ctx.fill();
+      // Draw style-specific backdrop container (Hormozi Pop has NO heavy box — bold floating stroke text!)
+      if (isClean) {
+        ctx.fillStyle = 'rgba(7, 10, 18, 0.86)';
+        ctx.beginPath();
+        ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, Math.round(fontSize * 0.45));
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = Math.max(1.2, baseUnit * 0.0022);
+        ctx.stroke();
+      } else if (isKaraoke) {
+        ctx.fillStyle = 'rgba(12, 15, 22, 0.88)';
+        ctx.beginPath();
+        ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, Math.round(fontSize * 0.4));
+        ctx.fill();
+        ctx.strokeStyle = `${accent}88`;
+        ctx.lineWidth = Math.max(1.8, baseUnit * 0.003);
+        ctx.stroke();
+      } else if (isNeon) {
+        ctx.fillStyle = 'rgba(4, 8, 20, 0.56)';
+        ctx.beginPath();
+        ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, Math.round(fontSize * 0.5));
+        ctx.fill();
+        ctx.save();
+        ctx.shadowColor = accent;
+        ctx.shadowBlur = Math.round(fontSize * 0.55);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = Math.max(1.8, baseUnit * 0.0032);
+        ctx.stroke();
+        ctx.restore();
+      }
 
-      ctx.strokeStyle = isClean
-        ? `${activeCap.color || '#38bdf8'}aa`
-        : activeCap.color || '#FACC15';
-      ctx.lineWidth = isClean ? 2 : 3.2;
-      ctx.stroke();
+      // Compute Karaoke active word index from playback progress within this caption
+      const capDur = Math.max(0.25, activeCap.endSec - activeCap.startSec);
+      const capProgress = Math.max(0, Math.min(0.999, (currTime - activeCap.startSec) / capDur));
+      const karaokeActiveIdx = Math.floor(capProgress * Math.max(1, rawTokens.length));
 
-      const firstLineY = -((displayLines.length - 1) * lineHeight) / 2;
-      displayLines.forEach((line, idx) => {
-        const ly = firstLineY + idx * lineHeight;
-        if (!isClean) {
-          ctx.strokeStyle = '#000000';
-          ctx.lineWidth = fontSize * 0.14;
-          ctx.lineJoin = 'round';
-          ctx.strokeText(line, 0, ly);
+      const normalizedHighlight = (activeCap.highlightWord || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\u00C0-\u024F]/g, '');
+
+      const isWordHighlighted = (token: CapLineToken): boolean => {
+        if (isKaraoke) {
+          return token.globalIndex === karaokeActiveIdx;
         }
-        ctx.fillStyle = isClean ? '#f8fafc' : activeCap.color || '#FACC15';
-        ctx.fillText(line, 0, ly);
+        if (!normalizedHighlight) return false;
+        const cleanWord = token.word
+          .toLowerCase()
+          .replace(/[^a-z0-9\u00C0-\u024F]/g, '');
+        return (
+          cleanWord === normalizedHighlight ||
+          (cleanWord.length >= 3 && cleanWord.includes(normalizedHighlight))
+        );
+      };
+
+      const firstLineY = -((visibleLines.length - 1) * lineHeight) / 2;
+      visibleLines.forEach((tokens, lineIdx) => {
+        const ly = firstLineY + lineIdx * lineHeight;
+        let cursorX = -lineWidths[lineIdx] / 2;
+
+        tokens.forEach((token) => {
+          const highlighted = isWordHighlighted(token);
+
+          if (isHormozi) {
+            ctx.save();
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+            ctx.shadowBlur = Math.round(fontSize * 0.22);
+            ctx.shadowOffsetY = Math.max(2, Math.round(fontSize * 0.1));
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = Math.max(4, fontSize * 0.22);
+            ctx.lineJoin = 'round';
+            ctx.strokeText(token.word, cursorX, ly);
+            ctx.fillStyle = highlighted ? accent : '#FFFFFF';
+            ctx.fillText(token.word, cursorX, ly);
+            ctx.restore();
+          } else if (isNeon) {
+            ctx.save();
+            ctx.shadowColor = accent;
+            ctx.shadowBlur = highlighted ? Math.round(fontSize * 0.7) : Math.round(fontSize * 0.42);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+            ctx.lineWidth = Math.max(2, fontSize * 0.09);
+            ctx.lineJoin = 'round';
+            ctx.strokeText(token.word, cursorX, ly);
+            ctx.fillStyle = highlighted ? accent : '#FFFFFF';
+            ctx.fillText(token.word, cursorX, ly);
+            ctx.restore();
+          } else if (isKaraoke) {
+            if (highlighted) {
+              const padX = Math.max(4, fontSize * 0.18);
+              const pillH = fontSize * 1.16;
+              ctx.save();
+              ctx.fillStyle = accent;
+              ctx.beginPath();
+              ctx.roundRect(
+                cursorX - padX,
+                ly - pillH / 2,
+                token.width + padX * 2,
+                pillH,
+                Math.round(fontSize * 0.24)
+              );
+              ctx.fill();
+              ctx.fillStyle = '#090b0f';
+              ctx.fillText(token.word, cursorX, ly);
+              ctx.restore();
+            } else {
+              ctx.fillStyle = token.globalIndex < karaokeActiveIdx ? '#FFFFFF' : 'rgba(241, 245, 249, 0.78)';
+              ctx.fillText(token.word, cursorX, ly);
+            }
+          } else {
+            // Clean Minimal
+            if (highlighted) {
+              const padX = Math.max(4, fontSize * 0.16);
+              const pillH = fontSize * 1.12;
+              ctx.save();
+              ctx.fillStyle = accent;
+              ctx.beginPath();
+              ctx.roundRect(
+                cursorX - padX,
+                ly - pillH / 2,
+                token.width + padX * 2,
+                pillH,
+                Math.round(fontSize * 0.22)
+              );
+              ctx.fill();
+              ctx.fillStyle = '#090b0f';
+              ctx.fillText(token.word, cursorX, ly);
+              ctx.restore();
+            } else {
+              ctx.fillStyle = '#F8FAFC';
+              ctx.fillText(token.word, cursorX, ly);
+            }
+          }
+
+          cursorX += token.width + spaceW;
+        });
       });
 
       ctx.restore();

@@ -1222,15 +1222,57 @@ export default function App() {
   );
 
   const handleUpdateSingleCaption = useCallback(
-    (updated: CaptionItem) => {
+    (updated: CaptionItem, applyStyleToAll = false) => {
       commitTimelineHistory();
-      setCaptions((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setCaptions((prev) =>
+        prev.map((c) => {
+          if (c.id === updated.id) return updated;
+          if (applyStyleToAll) {
+            return {
+              ...c,
+              style: updated.style,
+              color: updated.color,
+            };
+          }
+          return c;
+        })
+      );
       setSelectedTimelineItem({ track: 'caption', id: updated.id });
       setCurrentTime(Number(Math.min(duration, updated.startSec + 0.4).toFixed(2)));
-      setStatusMessage('Detail teks subtitle berhasil diperbarui!');
+      setStatusMessage(
+        applyStyleToAll
+          ? `Gaya & warna diterapkan ke semua ${captions.length} subtitle!`
+          : 'Detail teks subtitle berhasil diperbarui!'
+      );
       setTimeout(() => setStatusMessage(''), 3000);
     },
-    [duration, commitTimelineHistory]
+    [duration, captions.length, commitTimelineHistory]
+  );
+
+  const handleApplyCaptionStyleToAll = useCallback(
+    (patch: { style?: CaptionItem['style']; color?: string }) => {
+      if (captions.length === 0) return;
+      commitTimelineHistory();
+      setCaptions((prev) =>
+        prev.map((c) => ({
+          ...c,
+          ...(patch.style ? { style: patch.style } : {}),
+          ...(patch.color ? { color: patch.color } : {}),
+        }))
+      );
+      const styleNames: Record<CaptionItem['style'], string> = {
+        'alex-hormozi': 'Hormozi Pop',
+        'neon-glow': 'Neon Glow',
+        'clean-minimal': 'Clean Minimal',
+        karaoke: 'Karaoke Pop',
+      };
+      const label = patch.style
+        ? `Gaya "${styleNames[patch.style]}"`
+        : 'Warna aksen';
+      setStatusMessage(`${label} diterapkan ke semua ${captions.length} subtitle!`);
+      setTimeout(() => setStatusMessage(''), 3000);
+    },
+    [captions.length, commitTimelineHistory]
   );
 
   // Open Script Detail Edit Modal (double-click on Timeline or LeftLibraryPanel)
@@ -2123,6 +2165,7 @@ export default function App() {
             onOpenExplainer={() => setIsExplainerOpen(true)}
             onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
             onUpdateCaptions={setCaptions}
+            onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
             onEditCaption={handleOpenEditCaption}
             onDeleteCaption={handleDeleteCaption}
             onEditBroll={handleOpenEditBroll}
@@ -2413,6 +2456,7 @@ export default function App() {
                 onOpenExplainer={() => setIsExplainerOpen(true)}
                 onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
                 onUpdateCaptions={setCaptions}
+                onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
                 onEditCaption={handleOpenEditCaption}
                 onDeleteCaption={handleDeleteCaption}
                 onEditBroll={handleOpenEditBroll}
@@ -2553,6 +2597,7 @@ export default function App() {
         isOpen={Boolean(editingCaption)}
         caption={editingCaption}
         duration={duration}
+        totalCaptionsCount={captions.length}
         onClose={() => setEditingCaption(null)}
         onSave={handleUpdateSingleCaption}
         onDelete={handleDeleteCaption}
