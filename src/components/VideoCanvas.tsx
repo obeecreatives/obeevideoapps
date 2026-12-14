@@ -63,6 +63,7 @@ interface VideoCanvasProps {
   previewQuality: PreviewQuality;
   exportQualityOverride?: PreviewQuality | null;
   isExporting?: boolean;
+  isVideoTrackHidden?: boolean;
   onExportPlaybackEnded?: () => void;
   getExportVideoElementsRef?: React.MutableRefObject<(() => HTMLVideoElement[]) | null>;
   explainerProject?: ExplainerProject | null;
@@ -98,6 +99,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   previewQuality,
   exportQualityOverride = null,
   isExporting = false,
+  isVideoTrackHidden = false,
   onExportPlaybackEnded,
   getExportVideoElementsRef,
   explainerProject,
@@ -888,8 +890,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       );
     };
 
-    // RENDER TEMPLATE LAYOUTS
-    if (layoutSettings.type === 'split-vertical') {
+    // RENDER TEMPLATE LAYOUTS (skipped cleanly when user toggles V1 Video eye icon OFF)
+    if (isVideoTrackHidden) {
+      // Leave clean dark backdrop so visible B-Roll / Teks tracks can be inspected or exported isolated
+    } else if (layoutSettings.type === 'split-vertical') {
       const splitRatio = layoutSettings.splitRatio || 0.5;
       const splitY = Math.round(height * splitRatio);
 
@@ -1041,7 +1045,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
 
     // Safe translucent color-grading tints & vignette (only baked on canvas when NOT using GPU CSS overlay layer)
-    if (!useDirectHardwareLayer && (!isExplainerActive || layoutSettings.type !== 'solo')) {
+    if (!isVideoTrackHidden && !useDirectHardwareLayer && (!isExplainerActive || layoutSettings.type !== 'solo')) {
       ctx.globalCompositeOperation = 'source-over';
       if (filterSettings.filter === 'cinematic-teal') {
         ctx.fillStyle = 'rgba(6, 182, 212, 0.06)';
@@ -1316,6 +1320,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     zoomKeyframes,
     loadedImages,
     isExporting,
+    isVideoTrackHidden,
     previewQuality,
     videoUrl,
     isExplainerActive,
@@ -2012,7 +2017,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           <div
             ref={videoZoomWrapRef}
             className={
-              isDirectHardwarePreview
+              isDirectHardwarePreview && !isVideoTrackHidden
                 ? 'absolute inset-0 w-full h-full pointer-events-none will-change-transform'
                 : 'absolute w-px h-px opacity-0 pointer-events-none'
             }
@@ -2028,19 +2033,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               onLoadedData={() => drawFrameRef.current()}
               onCanPlay={() => drawFrameRef.current()}
               onSeeked={() => drawFrameRef.current()}
-              style={isDirectHardwarePreview ? { filter: getCanvasCssFilter() } : undefined}
+              style={isDirectHardwarePreview && !isVideoTrackHidden ? { filter: getCanvasCssFilter() } : undefined}
               className="w-full h-full object-cover block pointer-events-none"
             />
           </div>
 
           {/* Pure GPU CSS Color Tint & Vignette Overlays during Direct Hardware Preview (0 Canvas 2D cost!) */}
-          {isDirectHardwarePreview && directPreviewTintBg && (
+          {isDirectHardwarePreview && !isVideoTrackHidden && directPreviewTintBg && (
             <div
               className="absolute inset-0 pointer-events-none z-[1]"
               style={{ backgroundColor: directPreviewTintBg }}
             />
           )}
-          {isDirectHardwarePreview && filterSettings.vignette > 0 && (
+          {isDirectHardwarePreview && !isVideoTrackHidden && filterSettings.vignette > 0 && (
             <div
               className="absolute inset-0 pointer-events-none z-[1]"
               style={{

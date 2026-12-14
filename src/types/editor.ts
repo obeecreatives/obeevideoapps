@@ -347,5 +347,14 @@ export interface BgmTrack {
   loop: boolean;
 }
 
+export interface TrackVisibility {
+  script: boolean;
+  caption: boolean;
+  broll: boolean;
+  video: boolean;
+  audio: boolean;
+}
+
+
 
 

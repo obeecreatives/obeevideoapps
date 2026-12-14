@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Header, WorkspaceLayoutMode } from './components/Header';
 import { VideoCanvas } from './components/VideoCanvas';
 import { LeftLibraryPanel } from './components/LeftLibraryPanel';
@@ -34,6 +34,7 @@ import {
   PreviewQuality,
   ExplainerProject,
   BgmTrack,
+  TrackVisibility,
 } from './types/editor';
 import { sendCommandToDirector, requestAutoCaptionFromAudio } from './services/aiDirector';
 import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
@@ -121,6 +122,38 @@ export default function App() {
   const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
   const [audioDucking, setAudioDucking] = useState<boolean>(false);
   const [bgmTrack, setBgmTrack] = useState<BgmTrack | null>(null);
+  const [trackVisibility, setTrackVisibility] = useState<TrackVisibility>({
+    script: true,
+    caption: true,
+    broll: true,
+    video: true,
+    audio: true,
+  });
+
+  const handleToggleTrackVisibility = useCallback((track: keyof TrackVisibility) => {
+    setTrackVisibility((prev) => ({
+      ...prev,
+      [track]: !prev[track],
+    }));
+  }, []);
+
+  const visibleCaptions = useMemo(
+    () => (trackVisibility.caption ? captions : []),
+    [trackVisibility.caption, captions]
+  );
+  const visibleBrolls = useMemo(
+    () => (trackVisibility.broll ? brolls : []),
+    [trackVisibility.broll, brolls]
+  );
+  const effectiveBgmTrack = useMemo(
+    () =>
+      bgmTrack
+        ? trackVisibility.audio
+          ? bgmTrack
+          : { ...bgmTrack, muted: true }
+        : null,
+    [bgmTrack, trackVisibility.audio]
+  );
 
   // NLE Timeline Selection & Undo/Redo History
   type TimelineSnapshot = {
@@ -1934,6 +1967,13 @@ export default function App() {
     setRawTranscript('');
     setTranscriptSpan(null);
     setBrollModalInitialScript('');
+    setTrackVisibility({
+      script: true,
+      caption: true,
+      broll: true,
+      video: true,
+      audio: true,
+    });
     setSelectedTimelineItem(null);
     setUndoStack([]);
     setRedoStack([]);
@@ -2141,16 +2181,17 @@ export default function App() {
             workspaceLayout={workspaceLayout}
             onChangeWorkspaceLayout={handleChangeWorkspaceLayout}
             filterSettings={filterSettings}
-            captions={captions}
-            brolls={brolls}
+            captions={visibleCaptions}
+            brolls={visibleBrolls}
             stickers={stickers}
             zoomKeyframes={zoomKeyframes}
             audioDucking={audioDucking}
-            bgmTrack={bgmTrack}
+            bgmTrack={effectiveBgmTrack}
             layoutSettings={layoutSettings}
             previewQuality={previewQuality}
             exportQualityOverride={exportQualityOverride}
             isExporting={isExportingVideo}
+            isVideoTrackHidden={!trackVisibility.video}
             onExportPlaybackEnded={handleExportPlaybackEnded}
             getExportVideoElementsRef={getExportVideoElementsRef}
             explainerProject={explainerProject}
@@ -2267,6 +2308,8 @@ export default function App() {
             videoClips={videoClips}
             bgmTrack={bgmTrack}
             audioDucking={audioDucking}
+            trackVisibility={trackVisibility}
+            onToggleTrackVisibility={handleToggleTrackVisibility}
             selectedItem={selectedTimelineItem}
             activeDragKind={activeLibraryDragKind}
             canUndo={undoStack.length > 0}
@@ -2418,6 +2461,8 @@ export default function App() {
                 videoClips={videoClips}
                 bgmTrack={bgmTrack}
                 audioDucking={audioDucking}
+                trackVisibility={trackVisibility}
+                onToggleTrackVisibility={handleToggleTrackVisibility}
                 selectedItem={selectedTimelineItem}
                 activeDragKind={activeLibraryDragKind}
                 canUndo={undoStack.length > 0}
@@ -2469,7 +2514,7 @@ export default function App() {
         duration={duration}
         currentTime={currentTime}
         filterSettings={filterSettings}
-        bgmTrack={bgmTrack}
+        bgmTrack={effectiveBgmTrack}
         audioDucking={audioDucking}
         explainerProject={explainerProject}
         exportEndedSignal={exportEndedSignal}

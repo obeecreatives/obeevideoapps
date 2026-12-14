@@ -25,6 +25,8 @@ import {
   Pencil,
   Music,
   Repeat,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -33,6 +35,7 @@ import {
   VideoClip,
   ScriptItem,
   LibraryDragPayload,
+  TrackVisibility,
 } from '../types/editor';
 import { LIBRARY_DRAG_MIME } from '../constants/libraryPresets';
 
@@ -51,6 +54,8 @@ interface TimelineProps {
   videoClips?: VideoClip[];
   bgmTrack?: BgmTrack | null;
   audioDucking: boolean;
+  trackVisibility?: TrackVisibility;
+  onToggleTrackVisibility?: (track: keyof TrackVisibility) => void;
   selectedItem: TimelineSelection | null;
   activeDragKind?: LibraryDragPayload['kind'] | null;
   canUndo: boolean;
@@ -107,6 +112,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   videoClips = [],
   bgmTrack = null,
   audioDucking,
+  trackVisibility = { script: true, caption: true, broll: true, video: true, audio: true },
+  onToggleTrackVisibility,
   selectedItem,
   activeDragKind = null,
   canUndo,
@@ -1058,122 +1065,219 @@ export const Timeline: React.FC<TimelineProps> = ({
         className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden"
       >
         <div className="flex min-h-full w-full">
-          {/* Track Headers (with quick + add buttons) */}
-          <div className="w-24 sm:w-28 shrink-0 bg-[#111318] border-r border-zinc-800/90 flex flex-col text-[11px] text-zinc-400">
+          {/* Track Headers (with CapCut-style Eye/Mute visibility toggles & quick + add buttons) */}
+          <div className="w-28 sm:w-32 shrink-0 bg-[#111318] border-r border-zinc-800/90 flex flex-col text-[11px] text-zinc-400">
             <div className="h-6 border-b border-zinc-800/70 px-2.5 flex items-center font-mono text-zinc-500 text-[10px]">
               Time
             </div>
             {/* Script Track Header */}
             <div
-              className={`h-7 border-b border-zinc-800/60 px-2 flex items-center justify-between transition-colors ${
+              className={`h-7 border-b border-zinc-800/60 px-1.5 sm:px-2 flex items-center justify-between gap-1 transition-colors ${
                 dropHighlightTrack === 'script'
                   ? 'bg-cyan-500/20 text-cyan-200'
-                  : 'text-zinc-300'
+                  : trackVisibility.script
+                  ? 'text-zinc-300'
+                  : 'text-zinc-500 bg-zinc-950/50'
               }`}
             >
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className={`flex items-center gap-1.5 min-w-0 ${!trackVisibility.script ? 'opacity-50' : ''}`}>
                 <FileText className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                 <span className="truncate">Script</span>
               </div>
-              {onQuickAddScript && (
-                <button
-                  type="button"
-                  onClick={onQuickAddScript}
-                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-purple-300 cursor-pointer shrink-0"
-                  title="Tambah catatan script di posisi playhead"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            {/* Teks Track Header */}
-            <div
-              className={`h-7 border-b border-zinc-800/60 px-2 flex items-center justify-between transition-colors ${
-                dropHighlightTrack === 'caption'
-                  ? 'bg-cyan-500/20 text-cyan-200'
-                  : 'text-zinc-300'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Subtitles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="truncate">Teks</span>
-              </div>
-              {onQuickAddCaption && (
-                <button
-                  type="button"
-                  onClick={onQuickAddCaption}
-                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
-                  title="Tambah subtitle di posisi playhead"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            {/* B-Roll Track Header */}
-            <div
-              className={`h-8 border-b border-zinc-800/60 px-2 flex items-center justify-between transition-colors ${
-                dropHighlightTrack === 'broll'
-                  ? 'bg-cyan-500/20 text-cyan-200'
-                  : 'text-zinc-300'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="truncate">B-Roll</span>
-              </div>
-              {onQuickAddBroll && (
-                <button
-                  type="button"
-                  onClick={onQuickAddBroll}
-                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
-                  title="Tambah B-Roll Pro di posisi playhead"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            {/* V1 Video Track Header */}
-            <div
-              className={`h-9 border-b border-zinc-800/60 px-2 flex items-center gap-1.5 font-medium transition-colors ${
-                dropHighlightTrack === 'video'
-                  ? 'bg-cyan-500/20 text-cyan-200'
-                  : 'text-zinc-200'
-              }`}
-            >
-              <Film className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-              <span className="truncate">V1 Video</span>
-            </div>
-            {/* A1 Audio Track Header */}
-            <div className="h-7 px-2 flex items-center justify-between text-zinc-300">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">A1 Audio</span>
-              </div>
-              {onUploadBgm && (
-                <>
-                  <input
-                    ref={bgmFileInputRef}
-                    type="file"
-                    accept="audio/*,.mp3,.wav,.m4a,.ogg"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) {
-                        onUploadBgm(f);
-                        e.target.value = '';
-                      }
-                    }}
-                    className="hidden"
-                  />
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onToggleTrackVisibility && (
                   <button
                     type="button"
-                    onClick={() => bgmFileInputRef.current?.click()}
-                    className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-emerald-300 cursor-pointer shrink-0"
-                    title={bgmTrack ? 'Ganti musik latar BGM (MP3/WAV)' : 'Impor musik latar BGM (MP3/WAV)'}
+                    onClick={() => onToggleTrackVisibility('script')}
+                    className={`p-0.5 rounded transition-colors cursor-pointer ${
+                      trackVisibility.script
+                        ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                        : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                    }`}
+                    title={trackVisibility.script ? 'Sembunyikan baris Script' : 'Tampilkan baris Script'}
+                    aria-label={trackVisibility.script ? 'Sembunyikan baris Script' : 'Tampilkan baris Script'}
+                  >
+                    {trackVisibility.script ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  </button>
+                )}
+                {onQuickAddScript && (
+                  <button
+                    type="button"
+                    onClick={onQuickAddScript}
+                    className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-purple-300 cursor-pointer shrink-0"
+                    title="Tambah catatan script di posisi playhead"
                   >
                     <Plus className="w-3 h-3" />
                   </button>
-                </>
+                )}
+              </div>
+            </div>
+            {/* Teks Track Header */}
+            <div
+              className={`h-7 border-b border-zinc-800/60 px-1.5 sm:px-2 flex items-center justify-between gap-1 transition-colors ${
+                dropHighlightTrack === 'caption'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : trackVisibility.caption
+                  ? 'text-zinc-300'
+                  : 'text-zinc-500 bg-zinc-950/50'
+              }`}
+            >
+              <div className={`flex items-center gap-1.5 min-w-0 ${!trackVisibility.caption ? 'opacity-50' : ''}`}>
+                <Subtitles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">Teks</span>
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onToggleTrackVisibility && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleTrackVisibility('caption')}
+                    className={`p-0.5 rounded transition-colors cursor-pointer ${
+                      trackVisibility.caption
+                        ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                        : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                    }`}
+                    title={trackVisibility.caption ? 'Sembunyikan Teks di video' : 'Tampilkan Teks di video'}
+                    aria-label={trackVisibility.caption ? 'Sembunyikan Teks di video' : 'Tampilkan Teks di video'}
+                  >
+                    {trackVisibility.caption ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  </button>
+                )}
+                {onQuickAddCaption && (
+                  <button
+                    type="button"
+                    onClick={onQuickAddCaption}
+                    className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
+                    title="Tambah subtitle di posisi playhead"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {/* B-Roll Track Header */}
+            <div
+              className={`h-8 border-b border-zinc-800/60 px-1.5 sm:px-2 flex items-center justify-between gap-1 transition-colors ${
+                dropHighlightTrack === 'broll'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : trackVisibility.broll
+                  ? 'text-zinc-300'
+                  : 'text-zinc-500 bg-zinc-950/50'
+              }`}
+            >
+              <div className={`flex items-center gap-1.5 min-w-0 ${!trackVisibility.broll ? 'opacity-50' : ''}`}>
+                <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="truncate">B-Roll</span>
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onToggleTrackVisibility && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleTrackVisibility('broll')}
+                    className={`p-0.5 rounded transition-colors cursor-pointer ${
+                      trackVisibility.broll
+                        ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                        : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                    }`}
+                    title={trackVisibility.broll ? 'Sembunyikan B-Roll di video' : 'Tampilkan B-Roll di video'}
+                    aria-label={trackVisibility.broll ? 'Sembunyikan B-Roll di video' : 'Tampilkan B-Roll di video'}
+                  >
+                    {trackVisibility.broll ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  </button>
+                )}
+                {onQuickAddBroll && (
+                  <button
+                    type="button"
+                    onClick={onQuickAddBroll}
+                    className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-amber-300 cursor-pointer shrink-0"
+                    title="Tambah B-Roll Pro di posisi playhead"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {/* V1 Video Track Header */}
+            <div
+              className={`h-9 border-b border-zinc-800/60 px-1.5 sm:px-2 flex items-center justify-between gap-1 font-medium transition-colors ${
+                dropHighlightTrack === 'video'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : trackVisibility.video
+                  ? 'text-zinc-200'
+                  : 'text-zinc-500 bg-zinc-950/50'
+              }`}
+            >
+              <div className={`flex items-center gap-1.5 min-w-0 ${!trackVisibility.video ? 'opacity-50' : ''}`}>
+                <Film className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <span className="truncate">V1 Video</span>
+              </div>
+              {onToggleTrackVisibility && (
+                <button
+                  type="button"
+                  onClick={() => onToggleTrackVisibility('video')}
+                  className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                    trackVisibility.video
+                      ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                      : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                  }`}
+                  title={trackVisibility.video ? 'Sembunyikan tampilan V1 Video' : 'Tampilkan V1 Video'}
+                  aria-label={trackVisibility.video ? 'Sembunyikan tampilan V1 Video' : 'Tampilkan V1 Video'}
+                >
+                  {trackVisibility.video ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                </button>
               )}
+            </div>
+            {/* A1 Audio Track Header */}
+            <div
+              className={`h-7 px-1.5 sm:px-2 flex items-center justify-between gap-1 transition-colors ${
+                trackVisibility.audio ? 'text-zinc-300' : 'text-zinc-500 bg-zinc-950/50'
+              }`}
+            >
+              <div className={`flex items-center gap-1.5 min-w-0 ${!trackVisibility.audio ? 'opacity-50' : ''}`}>
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">A1 Audio</span>
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onToggleTrackVisibility && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleTrackVisibility('audio')}
+                    className={`p-0.5 rounded transition-colors cursor-pointer ${
+                      trackVisibility.audio
+                        ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                        : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                    }`}
+                    title={trackVisibility.audio ? 'Bisukan / nonaktifkan A1 Audio' : 'Aktifkan A1 Audio'}
+                    aria-label={trackVisibility.audio ? 'Bisukan A1 Audio' : 'Aktifkan A1 Audio'}
+                  >
+                    {trackVisibility.audio ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                  </button>
+                )}
+                {onUploadBgm && (
+                  <>
+                    <input
+                      ref={bgmFileInputRef}
+                      type="file"
+                      accept="audio/*,.mp3,.wav,.m4a,.ogg"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          onUploadBgm(f);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => bgmFileInputRef.current?.click()}
+                      className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-emerald-300 cursor-pointer shrink-0"
+                      title={bgmTrack ? 'Ganti musik latar BGM (MP3/WAV)' : 'Impor musik latar BGM (MP3/WAV)'}
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1212,11 +1316,11 @@ export const Timeline: React.FC<TimelineProps> = ({
 
               {/* TRACK 1: SCRIPT (Draggable + Trimmable + Double-click Detail Pop-up) */}
               <div
-                className={`h-7 w-full border-b border-zinc-800/50 relative transition-colors ${
+                className={`h-7 w-full border-b border-zinc-800/50 relative transition-all ${
                   dropHighlightTrack === 'script'
                     ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
                     : ''
-                }`}
+                } ${!trackVisibility.script ? 'opacity-25 saturate-0' : ''}`}
               >
                 {scripts.map((sc) => {
                   const scDur = Math.max(MIN_CLIP_DUR, sc.endSec - sc.startSec);
@@ -1313,7 +1417,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                   dropHighlightTrack === 'caption'
                     ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
                     : ''
-                }`}
+                } ${!trackVisibility.caption ? 'opacity-25 saturate-0' : ''}`}
               >
                 {captions.map((cap) => {
                   const capDur = Math.max(MIN_CLIP_DUR, cap.endSec - cap.startSec);
@@ -1410,11 +1514,11 @@ export const Timeline: React.FC<TimelineProps> = ({
 
               {/* TRACK 3: B-ROLL (Draggable + Trimmable + Double-click Detail Pop-up) */}
               <div
-                className={`h-8 w-full border-b border-zinc-800/50 relative transition-colors ${
+                className={`h-8 w-full border-b border-zinc-800/50 relative transition-all ${
                   dropHighlightTrack === 'broll'
                     ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
                     : ''
-                }`}
+                } ${!trackVisibility.broll ? 'opacity-25 saturate-0' : ''}`}
               >
                 {brolls.map((b) => {
                   const leftPercent = (b.startSec / totalDuration) * 100;
@@ -1517,11 +1621,11 @@ export const Timeline: React.FC<TimelineProps> = ({
 
               {/* TRACK 4: V1 VIDEO (Selectable + Split + Left/Right Trim Handles) */}
               <div
-                className={`h-9 w-full border-b border-zinc-800/50 relative transition-colors ${
+                className={`h-9 w-full border-b border-zinc-800/50 relative transition-all ${
                   dropHighlightTrack === 'video'
                     ? 'bg-cyan-500/12 ring-1 ring-inset ring-cyan-400/60'
                     : ''
-                }`}
+                } ${!trackVisibility.video ? 'opacity-25 saturate-0' : ''}`}
               >
                 {videoClips.length > 0 ? (
                   videoClips.map((clip, idx) => {
@@ -1630,7 +1734,11 @@ export const Timeline: React.FC<TimelineProps> = ({
               </div>
 
               {/* TRACK 5: A1 AUDIO (Real BGM Music Track) */}
-              <div className="h-7 w-full relative">
+              <div
+                className={`h-7 w-full relative transition-all ${
+                  !trackVisibility.audio ? 'opacity-30 saturate-0' : ''
+                }`}
+              >
                 {bgmTrack ? (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
