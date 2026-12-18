@@ -28,6 +28,7 @@ import {
   Eye,
   EyeOff,
   Zap,
+  Focus,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -40,6 +41,7 @@ import {
 } from '../types/editor';
 import { LIBRARY_DRAG_MIME } from '../constants/libraryPresets';
 import { getTransitionMeta, getSfxMeta } from '../constants/transitions';
+import { getCameraMotionMeta } from '../constants/cameraMotion';
 
 export interface TimelineSelection {
   track: 'script' | 'broll' | 'caption' | 'video';
@@ -1677,6 +1679,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                           width: `${Math.max(1.5, widthPercent)}%`,
                         }}
                         title={`${clip.title} (${clip.duration.toFixed(1)}s)${
+                          clip.cameraMotion && clip.cameraMotion.type !== 'none'
+                            ? ` · Kamera: ${getCameraMotionMeta(clip.cameraMotion.type).label}`
+                            : ''
+                        }${
                           clip.transitionIn && clip.transitionIn !== 'none'
                             ? ` · Transisi: ${getTransitionMeta(clip.transitionIn).label}`
                             : ''
@@ -1718,12 +1724,40 @@ export const Timeline: React.FC<TimelineProps> = ({
                                 : getSfxMeta(clip.sfxType).shortLabel}
                             </span>
                           )}
+                          {clip.cameraMotion && clip.cameraMotion.type !== 'none' && (
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/55 border border-rose-400/50 text-[8px] font-bold text-rose-200 shrink-0">
+                              <Focus className="w-2 h-2 text-rose-300" />
+                              {clip.cameraMotion.type === 'custom-keyframes'
+                                ? `KF ${(clip.cameraMotion.keyframes || []).length}`
+                                : getCameraMotionMeta(clip.cameraMotion.type).shortLabel}
+                            </span>
+                          )}
                           <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>
                           <span className="font-medium truncate">{clip.title}</span>
                           <span className="text-[10px] text-zinc-300 font-mono tabular-nums hidden md:inline">
                             {clip.duration.toFixed(1)}s
                           </span>
                         </div>
+
+                        {/* Miniature Keyframe Diamonds on V1 Clip Bottom Edge */}
+                        {clip.cameraMotion?.type === 'custom-keyframes' &&
+                          (clip.cameraMotion.keyframes?.length || 0) > 0 && (
+                            <div className="absolute left-2 right-2 bottom-0.5 h-2 pointer-events-none">
+                              {(clip.cameraMotion.keyframes || []).map((kf) => {
+                                const kfPct = Math.max(
+                                  0,
+                                  Math.min(100, (kf.timeOffset / Math.max(0.1, clip.duration)) * 100)
+                                );
+                                return (
+                                  <span
+                                    key={kf.id}
+                                    style={{ left: `${kfPct}%` }}
+                                    className="absolute bottom-0 -translate-x-1/2 w-1.5 h-1.5 rotate-45 bg-rose-400 border border-white/90 shadow-[0_0_5px_rgba(251,113,133,0.9)]"
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
 
                         {videoClips.length > 1 && onDeleteClip && (
                           <button

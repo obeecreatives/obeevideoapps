@@ -24,6 +24,7 @@ import {
   computeTransitionTransform,
   drawTransitionOverlay,
 } from '../utils/transitionRenderer';
+import { computeCameraMotionTransform } from '../utils/cameraMotionRenderer';
 import { playSfxLive } from '../utils/sfxSynthesizer';
 import {
   Play,
@@ -806,7 +807,17 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         )
       : { tx: 0, ty: 0, scale: 1, alpha: 1, active: false, progress: 1 };
 
-    // Check zoom keyframe
+    const v1Camera = !isVideoTrackHidden
+      ? computeCameraMotionTransform(
+          activeClipNow.cameraMotion,
+          v1LocalTime,
+          activeClipNow.duration,
+          width,
+          height
+        )
+      : { scale: 1, tx: 0, ty: 0, active: false };
+
+    // Check legacy global zoom keyframe
     let currentZoom = 1;
     const activeZoom = zoomKeyframes.find(
       (z) => currTime >= z.startSec && currTime <= z.endSec
@@ -815,6 +826,17 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       currentZoom = activeZoom.scale;
     }
 
+    const combinedScale =
+      currentZoom *
+      (v1Camera.active ? v1Camera.scale : 1) *
+      (v1Transition.active ? v1Transition.scale : 1);
+    const combinedTx =
+      (v1Camera.active ? v1Camera.tx : 0) +
+      (v1Transition.active ? v1Transition.tx : 0);
+    const combinedTy =
+      (v1Camera.active ? v1Camera.ty : 0) +
+      (v1Transition.active ? v1Transition.ty : 0);
+
     const useDirectHardwareLayer =
       !isExporting &&
       !isExplainerActive &&
@@ -822,16 +844,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       Boolean(videoUrl) &&
       primaryVideo === videoRef.current;
 
-    // Apply GPU zoom + V1 entrance transition directly on dedicated wrapper
+    // Apply GPU zoom + per-segment Camera Motion + V1 entrance transition directly on dedicated wrapper
     if (videoZoomWrapRef.current) {
-      const combinedScale = currentZoom * (v1Transition.active ? v1Transition.scale : 1);
       let nextTransform = '';
       if (useDirectHardwareLayer) {
-        if (v1Transition.active && (v1Transition.tx !== 0 || v1Transition.ty !== 0)) {
-          const txPct = ((v1Transition.tx / Math.max(1, width)) * 100).toFixed(2);
-          const tyPct = ((v1Transition.ty / Math.max(1, height)) * 100).toFixed(2);
+        if (Math.abs(combinedTx) > 0.1 || Math.abs(combinedTy) > 0.1) {
+          const txPct = ((combinedTx / Math.max(1, width)) * 100).toFixed(3);
+          const tyPct = ((combinedTy / Math.max(1, height)) * 100).toFixed(3);
           nextTransform = `translate3d(${txPct}%, ${tyPct}%, 0) scale(${combinedScale.toFixed(4)})`;
-        } else if (combinedScale !== 1) {
+        } else if (Math.abs(combinedScale - 1) > 0.0005) {
           nextTransform = `scale(${combinedScale.toFixed(4)})`;
         }
       }
@@ -863,7 +884,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     ctx.filter = 'none';
 
     if (useDirectHardwareLayer) {
-      // True Zero-Copy Fast Path: 0 Canvas 2D draw calls even with Color Grading & Vignette active!
+      // True Zero-Copy Fast Path: 0 Canvas 2D draw calls even with Color Grading, Vignette & Camera Motion active!
       if (!activeBroll && !activeCap && !hasActiveSticker && !v1Transition.active) {
         if (!overlayClearedRef.current) {
           ctx.clearRect(0, 0, width, height);
@@ -882,14 +903,17 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     ctx.save();
 
-    // Apply zoom + V1 entrance transition on canvas layer when compositing video on canvas
+    // Apply zoom + per-segment Camera Motion + V1 entrance transition on canvas layer when compositing video on canvas
     if (!useDirectHardwareLayer) {
-      const combinedScale = currentZoom * (v1Transition.active ? v1Transition.scale : 1);
       if (v1Transition.active) {
         ctx.globalAlpha = v1Transition.alpha;
       }
-      if (combinedScale !== 1 || (v1Transition.active && (v1Transition.tx !== 0 || v1Transition.ty !== 0))) {
-        ctx.translate(width / 2 + (v1Transition.active ? v1Transition.tx : 0), height / 2 + (v1Transition.active ? v1Transition.ty : 0));
+      if (
+        Math.abs(combinedScale - 1) > 0.0005 ||
+        Math.abs(combinedTx) > 0.1 ||
+        Math.abs(combinedTy) > 0.1
+      ) {
+        ctx.translate(width / 2 + combinedTx, height / 2 + combinedTy);
         ctx.scale(combinedScale, combinedScale);
         ctx.translate(-width / 2, -height / 2);
       }
@@ -1806,8 +1830,18 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           t >= clipNow.startSec - 0.06 &&
           t <= clipNow.startSec + (clipNow.transitionDuration ?? 0.38) + 0.08
       );
+      const hasActiveV1CameraMotion = Boolean(
+        clipNow.cameraMotion && clipNow.cameraMotion.type !== 'none'
+      );
 
-      if (!isExporting && !isExplainerActive && !hasAnimatedBrollNow && !hasActiveV1Transition && now >= forceRafUntil) {
+      if (
+        !isExporting &&
+        !isExplainerActive &&
+        !hasAnimatedBrollNow &&
+        !hasActiveV1Transition &&
+        !hasActiveV1CameraMotion &&
+        now >= forceRafUntil
+      ) {
         const activeVid = getVideoForClip(clipNow) as VideoWithRvfc | null;
         if (
           activeVid &&

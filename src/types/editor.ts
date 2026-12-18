@@ -29,6 +29,44 @@ export type TransitionType =
 
 export type SfxType = 'none' | 'whoosh' | 'pop' | 'riser' | 'bass-drop';
 
+export type CameraMotionType =
+  | 'none'
+  | 'slow-zoom-in'
+  | 'slow-zoom-out'
+  | 'punch-in'
+  | 'pan-left'
+  | 'pan-right'
+  | 'handheld-drift'
+  | 'custom-keyframes';
+
+export type CameraMotionEasing = 'linear' | 'ease-in-out' | 'ease-out' | 'spring';
+
+export interface CameraKeyframe {
+  id: string;
+  /** Time offset in seconds relative to the start of the V1 clip */
+  timeOffset: number;
+  /** Scale multiplier (1.0 = 100%, up to 2.2 = 220%) */
+  scale: number;
+  /** Horizontal pan offset as fraction of frame width (-0.35 to 0.35) */
+  panX: number;
+  /** Vertical pan offset as fraction of frame height (-0.35 to 0.35) */
+  panY: number;
+  easing?: CameraMotionEasing;
+}
+
+export interface CameraMotionConfig {
+  type: CameraMotionType;
+  /** Intensity 0.1 - 1.0 (default 0.55) */
+  intensity: number;
+  /** Focal point X (0..1, default 0.5) */
+  focusX?: number;
+  /** Focal point Y (0..1, default 0.4) */
+  focusY?: number;
+  easing?: CameraMotionEasing;
+  /** Custom keyframes used when type === 'custom-keyframes' */
+  keyframes?: CameraKeyframe[];
+}
+
 export interface VideoClip {
   id: string;
   mediaId?: string;
@@ -46,6 +84,7 @@ export interface VideoClip {
   sfxType?: SfxType;
   sfxAutoSync?: boolean;
   sfxVolume?: number; // 0 - 1, default 0.75
+  cameraMotion?: CameraMotionConfig;
 }
 
 export type DocumentaryBrollTemplate =

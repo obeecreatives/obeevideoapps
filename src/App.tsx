@@ -16,6 +16,11 @@ import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './cons
 import { getThemePackConfig } from './constants/themePacks';
 import { getTransitionMeta } from './constants/transitions';
 import {
+  AUTO_CAMERA_RHYTHM,
+  DEFAULT_CAMERA_MOTION,
+  getCameraMotionMeta,
+} from './constants/cameraMotion';
+import {
   createDocumentaryBrollFromTemplate,
   createScriptItemFromPreset,
   SCRIPT_PRESET_CARDS,
@@ -30,6 +35,7 @@ import {
   LibraryDragPayload,
   StickerOverlay,
   ZoomKeyframe,
+  CameraMotionConfig,
   DirectorActionLog,
   VideoClip,
   LayoutSettings,
@@ -2067,6 +2073,82 @@ export default function App() {
     setIsPlaying(true);
   }, []);
 
+  // Update Camera Motion / Keyframes on a single V1 Video segment
+  const handleUpdateClipCameraMotion = useCallback(
+    (clipId: string, config: CameraMotionConfig) => {
+      commitTimelineHistory();
+      setVideoClips((prev) =>
+        prev.map((c) => (c.id === clipId ? { ...c, cameraMotion: config } : c))
+      );
+    },
+    [commitTimelineHistory]
+  );
+
+  // 1-Click Global Camera Motion (Auto Dynamic Rhythm / Apply Same / Reset Static)
+  const handleApplyCameraMotionToAll = useCallback(
+    (mode: 'same' | 'auto-rhythm' | 'reset', config?: CameraMotionConfig) => {
+      commitTimelineHistory();
+      if (mode === 'reset') {
+        setVideoClips((prev) =>
+          prev.map((c) => ({ ...c, cameraMotion: { ...DEFAULT_CAMERA_MOTION } }))
+        );
+        setStatusMessage('Seluruh segmen V1 dikembalikan ke kamera statis.');
+      } else if (mode === 'auto-rhythm') {
+        setVideoClips((prev) =>
+          prev.map((c, idx) => {
+            const preset = AUTO_CAMERA_RHYTHM[idx % AUTO_CAMERA_RHYTHM.length];
+            return {
+              ...c,
+              cameraMotion: {
+                type: preset.type,
+                intensity: preset.intensity,
+                easing: preset.easing,
+                focusX: 0.5,
+                focusY: 0.38,
+              },
+            };
+          })
+        );
+        setStatusMessage(
+          `Auto Kamera Dinamis diterapkan bergantian ke ${videoClips.length} segmen V1.`
+        );
+      } else if (config) {
+        const meta = getCameraMotionMeta(config.type);
+        setVideoClips((prev) => {
+          const refClip = prev.find((c) => c.cameraMotion === config) || prev[0];
+          const refDur = Math.max(0.5, refClip?.duration || 1);
+          return prev.map((c) => {
+            if (config.type === 'custom-keyframes' && config.keyframes?.length) {
+              const scaledKeyframes = config.keyframes.map((kf, kIdx) => ({
+                ...kf,
+                id: `kf-${Date.now()}-${c.id}-${kIdx}`,
+                timeOffset: Number(
+                  Math.max(0, Math.min(c.duration, (kf.timeOffset / refDur) * c.duration)).toFixed(2)
+                ),
+              }));
+              return {
+                ...c,
+                cameraMotion: { ...config, keyframes: scaledKeyframes },
+              };
+            }
+            return { ...c, cameraMotion: { ...config } };
+          });
+        });
+        setStatusMessage(
+          `Gerak kamera "${meta.label}" disamakan ke seluruh ${videoClips.length} segmen V1.`
+        );
+      }
+      setTimeout(() => setStatusMessage(''), 3200);
+    },
+    [commitTimelineHistory, videoClips.length]
+  );
+
+  // Jump playhead to start of V1 clip and play immediately to inspect camera motion
+  const handlePreviewCameraClip = useCallback((startSec: number) => {
+    setCurrentTime(Math.max(0, Number(startSec.toFixed(2))));
+    setIsPlaying(true);
+  }, []);
+
   // Send the verified raw transcript straight into the AI B-Roll Studio generator
   const handleSendTranscriptToBrollAI = useCallback((transcriptText: string) => {
     setBrollModalInitialScript(transcriptText.trim());
@@ -2410,14 +2492,19 @@ export default function App() {
           <InspectorPanel
             projectTitle={currentProject.title}
             duration={duration}
+            currentTime={currentTime}
             aspectRatio={aspectRatio}
             videoClips={videoClips}
             brolls={brolls}
             selectedItem={selectedTimelineItem}
             onSelectItem={setSelectedTimelineItem}
+            onSeek={setCurrentTime}
             onUpdateClipTransition={handleUpdateClipTransition}
             onApplyTransitionToAll={handleApplyTransitionToAll}
             onPreviewTransitionAt={handlePreviewTransitionAt}
+            onUpdateClipCameraMotion={handleUpdateClipCameraMotion}
+            onApplyCameraMotionToAll={handleApplyCameraMotionToAll}
+            onPreviewCameraClip={handlePreviewCameraClip}
             videoClipsCount={videoClips.length}
             brollsCount={brolls.length}
             captionsCount={captions.length}
@@ -2604,14 +2691,19 @@ export default function App() {
               <InspectorPanel
                 projectTitle={currentProject.title}
                 duration={duration}
+                currentTime={currentTime}
                 aspectRatio={aspectRatio}
                 videoClips={videoClips}
                 brolls={brolls}
                 selectedItem={selectedTimelineItem}
                 onSelectItem={setSelectedTimelineItem}
+                onSeek={setCurrentTime}
                 onUpdateClipTransition={handleUpdateClipTransition}
                 onApplyTransitionToAll={handleApplyTransitionToAll}
                 onPreviewTransitionAt={handlePreviewTransitionAt}
+                onUpdateClipCameraMotion={handleUpdateClipCameraMotion}
+                onApplyCameraMotionToAll={handleApplyCameraMotionToAll}
+                onPreviewCameraClip={handlePreviewCameraClip}
                 videoClipsCount={videoClips.length}
                 brollsCount={brolls.length}
                 captionsCount={captions.length}

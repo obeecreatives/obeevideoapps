@@ -7,6 +7,7 @@ import {
   VideoClip,
 } from '../types/editor';
 import { getTransitionMeta } from '../constants/transitions';
+import { getCameraMotionMeta } from '../constants/cameraMotion';
 
 export interface NleExportBundle {
   projectTitle: string;
@@ -240,6 +241,22 @@ export function buildFcpxmlContent(bundle: NleExportBundle): string {
           );
         }
 
+        if (clip.cameraMotion && clip.cameraMotion.type !== 'none') {
+          const cm = clip.cameraMotion;
+          const camLabel = getCameraMotionMeta(cm.type).label;
+          const camNote =
+            cm.type === 'custom-keyframes'
+              ? `${(cm.keyframes || []).length} keyframe manual`
+              : `Intensitas ${Math.round((cm.intensity ?? 0.55) * 100)}% · Easing ${cm.easing || 'ease-in-out'}`;
+          innerLines.push(
+            `            <marker start="${toRationalTime(
+              srcStart
+            )}" duration="${toRationalTime(clipDur, 1)}" value="${escapeXml(
+              `[Kamera] ${camLabel}`
+            )}" note="${escapeXml(camNote)}"/>`
+          );
+        }
+
         const attached = buildAttachmentsForSpan(
           clipStart,
           clipStart + clipDur,
@@ -323,6 +340,7 @@ export function buildMarkerJsonContent(bundle: NleExportBundle): string {
       transitionIn: c.transitionIn || 'none',
       transitionDurationSec: c.transitionDuration ?? 0.38,
       sfxType: c.sfxType || 'none',
+      cameraMotion: c.cameraMotion || { type: 'none', intensity: 0.55 },
     })),
     brollMarkers: [...bundle.brolls]
       .sort((a, b) => a.startSec - b.startSec)
