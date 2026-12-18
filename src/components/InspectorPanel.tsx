@@ -22,8 +22,10 @@ import {
   LayoutSettings,
   PipPosition,
   PreviewQuality,
+  ProjectThemePreset,
 } from '../types/editor';
 import { FILTER_PRESETS, LAYOUT_TEMPLATES } from '../constants/presets';
+import { PROJECT_THEME_PACKS, getThemePackConfig } from '../constants/themePacks';
 import { MultimodalCommandBar } from './MultimodalCommandBar';
 
 interface InspectorPanelProps {
@@ -35,6 +37,11 @@ interface InspectorPanelProps {
   captionsCount?: number;
   scriptsCount?: number;
   filterSettings: VideoFilterSettings;
+  projectTheme?: ProjectThemePreset;
+  onApplyThemePack?: (
+    theme: ProjectThemePreset,
+    options: { syncCaptionsAndBroll: boolean; syncVideoFilter: boolean }
+  ) => void;
   actionLogs: DirectorActionLog[];
   layoutSettings: LayoutSettings;
   previewQuality: PreviewQuality;
@@ -56,6 +63,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   captionsCount = 0,
   scriptsCount = 0,
   filterSettings,
+  projectTheme = 'viral-retention',
+  onApplyThemePack,
   actionLogs,
   layoutSettings,
   previewQuality,
@@ -68,6 +77,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectAspectRatio,
 }) => {
   const [activeTab, setActiveTab] = useState<'ai' | 'color' | 'layout' | 'detail'>('ai');
+  const [syncCaptionsAndBroll, setSyncCaptionsAndBroll] = useState<boolean>(true);
+  const [syncVideoFilter, setSyncVideoFilter] = useState<boolean>(false);
+
+  const activeThemePack = getThemePackConfig(projectTheme);
 
   const handleSelectFilterPreset = (type: FilterType) => {
     onUpdateFilter(FILTER_PRESETS[type]);
@@ -156,9 +169,86 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* TAB 2: COLOR GRADING */}
+        {/* TAB 2: THEME PACK & COLOR GRADING */}
         {activeTab === 'color' && (
           <div className="space-y-4">
+            {/* 1-Click Global Theme Pack */}
+            {onApplyThemePack && (
+              <div className="space-y-2 pb-3 border-b border-zinc-800/80">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Theme Pack (1-Klik)</span>
+                  </span>
+                  <span className="text-[10px] font-medium text-cyan-300 truncate">
+                    {activeThemePack.name}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PROJECT_THEME_PACKS.map((pack) => {
+                    const isSelected = projectTheme === pack.id;
+                    return (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() =>
+                          onApplyThemePack(pack.id, {
+                            syncCaptionsAndBroll,
+                            syncVideoFilter,
+                          })
+                        }
+                        title={pack.desc}
+                        className={`p-2 rounded-lg border text-left transition-all cursor-pointer space-y-1 ${
+                          isSelected
+                            ? 'bg-cyan-500/15 border-cyan-400 text-cyan-100'
+                            : 'bg-[#1a1d24] border-zinc-800 text-zinc-300 hover:border-zinc-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1">
+                            {pack.previewSwatches.map((hex, idx) => (
+                              <span
+                                key={idx}
+                                className="w-2.5 h-2.5 rounded-full border border-white/20 shrink-0"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                          {isSelected && <Check className="w-3 h-3 text-cyan-400 shrink-0" />}
+                        </div>
+                        <div className="text-[11px] font-bold leading-tight truncate">
+                          {pack.name}
+                        </div>
+                        <div className="text-[9px] text-zinc-400 leading-tight truncate">
+                          {pack.tagline}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="space-y-1 pt-0.5">
+                  <label className="flex items-center gap-1.5 text-[10px] text-zinc-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={syncCaptionsAndBroll}
+                      onChange={(e) => setSyncCaptionsAndBroll(e.target.checked)}
+                      className="accent-cyan-400 rounded cursor-pointer"
+                    />
+                    <span>Selaraskan gaya semua Subtitle & aksen B-Roll</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[10px] text-zinc-400 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={syncVideoFilter}
+                      onChange={(e) => setSyncVideoFilter(e.target.checked)}
+                      className="accent-cyan-400 rounded cursor-pointer"
+                    />
+                    <span>Sekaligus terapkan preset Filter Warna video</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-zinc-200">Preset LUT</span>
@@ -477,6 +567,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 ) : (
                   <span className="text-zinc-100 font-mono">{aspectRatio}</span>
                 )}
+              </div>
+              <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
+                <span className="text-zinc-400">Theme Pack</span>
+                <span className="text-cyan-300 font-medium">{activeThemePack.name}</span>
               </div>
               <div className="grid grid-cols-[100px_1fr] gap-2 items-center">
                 <span className="text-zinc-400">Ruang warna</span>

@@ -95,6 +95,41 @@ export const BROLL_PRESET_CARDS: BrollPresetCard[] = [
     accentColor: '#facc15',
     defaultDuration: 3.6,
   },
+  {
+    template: 'notification-pop',
+    name: 'Notifikasi Pop-Up',
+    desc: 'Banner notifikasi ala iOS/macOS untuk hook & transaksi',
+    accentColor: '#4ade80',
+    defaultDuration: 3.4,
+  },
+  {
+    template: 'donut-progress',
+    name: 'Grafik Donat %',
+    desc: 'Lingkaran persentase beranimasi + angka utama',
+    accentColor: '#38bdf8',
+    defaultDuration: 3.8,
+  },
+  {
+    template: 'definition-card',
+    name: 'Kartu Definisi',
+    desc: 'Glosarium modern: istilah, cara baca & makna inti',
+    accentColor: '#facc15',
+    defaultDuration: 4.0,
+  },
+  {
+    template: 'step-progress',
+    name: 'Progress Langkah',
+    desc: 'Indikator langkah dinamis dengan bar progress',
+    accentColor: '#a855f7',
+    defaultDuration: 3.6,
+  },
+  {
+    template: 'browser-scroll',
+    name: 'Browser Scroll',
+    desc: 'Frame web minimalis dengan efek gulir & stabilo',
+    accentColor: '#38bdf8',
+    defaultDuration: 4.4,
+  },
 ];
 
 export interface CaptionPresetCard {
@@ -397,6 +432,85 @@ export function createDocumentaryBrollFromTemplate(
         stampText: 'CATAT INI',
       };
       break;
+    case 'notification-pop':
+      title = 'Notifikasi Penjualan Masuk';
+      config = {
+        template: 'notification-pop',
+        displayMode: 'overlay',
+        accentColor: '#4ade80',
+        notifAppName: 'PAYMENT ALERT',
+        notifTimeLabel: 'Baru saja',
+        notifBadgeText: 'Rp',
+        headline: 'Pembayaran Masuk +Rp 4.850.000',
+        bodyText: 'Invoice #2026-089 berhasil dibayar otomatis lewat funnel landing page.',
+        stampText: 'LIVE',
+      };
+      break;
+    case 'donut-progress':
+      title = 'Metrik Retensi 78%';
+      config = {
+        template: 'donut-progress',
+        displayMode: 'cutaway',
+        accentColor: '#38bdf8',
+        headline: 'Rasio Retensi Pelanggan',
+        subheadline: 'Kontribusi repeat order terhadap total omzet kuartal ini',
+        donutPercent: 78,
+        donutCenterLabel: 'REPEAT ORDER',
+        donutLegendItems: [
+          { label: 'Pelanggan Lama', value: '78%' },
+          { label: 'Pelanggan Baru', value: '22%' },
+        ],
+        stampText: 'DATA',
+      };
+      break;
+    case 'definition-card':
+      title = 'Definisi: Leverage';
+      config = {
+        template: 'definition-card',
+        displayMode: 'cutaway',
+        accentColor: '#facc15',
+        headline: 'Leverage',
+        defPhonetic: '/ˈlev.ər.ɪdʒ/',
+        defCategory: 'KATA BENDA · BISNIS',
+        bodyText:
+          'Kemampuan melipatgandakan hasil tanpa harus melipatgandakan waktu dan tenaga secara langsung melalui sistem, teknologi, atau konten.',
+        highlightPhrase: 'melipatgandakan hasil',
+        defExample: '“Satu video edukasi yang tepat bisa bekerja menjual 24 jam nonstop.”',
+        stampText: 'GLOSARIUM',
+      };
+      break;
+    case 'step-progress':
+      title = 'Langkah 2 dari 4';
+      config = {
+        template: 'step-progress',
+        displayMode: 'overlay',
+        accentColor: '#a855f7',
+        headline: 'Kunci Retensi di 3 Detik Pertama',
+        subheadline: 'Buka video dengan konflik visual atau angka mengejutkan agar penonton berhenti scroll.',
+        stepCurrent: 2,
+        stepTotal: 4,
+        stepLabels: ['Riset', 'Hook', 'B-Roll', 'CTA'],
+        stampText: 'STEP 2',
+      };
+      break;
+    case 'browser-scroll':
+      title = 'Riset Web & Studi Kasus';
+      config = {
+        template: 'browser-scroll',
+        displayMode: 'cutaway',
+        accentColor: '#38bdf8',
+        sourceName: 'LAPORAN RISET 2026',
+        browserUrl: 'https://riset.bisnis.id/studi-retensi-video-2026',
+        headline: 'Studi Retensi Video Pendek 2026',
+        highlightPhrase: 'retensi naik hingga 2,8x',
+        browserSections: [
+          'Analisis terhadap 12.400 video pendek edukasi menunjukkan perubahan pola konsumsi penonton yang drastis dalam 12 bulan terakhir.',
+          'Video yang menyisipkan visual B-Roll dinamis setiap 4–6 detik mencatat retensi naik hingga 2,8x dibanding video talking-head statis.',
+          'Selain visual, transisi rapi dan struktur naskah berbasis bukti data terbukti meningkatkan rasio simpan (save rate) sebesar 64%.',
+        ],
+        stampText: 'VERIFIED',
+      };
+      break;
     case 'newspaper-highlight':
     default:
       title = '70% Bisnis F&B Tutup di Tahun 1';
@@ -415,6 +529,23 @@ export function createDocumentaryBrollFromTemplate(
       break;
   }
 
+  const defaultOverlayLayout =
+    template === 'notification-pop'
+      ? {
+          mode: 'overlay' as const,
+          position: 'top-center' as const,
+          scale: 0.78,
+          opacity: 0.98,
+        }
+      : template === 'step-progress'
+      ? {
+          mode: 'overlay' as const,
+          position: 'top-center' as const,
+          scale: 0.76,
+          opacity: 0.96,
+        }
+      : undefined;
+
   return {
     id: `doc-preset-${template}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     title,
@@ -425,6 +556,7 @@ export function createDocumentaryBrollFromTemplate(
     category: 'documentary',
     opacity: 1,
     blendMode: 'source-over',
+    overlayLayout: defaultOverlayLayout,
     motionGraphic: config,
   };
 }

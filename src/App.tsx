@@ -13,6 +13,7 @@ import { DocumentaryBrollModal } from './components/DocumentaryBrollModal';
 import { CaptionEditModal } from './components/CaptionEditModal';
 import { ScriptEditModal } from './components/ScriptEditModal';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
+import { getThemePackConfig } from './constants/themePacks';
 import {
   createDocumentaryBrollFromTemplate,
   createScriptItemFromPreset,
@@ -32,6 +33,7 @@ import {
   VideoClip,
   LayoutSettings,
   PreviewQuality,
+  ProjectThemePreset,
   ExplainerProject,
   BgmTrack,
   TrackVisibility,
@@ -109,6 +111,8 @@ export default function App() {
   const [filterSettings, setFilterSettings] = useState<VideoFilterSettings>(
     SAMPLE_PROJECTS[0].defaultFilter || FILTER_PRESETS['cinematic-teal']
   );
+  // Global 1-Click Theme Pack State
+  const [projectTheme, setProjectTheme] = useState<ProjectThemePreset>('viral-retention');
 
   // Timeline Tracks State
   const [captions, setCaptions] = useState<CaptionItem[]>(
@@ -585,6 +589,7 @@ export default function App() {
         previewQuality,
         layoutSettings,
         filterSettings,
+        projectTheme,
         videoClips: newClips,
         captions: keepExplainerSplit ? captions : [],
         brolls: [],
@@ -1067,7 +1072,18 @@ export default function App() {
       commitTimelineHistory();
 
       if (payload.kind === 'broll') {
-        const newBroll = createDocumentaryBrollFromTemplate(payload.template, insertAt, duration);
+        const baseBroll = createDocumentaryBrollFromTemplate(payload.template, insertAt, duration);
+        const themeCfg = getThemePackConfig(projectTheme);
+        const newBroll: BrollItem =
+          projectTheme !== 'viral-retention' && baseBroll.motionGraphic
+            ? {
+                ...baseBroll,
+                motionGraphic: {
+                  ...baseBroll.motionGraphic,
+                  accentColor: themeCfg.brollAccentColor,
+                },
+              }
+            : baseBroll;
         setBrolls((prev) => [...prev, newBroll]);
         setSelectedTimelineItem({ track: 'broll', id: newBroll.id });
         const previewTime = Number(
@@ -1123,7 +1139,7 @@ export default function App() {
         setTimeout(() => setStatusMessage(''), 3000);
       }
     },
-    [currentTime, duration, videoClips, commitTimelineHistory, handleUpdateVideoClips]
+    [currentTime, duration, videoClips, projectTheme, commitTimelineHistory, handleUpdateVideoClips]
   );
 
   // Add Documentary B-Rolls (Raymond Chin-style motion graphics)
@@ -1273,6 +1289,51 @@ export default function App() {
       setTimeout(() => setStatusMessage(''), 3000);
     },
     [captions.length, commitTimelineHistory]
+  );
+
+  const handleApplyThemePack = useCallback(
+    (
+      nextTheme: ProjectThemePreset,
+      options: { syncCaptionsAndBroll: boolean; syncVideoFilter: boolean }
+    ) => {
+      const pack = getThemePackConfig(nextTheme);
+      commitTimelineHistory();
+      setProjectTheme(nextTheme);
+
+      if (options.syncCaptionsAndBroll) {
+        setCaptions((prev) =>
+          prev.map((c) => ({
+            ...c,
+            style: pack.captionStyle,
+            color: pack.captionColor,
+          }))
+        );
+        setBrolls((prev) =>
+          prev.map((b) =>
+            b.type === 'documentary' && b.motionGraphic
+              ? {
+                  ...b,
+                  motionGraphic: {
+                    ...b.motionGraphic,
+                    accentColor: pack.brollAccentColor,
+                  },
+                }
+              : b
+          )
+        );
+      }
+
+      if (options.syncVideoFilter) {
+        setFilterSettings(FILTER_PRESETS[pack.filterPreset] || FILTER_PRESETS.none);
+      }
+
+      const appliedParts = ['Tema visual B-Roll'];
+      if (options.syncCaptionsAndBroll) appliedParts.push('Subtitle & aksen');
+      if (options.syncVideoFilter) appliedParts.push('Filter warna');
+      setStatusMessage(`Theme Pack "${pack.name}" aktif (${appliedParts.join(' + ')})!`);
+      setTimeout(() => setStatusMessage(''), 3200);
+    },
+    [commitTimelineHistory]
   );
 
   // Open Script Detail Edit Modal (double-click on Timeline or LeftLibraryPanel)
@@ -1609,6 +1670,7 @@ export default function App() {
           if (saved.duration > 0) setDuration(saved.duration);
           if (saved.layoutSettings) setLayoutSettings(saved.layoutSettings);
           if (saved.filterSettings) setFilterSettings(saved.filterSettings);
+          if (saved.projectTheme) setProjectTheme(saved.projectTheme);
           if (Array.isArray(saved.captions)) setCaptions(saved.captions);
           if (Array.isArray(saved.brolls)) setBrolls(restoredBrolls);
           if (Array.isArray(saved.scripts)) setScripts(saved.scripts);
@@ -1647,6 +1709,7 @@ export default function App() {
         previewQuality,
         layoutSettings,
         filterSettings,
+        projectTheme,
         videoClips,
         captions,
         brolls,
@@ -1681,6 +1744,7 @@ export default function App() {
       previewQuality,
       layoutSettings,
       filterSettings,
+      projectTheme,
       videoClips,
       captions,
       brolls,
@@ -2224,6 +2288,7 @@ export default function App() {
             workspaceLayout={workspaceLayout}
             onChangeWorkspaceLayout={handleChangeWorkspaceLayout}
             filterSettings={filterSettings}
+            projectTheme={projectTheme}
             captions={visibleCaptions}
             brolls={visibleBrolls}
             stickers={stickers}
@@ -2296,6 +2361,8 @@ export default function App() {
             captionsCount={captions.length}
             scriptsCount={scripts.length}
             filterSettings={filterSettings}
+            projectTheme={projectTheme}
+            onApplyThemePack={handleApplyThemePack}
             actionLogs={actionLogs}
             layoutSettings={layoutSettings}
             previewQuality={previewQuality}
@@ -2481,6 +2548,8 @@ export default function App() {
                 captionsCount={captions.length}
                 scriptsCount={scripts.length}
                 filterSettings={filterSettings}
+                projectTheme={projectTheme}
+                onApplyThemePack={handleApplyThemePack}
                 actionLogs={actionLogs}
                 layoutSettings={layoutSettings}
                 previewQuality={previewQuality}
@@ -2587,6 +2656,7 @@ export default function App() {
         duration={duration}
         currentTime={currentTime}
         aspectRatio={aspectRatio}
+        projectTheme={projectTheme}
         editingBroll={editingBroll}
         initialTranscript={brollModalInitialScript}
         onAddBrolls={handleAddDocumentaryBrolls}

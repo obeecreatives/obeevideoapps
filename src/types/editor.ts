@@ -44,7 +44,12 @@ export type DocumentaryBrollTemplate =
   | 'search-bar'
   | 'checklist-steps'
   | 'dashboard-mockup'
-  | 'kinetic-quote';
+  | 'kinetic-quote'
+  | 'notification-pop'
+  | 'donut-progress'
+  | 'definition-card'
+  | 'step-progress'
+  | 'browser-scroll';
 
 export type BrollOverlayPosition =
   | 'top-left'
@@ -99,8 +104,8 @@ export interface DocumentaryBrollConfig {
   counterTarget?: number; // e.g. 150
   counterSuffix?: string; // e.g. " Miliar" or "%"
   counterPoints?: string[];
-  // Timeline / VS fields
-  timelineMode?: 'timeline' | 'vs';
+  // Timeline / VS / Pros-Cons fields
+  timelineMode?: 'timeline' | 'vs' | 'pros-cons';
   timelineItems?: DocumentaryTimelineItem[];
   vsLeftTitle?: string;
   vsLeftPoints?: string[];
@@ -129,6 +134,25 @@ export interface DocumentaryBrollConfig {
   dashboardMetricLabel?: string;
   dashboardDelta?: string;
   dashboardKpis?: Array<{ label: string; value: string }>;
+  // Notification Pop-Up (iOS / macOS banner) fields
+  notifAppName?: string;
+  notifTimeLabel?: string;
+  notifBadgeText?: string;
+  // Donut Progress Metric fields
+  donutPercent?: number;
+  donutCenterLabel?: string;
+  donutLegendItems?: Array<{ label: string; value: string }>;
+  // Definition / Glossary Card fields
+  defPhonetic?: string;
+  defCategory?: string;
+  defExample?: string;
+  // Step Progress Bar fields
+  stepCurrent?: number;
+  stepTotal?: number;
+  stepLabels?: string[];
+  // Browser Frame Scroll fields
+  browserUrl?: string;
+  browserSections?: string[];
 }
 
 export interface BrollItem {
@@ -354,6 +378,13 @@ export interface TrackVisibility {
   video: boolean;
   audio: boolean;
 }
+
+export type ProjectThemePreset =
+  | 'viral-retention'
+  | 'apple-clean'
+  | 'documentary-editorial'
+  | 'saas-modern';
+
 
 
 

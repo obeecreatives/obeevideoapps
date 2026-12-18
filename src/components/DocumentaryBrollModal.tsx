@@ -35,6 +35,11 @@ import {
   Sliders,
   ExternalLink,
   Link2,
+  Bell,
+  PieChart,
+  BookOpen,
+  ListOrdered,
+  Globe,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -46,6 +51,7 @@ import {
   DocumentaryChartPoint,
   DocumentaryChatMessage,
   DocumentaryTimelineItem,
+  ProjectThemePreset,
 } from '../types/editor';
 import { generateDocumentaryBrolls } from '../services/aiDocumentaryBroll';
 import { requestEnrichedBrollPrompts } from '../services/aiDirector';
@@ -69,6 +75,7 @@ interface DocumentaryBrollModalProps {
   duration: number;
   currentTime: number;
   aspectRatio?: AspectRatio;
+  projectTheme?: ProjectThemePreset;
   editingBroll?: BrollItem | null;
   initialTranscript?: string;
   onAddBrolls: (items: BrollItem[], replaceExisting: boolean, summary?: string) => void;
@@ -169,6 +176,36 @@ const TEMPLATE_CARDS: {
     desc: 'Kutipan editorial tegas + sapuan stabilo neon',
     icon: <Quote className="w-4 h-4 text-amber-400" />,
   },
+  {
+    id: 'notification-pop',
+    name: 'Notifikasi Pop-Up',
+    desc: 'Banner notifikasi ala iOS/macOS untuk hook & transaksi',
+    icon: <Bell className="w-4 h-4 text-emerald-400" />,
+  },
+  {
+    id: 'donut-progress',
+    name: 'Grafik Donat %',
+    desc: 'Lingkaran persentase beranimasi + angka utama',
+    icon: <PieChart className="w-4 h-4 text-sky-400" />,
+  },
+  {
+    id: 'definition-card',
+    name: 'Kartu Definisi',
+    desc: 'Glosarium modern: istilah, cara baca & makna inti',
+    icon: <BookOpen className="w-4 h-4 text-amber-400" />,
+  },
+  {
+    id: 'step-progress',
+    name: 'Progress Langkah',
+    desc: 'Indikator langkah dinamis dengan bar progress',
+    icon: <ListOrdered className="w-4 h-4 text-purple-400" />,
+  },
+  {
+    id: 'browser-scroll',
+    name: 'Browser Scroll',
+    desc: 'Frame web minimalis dengan efek gulir & stabilo',
+    icon: <Globe className="w-4 h-4 text-cyan-400" />,
+  },
 ];
 
 const OVERLAY_POSITIONS: { id: BrollOverlayPosition; label: string }[] = [
@@ -210,6 +247,11 @@ const BUILTIN_DEFAULT_HEADLINES = new Set([
   'Checklist Wajib Sebelum Scale Up',
   'Analitik Retensi & Revenue',
   'Sistem yang rapi selalu mengalahkan kerja keras tanpa arah.',
+  'Pembayaran Masuk +Rp 4.850.000',
+  'Rasio Retensi Pelanggan',
+  'Leverage',
+  'Kunci Retensi di 3 Detik Pertama',
+  'Studi Retensi Video Pendek 2026',
 ]);
 
 function parseChartPoints(raw: string): DocumentaryChartPoint[] {
@@ -299,6 +341,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   duration,
   currentTime,
   aspectRatio = '16:9',
+  projectTheme = 'viral-retention',
   editingBroll = null,
   initialTranscript = '',
   onAddBrolls,
@@ -353,8 +396,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     'Margin Bersih 22%, Skala Nasional, Tanpa Bakar Uang'
   );
 
-  // Timeline / VS fields
-  const [timelineMode, setTimelineMode] = useState<'vs' | 'timeline'>('vs');
+  // Timeline / VS / Pros-Cons fields
+  const [timelineMode, setTimelineMode] = useState<'vs' | 'timeline' | 'pros-cons'>('vs');
   const [vsLeftTitle, setVsLeftTitle] = useState('CARA LAMA');
   const [vsLeftInput, setVsLeftInput] = useState('Bakar uang diskon, Andalkan viral sesaat, Margin tipis');
   const [vsRightTitle, setVsRightTitle] = useState('CARA CERDAS');
@@ -393,6 +436,34 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   const [dashboardDelta, setDashboardDelta] = useState('+38.4%');
   const [dashboardKpisRaw, setDashboardKpisRaw] = useState(
     'Conversion:6.8%, Repeat Order:54%, Net Margin:27.5%'
+  );
+
+  // Notification Pop-Up fields
+  const [notifAppName, setNotifAppName] = useState('PAYMENT ALERT');
+  const [notifTimeLabel, setNotifTimeLabel] = useState('Baru saja');
+  const [notifBadgeText, setNotifBadgeText] = useState('Rp');
+
+  // Donut Progress fields
+  const [donutPercent, setDonutPercent] = useState<number>(78);
+  const [donutCenterLabel, setDonutCenterLabel] = useState('REPEAT ORDER');
+  const [donutLegendRaw, setDonutLegendRaw] = useState('Pelanggan Lama:78%, Pelanggan Baru:22%');
+
+  // Definition Card fields
+  const [defPhonetic, setDefPhonetic] = useState('/ˈlev.ər.ɪdʒ/');
+  const [defCategory, setDefCategory] = useState('KATA BENDA · BISNIS');
+  const [defExample, setDefExample] = useState(
+    '“Satu video edukasi yang tepat bisa bekerja menjual 24 jam nonstop.”'
+  );
+
+  // Step Progress fields
+  const [stepCurrent, setStepCurrent] = useState<number>(2);
+  const [stepTotal, setStepTotal] = useState<number>(4);
+  const [stepLabelsRaw, setStepLabelsRaw] = useState('Riset, Hook, B-Roll, CTA');
+
+  // Browser Scroll fields
+  const [browserUrl, setBrowserUrl] = useState('https://riset.bisnis.id/studi-retensi-video-2026');
+  const [browserSectionsRaw, setBrowserSectionsRaw] = useState(
+    'Analisis terhadap 12.400 video pendek edukasi menunjukkan perubahan pola konsumsi penonton yang drastis dalam 12 bulan terakhir.\nVideo yang menyisipkan visual B-Roll dinamis setiap 4–6 detik mencatat retensi naik hingga 2,8x dibanding video talking-head statis.\nSelain visual, transisi rapi dan struktur naskah berbasis bukti data terbukti meningkatkan rasio simpan sebesar 64%.'
   );
 
   // Custom Photo / Screenshot Upload (used by photo-cutout, newspaper-highlight, quote-tweet)
@@ -591,6 +662,36 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         if (mg.dashboardKpis && mg.dashboardKpis.length > 0) {
           setDashboardKpisRaw(mg.dashboardKpis.map((k) => `${k.label}:${k.value}`).join(', '));
         }
+        setNotifAppName(mg.notifAppName || 'PAYMENT ALERT');
+        setNotifTimeLabel(mg.notifTimeLabel || 'Baru saja');
+        setNotifBadgeText(mg.notifBadgeText || 'Rp');
+        setDonutPercent(
+          typeof mg.donutPercent === 'number' && Number.isFinite(mg.donutPercent)
+            ? mg.donutPercent
+            : 78
+        );
+        setDonutCenterLabel(mg.donutCenterLabel || 'REPEAT ORDER');
+        if (mg.donutLegendItems && mg.donutLegendItems.length > 0) {
+          setDonutLegendRaw(mg.donutLegendItems.map((it) => `${it.label}:${it.value}`).join(', '));
+        }
+        setDefPhonetic(mg.defPhonetic || '/ˈlev.ər.ɪdʒ/');
+        setDefCategory(mg.defCategory || 'KATA BENDA · BISNIS');
+        setDefExample(mg.defExample || '');
+        setStepCurrent(
+          typeof mg.stepCurrent === 'number' && Number.isFinite(mg.stepCurrent)
+            ? mg.stepCurrent
+            : 2
+        );
+        setStepTotal(
+          typeof mg.stepTotal === 'number' && Number.isFinite(mg.stepTotal) ? mg.stepTotal : 4
+        );
+        if (mg.stepLabels && mg.stepLabels.length > 0) {
+          setStepLabelsRaw(mg.stepLabels.join(', '));
+        }
+        setBrowserUrl(mg.browserUrl || 'https://riset.bisnis.id/studi-retensi-video-2026');
+        if (mg.browserSections && mg.browserSections.length > 0) {
+          setBrowserSectionsRaw(mg.browserSections.join('\n'));
+        }
         setUploadedImageUrl(mg.imageUrl || editingBroll.url || '');
         setCustomMediaKind(null);
         setCustomMediaUrl('');
@@ -756,6 +857,36 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
           const [lbl, val] = part.split(':').map((s) => s.trim());
           return { label: lbl || 'KPI', value: val || '-' };
         }),
+      notifAppName: notifAppName.trim() || 'PAYMENT ALERT',
+      notifTimeLabel: notifTimeLabel.trim() || 'Baru saja',
+      notifBadgeText: notifBadgeText.trim() || 'Rp',
+      donutPercent: Math.max(0, Math.min(100, Number.isFinite(Number(donutPercent)) ? Number(donutPercent) : 78)),
+      donutCenterLabel: donutCenterLabel.trim() || 'SCORE',
+      donutLegendItems: donutLegendRaw
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .map((part) => {
+          const [lbl, val] = part.split(':').map((s) => s.trim());
+          return { label: lbl || 'Item', value: val || '-' };
+        }),
+      defPhonetic: defPhonetic.trim(),
+      defCategory: defCategory.trim() || 'KATA BENDA · GLOSARIUM',
+      defExample: defExample.trim(),
+      stepCurrent: Math.max(1, Math.min(8, Math.round(Number(stepCurrent) || 1))),
+      stepTotal: Math.max(2, Math.min(8, Math.round(Number(stepTotal) || 4))),
+      stepLabels: stepLabelsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 8),
+      browserUrl: browserUrl.trim() || 'https://riset.bisnis.id/laporan-2026',
+      browserSections: browserSectionsRaw
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 4),
       imageUrl: uploadedImageUrl || undefined,
     };
   }, [
@@ -799,6 +930,20 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     dashboardMetricValue,
     dashboardDelta,
     dashboardKpisRaw,
+    notifAppName,
+    notifTimeLabel,
+    notifBadgeText,
+    donutPercent,
+    donutCenterLabel,
+    donutLegendRaw,
+    defPhonetic,
+    defCategory,
+    defExample,
+    stepCurrent,
+    stepTotal,
+    stepLabelsRaw,
+    browserUrl,
+    browserSectionsRaw,
     uploadedImageUrl,
   ]);
 
@@ -1046,7 +1191,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       h,
       previewImgEl,
       false,
-      displayMode === 'overlay' ? liveOverlayLayout : undefined
+      displayMode === 'overlay' ? liveOverlayLayout : undefined,
+      projectTheme
     );
   }, [
     isOpen,
@@ -1063,6 +1209,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     customMediaKind,
     customMediaUrl,
     customMediaImgEl,
+    projectTheme,
   ]);
 
   const handleTogglePreviewPlay = () => {
@@ -1129,6 +1276,53 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         setDisplayMode('overlay');
         setAccentColor('#facc15');
         setStampText('CATAT INI');
+      } else if (nextTemplate === 'notification-pop') {
+        setHeadline('Pembayaran Masuk +Rp 4.850.000');
+        setBodyText('Invoice #2026-089 berhasil dibayar otomatis lewat funnel landing page.');
+        setNotifAppName('PAYMENT ALERT');
+        setNotifTimeLabel('Baru saja');
+        setNotifBadgeText('Rp');
+        setDisplayMode('overlay');
+        setOverlayPosition('top-center');
+        setOverlayScale(0.78);
+        setAccentColor('#4ade80');
+        setStampText('');
+      } else if (nextTemplate === 'donut-progress') {
+        setHeadline('Rasio Retensi Pelanggan');
+        setSubheadline('Kontribusi repeat order terhadap total omzet kuartal ini');
+        setDonutPercent(78);
+        setDonutCenterLabel('REPEAT ORDER');
+        setAccentColor('#38bdf8');
+        setStampText('DATA');
+      } else if (nextTemplate === 'definition-card') {
+        setHeadline('Leverage');
+        setDefPhonetic('/ˈlev.ər.ɪdʒ/');
+        setDefCategory('KATA BENDA · BISNIS');
+        setBodyText(
+          'Kemampuan melipatgandakan hasil tanpa harus melipatgandakan waktu dan tenaga secara langsung melalui sistem, teknologi, atau konten.'
+        );
+        setHighlightPhrase('melipatgandakan hasil');
+        setDefExample('“Satu video edukasi yang tepat bisa bekerja menjual 24 jam nonstop.”');
+        setAccentColor('#facc15');
+        setStampText('GLOSARIUM');
+      } else if (nextTemplate === 'step-progress') {
+        setHeadline('Kunci Retensi di 3 Detik Pertama');
+        setSubheadline('Buka video dengan konflik visual atau angka mengejutkan agar penonton berhenti scroll.');
+        setStepCurrent(2);
+        setStepTotal(4);
+        setStepLabelsRaw('Riset, Hook, B-Roll, CTA');
+        setDisplayMode('overlay');
+        setOverlayPosition('top-center');
+        setOverlayScale(0.76);
+        setAccentColor('#a855f7');
+        setStampText('');
+      } else if (nextTemplate === 'browser-scroll') {
+        setHeadline('Studi Retensi Video Pendek 2026');
+        setSourceName('LAPORAN RISET 2026');
+        setBrowserUrl('https://riset.bisnis.id/studi-retensi-video-2026');
+        setHighlightPhrase('retensi naik hingga 2,8x');
+        setAccentColor('#38bdf8');
+        setStampText('VERIFIED');
       } else if (nextTemplate === 'newspaper-highlight') {
         setHeadline('70% Bisnis F&B Tutup di Tahun Pertama');
         setSubheadline('Bukan karena produknya jelek, tapi salah hitung cashflow');
@@ -2718,6 +2912,14 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                       ? 'Isi Postingan / Kutipan Utama'
                       : template === 'kinetic-quote'
                       ? 'Kalimat Kutipan Kinetik'
+                      : template === 'notification-pop'
+                      ? 'Judul Notifikasi (Hook / Transaksi)'
+                      : template === 'definition-card'
+                      ? 'Istilah / Kata Utama'
+                      : template === 'step-progress'
+                      ? 'Judul Langkah Aktif'
+                      : template === 'browser-scroll'
+                      ? 'Judul Halaman / Artikel Web'
                       : template === 'chat-bubble'
                       ? 'Judul Klip (Label di Timeline)'
                       : template === 'checklist-steps'
@@ -2746,7 +2948,12 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                 </div>
               </div>
 
-              {template !== 'big-counter' && template !== 'chat-bubble' && template !== 'quote-tweet' && (
+              {template !== 'big-counter' &&
+                template !== 'chat-bubble' &&
+                template !== 'quote-tweet' &&
+                template !== 'notification-pop' &&
+                template !== 'definition-card' &&
+                template !== 'browser-scroll' && (
                 <div className="space-y-1">
                   <label className="text-[11px] text-zinc-400">
                     {template === 'search-bar'
@@ -2921,40 +3128,67 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
 
               {template === 'timeline-vs' && (
                 <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
-                  <div className="flex gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       onClick={() => setTimelineMode('vs')}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                         timelineMode === 'vs'
                           ? 'bg-rose-500/20 border-rose-400 text-rose-200'
                           : 'bg-zinc-900 border-zinc-800 text-zinc-400'
                       }`}
                     >
-                      Perbandingan 2 Kubu (VS)
+                      VS 2 Kubu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTimelineMode('pros-cons');
+                        if (vsLeftTitle === 'CARA LAMA' || vsLeftTitle === 'SEBELUM') {
+                          setVsLeftTitle('KELEBIHAN (PRO)');
+                        }
+                        if (vsRightTitle === 'CARA CERDAS' || vsRightTitle === 'SESUDAH') {
+                          setVsRightTitle('KEKURANGAN (KONTRA)');
+                        }
+                      }}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                        timelineMode === 'pros-cons'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      Pro vs Kontra (✓/✕)
                     </button>
                     <button
                       type="button"
                       onClick={() => setTimelineMode('timeline')}
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                         timelineMode === 'timeline'
                           ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
                           : 'bg-zinc-900 border-zinc-800 text-zinc-400'
                       }`}
                     >
-                      Alur Tahun (Timeline)
+                      Alur Tahun
                     </button>
                   </div>
 
-                  {timelineMode === 'vs' ? (
+                  {timelineMode === 'vs' || timelineMode === 'pros-cons' ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="space-y-1.5">
                         <input
                           type="text"
                           value={vsLeftTitle}
                           onChange={(e) => setVsLeftTitle(e.target.value)}
-                          placeholder="Judul Kiri (Merah)"
-                          className="w-full bg-zinc-900 border border-rose-500/40 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-rose-200"
+                          placeholder={
+                            timelineMode === 'pros-cons'
+                              ? 'Judul Kiri — Pro / Fakta (Hijau ✓)'
+                              : 'Judul Kiri (Merah)'
+                          }
+                          className={`w-full bg-zinc-900 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                            timelineMode === 'pros-cons'
+                              ? 'border border-emerald-500/40 text-emerald-200'
+                              : 'border border-rose-500/40 text-rose-200'
+                          }`}
                         />
                         <textarea
                           rows={2}
@@ -2969,8 +3203,16 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                           type="text"
                           value={vsRightTitle}
                           onChange={(e) => setVsRightTitle(e.target.value)}
-                          placeholder="Judul Kanan (Hijau)"
-                          className="w-full bg-zinc-900 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-200"
+                          placeholder={
+                            timelineMode === 'pros-cons'
+                              ? 'Judul Kanan — Kontra / Mitos (Merah ✕)'
+                              : 'Judul Kanan (Hijau)'
+                          }
+                          className={`w-full bg-zinc-900 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                            timelineMode === 'pros-cons'
+                              ? 'border border-rose-500/40 text-rose-200'
+                              : 'border border-emerald-500/40 text-emerald-200'
+                          }`}
                         />
                         <textarea
                           rows={2}
@@ -3368,6 +3610,256 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
                         className="w-full bg-zinc-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-amber-200"
                       />
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {template === 'notification-pop' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Nama Aplikasi</label>
+                      <input
+                        type="text"
+                        value={notifAppName}
+                        onChange={(e) => setNotifAppName(e.target.value)}
+                        placeholder="PAYMENT ALERT"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Ikon Singkat (1-3 huruf)</label>
+                      <input
+                        type="text"
+                        value={notifBadgeText}
+                        onChange={(e) => setNotifBadgeText(e.target.value)}
+                        placeholder="Rp"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-emerald-300"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Waktu</label>
+                      <input
+                        type="text"
+                        value={notifTimeLabel}
+                        onChange={(e) => setNotifTimeLabel(e.target.value)}
+                        placeholder="Baru saja"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">Isi Pesan Notifikasi</label>
+                    <textarea
+                      rows={2}
+                      value={bodyText}
+                      onChange={(e) => setBodyText(e.target.value)}
+                      placeholder="Order #2026-089 berhasil dibayar otomatis..."
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 resize-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {template === 'donut-progress' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-sky-300 font-semibold">Persentase Utama</span>
+                        <span className="font-mono text-sky-200">{donutPercent}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        step={1}
+                        value={donutPercent}
+                        onChange={(e) => setDonutPercent(Number(e.target.value))}
+                        className="w-full accent-sky-400 cursor-pointer"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Label Tengah Donat</label>
+                      <input
+                        type="text"
+                        value={donutCenterLabel}
+                        onChange={(e) => setDonutCenterLabel(e.target.value)}
+                        placeholder="REPEAT ORDER"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      Rincian Legenda (format Label:Nilai dipisah koma, maks 3)
+                    </label>
+                    <input
+                      type="text"
+                      value={donutLegendRaw}
+                      onChange={(e) => setDonutLegendRaw(e.target.value)}
+                      placeholder="Pelanggan Lama:78%, Pelanggan Baru:22%"
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {template === 'definition-card' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Kategori / Jenis Kata</label>
+                      <input
+                        type="text"
+                        value={defCategory}
+                        onChange={(e) => setDefCategory(e.target.value)}
+                        placeholder="KATA BENDA · BISNIS"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Cara Baca / Fonetik</label>
+                      <input
+                        type="text"
+                        value={defPhonetic}
+                        onChange={(e) => setDefPhonetic(e.target.value)}
+                        placeholder="/ˈlev.ər.ɪdʒ/"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">Arti / Penjelasan Singkat</label>
+                    <textarea
+                      rows={2}
+                      value={bodyText}
+                      onChange={(e) => setBodyText(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 resize-none"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-amber-300 font-semibold">
+                        Frasa Disapu Stabilo (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={highlightPhrase}
+                        onChange={(e) => setHighlightPhrase(e.target.value)}
+                        placeholder="melipatgandakan hasil"
+                        className="w-full bg-zinc-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-amber-200"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Contoh Kalimat (Opsional)</label>
+                      <input
+                        type="text"
+                        value={defExample}
+                        onChange={(e) => setDefExample(e.target.value)}
+                        placeholder="“Satu video edukasi bisa bekerja 24 jam.”"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {template === 'step-progress' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-purple-300 font-semibold">Langkah Aktif</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={stepTotal}
+                        step={1}
+                        value={stepCurrent}
+                        onChange={(e) =>
+                          setStepCurrent(Math.max(1, Math.min(stepTotal, Number(e.target.value) || 1)))
+                        }
+                        className="w-full bg-zinc-900 border border-purple-500/40 rounded-lg px-2.5 py-1.5 text-xs font-bold text-purple-200"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Total Langkah (2–8)</label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={8}
+                        step={1}
+                        value={stepTotal}
+                        onChange={(e) => {
+                          const nextTot = Math.max(2, Math.min(8, Number(e.target.value) || 4));
+                          setStepTotal(nextTot);
+                          if (stepCurrent > nextTot) setStepCurrent(nextTot);
+                        }}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      Label Singkat Tiap Langkah (pisah koma)
+                    </label>
+                    <input
+                      type="text"
+                      value={stepLabelsRaw}
+                      onChange={(e) => setStepLabelsRaw(e.target.value)}
+                      placeholder="Riset, Hook, B-Roll, CTA"
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {template === 'browser-scroll' && (
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Alamat URL Browser</label>
+                      <input
+                        type="text"
+                        value={browserUrl}
+                        onChange={(e) => setBrowserUrl(e.target.value)}
+                        placeholder="https://riset.bisnis.id/laporan-2026"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Badge Situs / Kicker</label>
+                      <input
+                        type="text"
+                        value={sourceName}
+                        onChange={(e) => setSourceName(e.target.value)}
+                        placeholder="LAPORAN RISET 2026"
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-amber-300 font-semibold">
+                      Frasa Stabilo di Halaman Web (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={highlightPhrase}
+                      onChange={(e) => setHighlightPhrase(e.target.value)}
+                      placeholder="retensi naik hingga 2,8x"
+                      className="w-full bg-zinc-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-amber-200"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      Paragraf Konten yang Digulir (1 baris = 1 paragraf, maks 4)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={browserSectionsRaw}
+                      onChange={(e) => setBrowserSectionsRaw(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 resize-none"
+                    />
                   </div>
                 </div>
               )}

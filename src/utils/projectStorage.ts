@@ -6,6 +6,7 @@ import {
   ExplainerProject,
   LayoutSettings,
   PreviewQuality,
+  ProjectThemePreset,
   SampleProject,
   ScriptItem,
   StickerOverlay,
@@ -36,6 +37,7 @@ export interface PersistedProjectData {
   previewQuality: PreviewQuality;
   layoutSettings: LayoutSettings;
   filterSettings: VideoFilterSettings;
+  projectTheme?: ProjectThemePreset;
   videoClips: VideoClip[];
   captions: CaptionItem[];
   brolls: BrollItem[];

@@ -12,7 +12,9 @@ import {
   PipPosition,
   ExplainerProject,
   BgmTrack,
+  ProjectThemePreset,
 } from '../types/editor';
+import { getThemePackConfig } from '../constants/themePacks';
 import { renderExplainerBoard } from '../utils/explainerRenderer';
 import {
   computeBrollOverlayRect,
@@ -53,6 +55,7 @@ interface VideoCanvasProps {
   workspaceLayout?: WorkspaceLayoutMode;
   onChangeWorkspaceLayout?: (mode: WorkspaceLayoutMode) => void;
   filterSettings: VideoFilterSettings;
+  projectTheme?: ProjectThemePreset;
   captions: CaptionItem[];
   brolls: BrollItem[];
   stickers: StickerOverlay[];
@@ -89,6 +92,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   workspaceLayout = 'default',
   onChangeWorkspaceLayout,
   filterSettings,
+  projectTheme = 'viral-retention',
   captions,
   brolls,
   stickers,
@@ -1102,7 +1106,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           height,
           customImg,
           !isExporting && previewQuality !== 'high',
-          activeBroll.overlayLayout
+          activeBroll.overlayLayout,
+          projectTheme
         );
       } else {
         const isFloating = activeBroll.overlayLayout?.mode === 'overlay';
@@ -1228,8 +1233,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             : baseUnit * (aspectRatio === '9:16' ? 0.054 : 0.05)
         )
       );
+      const themeCfg = getThemePackConfig(projectTheme);
       const fontWeight = isHormozi ? 900 : isClean ? 600 : 800;
-      ctx.font = `${fontWeight} ${fontSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      const capFontFamily =
+        projectTheme === 'documentary-editorial' && isClean
+          ? themeCfg.headlineFont
+          : projectTheme === 'apple-clean'
+          ? themeCfg.headlineFont
+          : "'Plus Jakarta Sans', system-ui, sans-serif";
+      ctx.font = `${fontWeight} ${fontSize}px ${capFontFamily}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
 
@@ -1454,6 +1466,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   }, [
     aspectRatio,
     filterSettings,
+    projectTheme,
     layoutSettings,
     captions,
     brolls,

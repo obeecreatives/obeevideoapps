@@ -39,6 +39,11 @@ import {
   Copy,
   Check,
   Sparkles,
+  Bell,
+  PieChart,
+  BookOpen,
+  ListOrdered,
+  Globe,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -130,6 +135,16 @@ const renderBrollIcon = (template: DocumentaryBrollTemplate, color: string) => {
       return <LayoutDashboard className="w-4 h-4 shrink-0" style={style} />;
     case 'kinetic-quote':
       return <Quote className="w-4 h-4 shrink-0" style={style} />;
+    case 'notification-pop':
+      return <Bell className="w-4 h-4 shrink-0" style={style} />;
+    case 'donut-progress':
+      return <PieChart className="w-4 h-4 shrink-0" style={style} />;
+    case 'definition-card':
+      return <BookOpen className="w-4 h-4 shrink-0" style={style} />;
+    case 'step-progress':
+      return <ListOrdered className="w-4 h-4 shrink-0" style={style} />;
+    case 'browser-scroll':
+      return <Globe className="w-4 h-4 shrink-0" style={style} />;
     case 'photo-cutout':
     default:
       return <ImagePlus className="w-4 h-4 shrink-0" style={style} />;
@@ -782,7 +797,9 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                       : tmpl === 'big-counter'
                       ? 'Counter'
                       : tmpl === 'timeline-vs'
-                      ? 'Timeline/VS'
+                      ? b.motionGraphic?.timelineMode === 'pros-cons'
+                        ? 'Pro/Kontra'
+                        : 'Timeline/VS'
                       : tmpl === 'photo-cutout'
                       ? 'Kolase'
                       : tmpl === 'chat-bubble'
@@ -797,6 +814,16 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                       ? 'Dashboard'
                       : tmpl === 'kinetic-quote'
                       ? 'Kinetik'
+                      : tmpl === 'notification-pop'
+                      ? 'Notifikasi'
+                      : tmpl === 'donut-progress'
+                      ? 'Donat %'
+                      : tmpl === 'definition-card'
+                      ? 'Definisi'
+                      : tmpl === 'step-progress'
+                      ? 'Progress'
+                      : tmpl === 'browser-scroll'
+                      ? 'Browser'
                       : b.type === 'video'
                       ? 'Video B-Roll'
                       : b.type === 'image'

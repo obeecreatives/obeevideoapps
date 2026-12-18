@@ -729,15 +729,20 @@ Kembalikan HANYA JSON valid dengan format persis seperti ini (JANGAN tambah teks
 
 ATURAN:
 - Hasilkan tepat ${count} objek di dalam array "clips".
-- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs", "chat-bubble", "quote-tweet", "search-bar", "checklist-steps", "dashboard-mockup", "kinetic-quote".
-- Untuk "timeline-vs" boleh pakai "timelineMode": "timeline" dengan "timelineItems": [{"label":"2022","title":"Fase 1","desc":"Singkat maks 5 kata"}, ...3 item] ATAU "vs".
+- Variasikan "template" di antara: "newspaper-highlight", "chart-trend", "big-counter", "timeline-vs", "chat-bubble", "quote-tweet", "search-bar", "checklist-steps", "dashboard-mockup", "kinetic-quote", "notification-pop", "donut-progress", "definition-card", "step-progress", "browser-scroll".
+- Untuk "timeline-vs" boleh pakai "timelineMode": "timeline" dengan "timelineItems": [{"label":"2022","title":"Fase 1","desc":"Singkat maks 5 kata"}, ...3 item], ATAU "vs", ATAU "pros-cons" (Kelebihan ✓ vs Kekurangan ✕).
 - Untuk "chat-bubble" isi: "chatContactName", "chatStatus" ("Online"), "chatMessages": [{"sender":"left"|"right","text":"pesan singkat","time":"09:41"}, ...2-3 item].
 - Untuk "quote-tweet" isi: "headline" (isi tweet maks 18 kata), "highlightPhrase" (frasa kunci), "socialAuthor", "socialHandle" ("@handle"), "socialLikes" ("18,4K"), "socialReposts" ("3,1K"), "socialReplies" ("640").
 - Untuk "search-bar" isi: "headline" (kata kunci pencarian), "subheadline" (ringkasan jawaban instan), "searchSuggestions": [3 saran pencarian].
 - Untuk "checklist-steps" isi: "headline", "checklistMode": "check"|"warning", "checklistItems": [3-4 poin singkat].
 - Untuk "dashboard-mockup" isi: "dashboardDomain" ("app.analytics.io/revenue"), "dashboardMetricLabel", "dashboardMetricValue" ("Rp 1,4M"), "dashboardDelta" ("+38%"), "isPositiveTrend": true|false, "dashboardKpis": [{"label":"Margin","value":"26%"}, ...3 item], "dataPoints": [5 titik].
 - Untuk "kinetic-quote" isi: "sourceName" ("INSIGHT UTAMA"), "headline" (kutipan tajam maks 14 kata), "highlightPhrase" (2-4 kata kunci persis dari headline), "subheadline" (catatan singkat).
-- Warna accentColor pilih dari: "#facc15", "#4ade80", "#f43f5e", "#38bdf8".
+- Untuk "notification-pop" isi: "notifAppName" ("PAYMENT ALERT"), "notifTimeLabel" ("Baru saja"), "notifBadgeText" ("Rp"), "headline" (judul notifikasi), "bodyText" (pesan singkat).
+- Untuk "donut-progress" isi: "headline", "subheadline", "donutPercent" (angka 10-98), "donutCenterLabel" ("RETENSI"), "donutLegendItems": [{"label":"Utama","value":"78%"},{"label":"Lainnya","value":"22%"}].
+- Untuk "definition-card" isi: "headline" (istilah utama), "defCategory" ("KATA BENDA · BISNIS"), "defPhonetic" ("/is.ti.lah/"), "bodyText" (arti singkat), "highlightPhrase" (frasa kunci), "defExample" (contoh kalimat singkat).
+- Untuk "step-progress" isi: "headline", "subheadline", "stepCurrent" (1-4), "stepTotal" (3-5), "stepLabels": [3-5 label 1 kata].
+- Untuk "browser-scroll" isi: "sourceName", "browserUrl" ("https://..."), "headline", "highlightPhrase", "browserSections": [3 paragraf pendek].
+- Warna accentColor pilih dari: "#facc15", "#4ade80", "#f43f5e", "#38bdf8", "#a855f7".
 - Semua teks HARUS ringkas, padat, dan dalam Bahasa Indonesia.`;
 
     const brollConfig = {
@@ -819,7 +824,30 @@ ATURAN:
       'checklist-steps',
       'dashboard-mockup',
       'kinetic-quote',
+      'notification-pop',
+      'donut-progress',
+      'definition-card',
+      'step-progress',
+      'browser-scroll',
     ]);
+
+    const fallbackCycle = [
+      'newspaper-highlight',
+      'chart-trend',
+      'big-counter',
+      'timeline-vs',
+      'chat-bubble',
+      'quote-tweet',
+      'search-bar',
+      'checklist-steps',
+      'dashboard-mockup',
+      'kinetic-quote',
+      'notification-pop',
+      'donut-progress',
+      'definition-card',
+      'step-progress',
+      'browser-scroll',
+    ];
 
     const slotDuration = totalDur / rawClips.length;
     const clipDur = Math.max(2.6, Math.min(4.2, slotDuration * 0.85));
@@ -829,7 +857,7 @@ ATURAN:
       const adjustedDur = Number(Math.min(clipDur, Math.max(2.0, totalDur - startSec)).toFixed(2));
       const template = validTemplates.has(c.template)
         ? c.template
-        : (['newspaper-highlight', 'chart-trend', 'big-counter', 'timeline-vs', 'chat-bubble', 'quote-tweet', 'search-bar', 'checklist-steps', 'dashboard-mockup', 'kinetic-quote'][idx % 10]);
+        : fallbackCycle[idx % fallbackCycle.length];
 
       return {
         id: `doc-broll-${Date.now()}-${idx}`,
@@ -860,7 +888,12 @@ ATURAN:
           counterTarget: Number.isFinite(Number(c.counterTarget)) ? Number(c.counterTarget) : 100,
           counterSuffix: c.counterSuffix || '%',
           counterPoints: Array.isArray(c.counterPoints) ? c.counterPoints.slice(0, 3) : [],
-          timelineMode: c.timelineMode === 'timeline' ? 'timeline' : 'vs',
+          timelineMode:
+            c.timelineMode === 'timeline'
+              ? 'timeline'
+              : c.timelineMode === 'pros-cons'
+              ? 'pros-cons'
+              : 'vs',
           timelineItems: Array.isArray(c.timelineItems) ? c.timelineItems.slice(0, 3) : [],
           vsLeftTitle: c.vsLeftTitle || 'CARA LAMA',
           vsLeftPoints: Array.isArray(c.vsLeftPoints) ? c.vsLeftPoints.slice(0, 3) : [],
@@ -882,6 +915,22 @@ ATURAN:
           dashboardMetricValue: c.dashboardMetricValue || 'Rp 1,4M',
           dashboardDelta: c.dashboardDelta || '+38%',
           dashboardKpis: Array.isArray(c.dashboardKpis) ? c.dashboardKpis.slice(0, 3) : [],
+          notifAppName: c.notifAppName || 'PAYMENT ALERT',
+          notifTimeLabel: c.notifTimeLabel || 'Baru saja',
+          notifBadgeText: c.notifBadgeText || 'Rp',
+          donutPercent: Number.isFinite(Number(c.donutPercent))
+            ? Math.max(0, Math.min(100, Number(c.donutPercent)))
+            : 78,
+          donutCenterLabel: c.donutCenterLabel || 'SCORE',
+          donutLegendItems: Array.isArray(c.donutLegendItems) ? c.donutLegendItems.slice(0, 3) : [],
+          defPhonetic: c.defPhonetic || '',
+          defCategory: c.defCategory || 'KATA BENDA · BISNIS',
+          defExample: c.defExample || '',
+          stepCurrent: Number.isFinite(Number(c.stepCurrent)) ? Math.max(1, Number(c.stepCurrent)) : 2,
+          stepTotal: Number.isFinite(Number(c.stepTotal)) ? Math.max(2, Number(c.stepTotal)) : 4,
+          stepLabels: Array.isArray(c.stepLabels) ? c.stepLabels.slice(0, 8) : [],
+          browserUrl: c.browserUrl || 'https://riset.bisnis.id/laporan-2026',
+          browserSections: Array.isArray(c.browserSections) ? c.browserSections.slice(0, 4) : [],
         },
       };
     });
