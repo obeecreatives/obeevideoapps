@@ -27,6 +27,7 @@ import {
   Repeat,
   Eye,
   EyeOff,
+  Zap,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -38,6 +39,7 @@ import {
   TrackVisibility,
 } from '../types/editor';
 import { LIBRARY_DRAG_MIME } from '../constants/libraryPresets';
+import { getTransitionMeta, getSfxMeta } from '../constants/transitions';
 
 export interface TimelineSelection {
   track: 'script' | 'broll' | 'caption' | 'video';
@@ -1552,7 +1554,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                       }}
                       title={`B-Roll: ${b.title} (${b.startSec.toFixed(1)}s–${(
                         b.startSec + b.duration
-                      ).toFixed(1)}s) · Double-klik untuk edit teks · Geser / trim tepi`}
+                      ).toFixed(1)}s)${
+                        b.transitionIn && b.transitionIn !== 'none'
+                          ? ` · Transisi: ${getTransitionMeta(b.transitionIn).label}`
+                          : ''
+                      }${
+                        b.sfxType && b.sfxType !== 'none'
+                          ? ` · SFX: ${getSfxMeta(b.sfxType).label}`
+                          : ''
+                      } · Double-klik untuk edit teks · Geser / trim tepi`}
                     >
                       {/* Left Trim Handle */}
                       <div
@@ -1567,9 +1577,20 @@ export const Timeline: React.FC<TimelineProps> = ({
                         title="Tarik tepi kiri untuk potong awal B-Roll"
                       />
 
-                      <span className="truncate font-medium px-1 pointer-events-none">
-                        {b.title}
-                      </span>
+                      <div className="flex items-center gap-1 min-w-0 px-1 pointer-events-none">
+                        {((b.transitionIn && b.transitionIn !== 'none') ||
+                          (b.sfxType && b.sfxType !== 'none')) && (
+                          <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/45 border border-cyan-400/45 text-[8px] font-bold text-cyan-300 shrink-0">
+                            <Zap className="w-2 h-2" />
+                            {b.transitionIn && b.transitionIn !== 'none'
+                              ? getTransitionMeta(b.transitionIn).shortLabel
+                              : getSfxMeta(b.sfxType).shortLabel}
+                          </span>
+                        )}
+                        <span className="truncate font-medium">
+                          {b.title}
+                        </span>
+                      </div>
 
                       <div className="flex items-center gap-0.5 mr-1 shrink-0 z-10">
                         {onEditBroll && (
@@ -1655,7 +1676,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                           left: `${leftPercent}%`,
                           width: `${Math.max(1.5, widthPercent)}%`,
                         }}
-                        title={`${clip.title} (${clip.duration.toFixed(1)}s) · Klik untuk pilih, tekan Split (S) untuk memotong, tarik tepi untuk trim`}
+                        title={`${clip.title} (${clip.duration.toFixed(1)}s)${
+                          clip.transitionIn && clip.transitionIn !== 'none'
+                            ? ` · Transisi: ${getTransitionMeta(clip.transitionIn).label}`
+                            : ''
+                        }${
+                          clip.sfxType && clip.sfxType !== 'none'
+                            ? ` · SFX: ${getSfxMeta(clip.sfxType).label}`
+                            : ''
+                        } · Klik untuk pilih, tekan Split (S) untuk memotong, tarik tepi untuk trim`}
                       >
                         {/* Left Trim Handle */}
                         <div
@@ -1680,6 +1709,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                         />
 
                         <div className="flex items-center gap-1.5 truncate text-[11px] pointer-events-none">
+                          {((clip.transitionIn && clip.transitionIn !== 'none') ||
+                            (clip.sfxType && clip.sfxType !== 'none')) && (
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/50 border border-cyan-400/50 text-[8px] font-bold text-cyan-300 shrink-0">
+                              <Zap className="w-2 h-2" />
+                              {clip.transitionIn && clip.transitionIn !== 'none'
+                                ? getTransitionMeta(clip.transitionIn).shortLabel
+                                : getSfxMeta(clip.sfxType).shortLabel}
+                            </span>
+                          )}
                           <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>
                           <span className="font-medium truncate">{clip.title}</span>
                           <span className="text-[10px] text-zinc-300 font-mono tabular-nums hidden md:inline">

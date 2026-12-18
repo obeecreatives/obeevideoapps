@@ -3,7 +3,7 @@ import { Header, WorkspaceLayoutMode } from './components/Header';
 import { VideoCanvas } from './components/VideoCanvas';
 import { LeftLibraryPanel } from './components/LeftLibraryPanel';
 import { Timeline, TimelineSelection } from './components/Timeline';
-import { InspectorPanel } from './components/InspectorPanel';
+import { InspectorPanel, TransitionPatch } from './components/InspectorPanel';
 import { ExportModal } from './components/ExportModal';
 import { ArchitectureModal } from './components/ArchitectureModal';
 import { CameraRecorderModal } from './components/CameraRecorderModal';
@@ -14,6 +14,7 @@ import { CaptionEditModal } from './components/CaptionEditModal';
 import { ScriptEditModal } from './components/ScriptEditModal';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import { getThemePackConfig } from './constants/themePacks';
+import { getTransitionMeta } from './constants/transitions';
 import {
   createDocumentaryBrollFromTemplate,
   createScriptItemFromPreset,
@@ -2012,6 +2013,60 @@ export default function App() {
     [videoClips, duration, transcriptSpan, commitTimelineHistory]
   );
 
+  // Update Transition & Auto-Sync SFX on a single V1 Video clip or B-Roll clip
+  const handleUpdateClipTransition = useCallback(
+    (target: { track: 'video' | 'broll'; id: string }, patch: TransitionPatch) => {
+      commitTimelineHistory();
+      if (target.track === 'video') {
+        setVideoClips((prev) =>
+          prev.map((c) => (c.id === target.id ? { ...c, ...patch } : c))
+        );
+      } else {
+        setBrolls((prev) =>
+          prev.map((b) => (b.id === target.id ? { ...b, ...patch } : b))
+        );
+      }
+    },
+    [commitTimelineHistory]
+  );
+
+  // 1-Click Apply Transition & Auto-Sync SFX to all V1 cuts or all B-Roll clips
+  const handleApplyTransitionToAll = useCallback(
+    (track: 'video' | 'broll', patch: TransitionPatch) => {
+      commitTimelineHistory();
+      const meta = getTransitionMeta(patch.transitionIn);
+      if (track === 'video') {
+        setVideoClips((prev) =>
+          prev.map((c, idx) =>
+            prev.length > 1 && idx === 0 ? c : { ...c, ...patch }
+          )
+        );
+        const appliedCount = videoClips.length > 1 ? videoClips.length - 1 : videoClips.length;
+        setStatusMessage(
+          `Transisi "${meta.label}"${
+            patch.sfxType !== 'none' ? ` + SFX ${patch.sfxType}` : ''
+          } diterapkan ke ${appliedCount} potongan V1.`
+        );
+      } else {
+        setBrolls((prev) => prev.map((b) => ({ ...b, ...patch })));
+        setStatusMessage(
+          `Transisi "${meta.label}"${
+            patch.sfxType !== 'none' ? ` + SFX ${patch.sfxType}` : ''
+          } diterapkan ke seluruh ${brolls.length} klip B-Roll.`
+        );
+      }
+      setTimeout(() => setStatusMessage(''), 3200);
+    },
+    [commitTimelineHistory, videoClips.length, brolls.length]
+  );
+
+  // Jump playhead right before a clip's transition point and play immediately
+  const handlePreviewTransitionAt = useCallback((startSec: number) => {
+    const preRoll = startSec > 0.45 ? Number((startSec - 0.35).toFixed(2)) : 0;
+    setCurrentTime(preRoll);
+    setIsPlaying(true);
+  }, []);
+
   // Send the verified raw transcript straight into the AI B-Roll Studio generator
   const handleSendTranscriptToBrollAI = useCallback((transcriptText: string) => {
     setBrollModalInitialScript(transcriptText.trim());
@@ -2356,6 +2411,13 @@ export default function App() {
             projectTitle={currentProject.title}
             duration={duration}
             aspectRatio={aspectRatio}
+            videoClips={videoClips}
+            brolls={brolls}
+            selectedItem={selectedTimelineItem}
+            onSelectItem={setSelectedTimelineItem}
+            onUpdateClipTransition={handleUpdateClipTransition}
+            onApplyTransitionToAll={handleApplyTransitionToAll}
+            onPreviewTransitionAt={handlePreviewTransitionAt}
             videoClipsCount={videoClips.length}
             brollsCount={brolls.length}
             captionsCount={captions.length}
@@ -2543,6 +2605,13 @@ export default function App() {
                 projectTitle={currentProject.title}
                 duration={duration}
                 aspectRatio={aspectRatio}
+                videoClips={videoClips}
+                brolls={brolls}
+                selectedItem={selectedTimelineItem}
+                onSelectItem={setSelectedTimelineItem}
+                onUpdateClipTransition={handleUpdateClipTransition}
+                onApplyTransitionToAll={handleApplyTransitionToAll}
+                onPreviewTransitionAt={handlePreviewTransitionAt}
                 videoClipsCount={videoClips.length}
                 brollsCount={brolls.length}
                 captionsCount={captions.length}
@@ -2627,6 +2696,8 @@ export default function App() {
         duration={duration}
         currentTime={currentTime}
         filterSettings={filterSettings}
+        videoClips={videoClips}
+        brolls={visibleBrolls}
         bgmTrack={effectiveBgmTrack}
         audioDucking={audioDucking}
         explainerProject={explainerProject}

@@ -19,6 +19,16 @@ export interface VideoFilterSettings {
   warmth: number; // -50 to 50 (default 0)
 }
 
+export type TransitionType =
+  | 'none'
+  | 'fade-flash'
+  | 'whip-pan-left'
+  | 'zoom-blur'
+  | 'slide-up'
+  | 'glitch-cut';
+
+export type SfxType = 'none' | 'whoosh' | 'pop' | 'riser' | 'bass-drop';
+
 export interface VideoClip {
   id: string;
   mediaId?: string;
@@ -31,6 +41,11 @@ export interface VideoClip {
   speed: number;
   volume: number;
   muted: boolean;
+  transitionIn?: TransitionType;
+  transitionDuration?: number; // seconds, default 0.38
+  sfxType?: SfxType;
+  sfxAutoSync?: boolean;
+  sfxVolume?: number; // 0 - 1, default 0.75
 }
 
 export type DocumentaryBrollTemplate =
@@ -170,6 +185,11 @@ export interface BrollItem {
   overlayLayout?: BrollOverlayLayout;
   stockSearchQueryEn?: string;
   motionGraphic?: DocumentaryBrollConfig;
+  transitionIn?: TransitionType;
+  transitionDuration?: number; // seconds, default 0.36
+  sfxType?: SfxType;
+  sfxAutoSync?: boolean;
+  sfxVolume?: number; // 0 - 1, default 0.75
 }
 
 export interface CaptionItem {

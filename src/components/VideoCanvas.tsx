@@ -21,6 +21,11 @@ import {
   renderDocumentaryBroll,
 } from '../utils/documentaryBrollRenderer';
 import {
+  computeTransitionTransform,
+  drawTransitionOverlay,
+} from '../utils/transitionRenderer';
+import { playSfxLive } from '../utils/sfxSynthesizer';
+import {
   Play,
   Pause,
   Rewind,
@@ -178,6 +183,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const videoZoomWrapRef = useRef<HTMLDivElement>(null);
   const brollsRef = useRef<BrollItem[]>(brolls);
   brollsRef.current = brolls;
+  const isMutedRef = useRef<boolean>(isMuted);
+  isMutedRef.current = isMuted;
+  const triggeredSfxKeysRef = useRef<Set<string>>(new Set());
+  const lastSfxTimeRef = useRef<number>(currentTime);
 
   const recordEmittedPlaybackTime = useCallback((t: number) => {
     lastEmittedTimeRef.current = t;
@@ -508,6 +517,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
       syncBrollVideos(currentTimeRef.current, true);
     } else {
+      triggeredSfxKeysRef.current.clear();
+      lastSfxTimeRef.current = currentTimeRef.current;
       if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
       if (secVid && !secVid.paused) secVid.pause();
       if (expAudio && !expAudio.paused) expAudio.pause();
@@ -543,6 +554,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     currentTimeRef.current = currentTime;
     lastEmittedTimeRef.current = currentTime;
+    triggeredSfxKeysRef.current.clear();
+    lastSfxTimeRef.current = currentTime;
 
     const { clip } = findClipAtTime(currentTime);
     const activeVid = getVideoForClip(clip);
@@ -780,6 +793,18 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
 
     const currTime = currentTimeRef.current;
+    const { clip: activeClipNow } = findClipAtTime(currTime);
+    const v1LocalTime = currTime - activeClipNow.startSec;
+    const v1TransDur = activeClipNow.transitionDuration ?? 0.38;
+    const v1Transition = !isVideoTrackHidden
+      ? computeTransitionTransform(
+          activeClipNow.transitionIn,
+          v1LocalTime,
+          v1TransDur,
+          width,
+          height
+        )
+      : { tx: 0, ty: 0, scale: 1, alpha: 1, active: false, progress: 1 };
 
     // Check zoom keyframe
     let currentZoom = 1;
@@ -797,12 +822,28 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       Boolean(videoUrl) &&
       primaryVideo === videoRef.current;
 
-    // Apply GPU zoom directly on dedicated wrapper (never overwritten by React re-renders of <video style>)
+    // Apply GPU zoom + V1 entrance transition directly on dedicated wrapper
     if (videoZoomWrapRef.current) {
-      const nextTransform =
-        useDirectHardwareLayer && currentZoom !== 1 ? `scale(${currentZoom})` : '';
+      const combinedScale = currentZoom * (v1Transition.active ? v1Transition.scale : 1);
+      let nextTransform = '';
+      if (useDirectHardwareLayer) {
+        if (v1Transition.active && (v1Transition.tx !== 0 || v1Transition.ty !== 0)) {
+          const txPct = ((v1Transition.tx / Math.max(1, width)) * 100).toFixed(2);
+          const tyPct = ((v1Transition.ty / Math.max(1, height)) * 100).toFixed(2);
+          nextTransform = `translate3d(${txPct}%, ${tyPct}%, 0) scale(${combinedScale.toFixed(4)})`;
+        } else if (combinedScale !== 1) {
+          nextTransform = `scale(${combinedScale.toFixed(4)})`;
+        }
+      }
       if (videoZoomWrapRef.current.style.transform !== nextTransform) {
         videoZoomWrapRef.current.style.transform = nextTransform;
+      }
+      const nextOpacity =
+        useDirectHardwareLayer && v1Transition.active && v1Transition.alpha < 0.995
+          ? v1Transition.alpha.toFixed(3)
+          : '';
+      if (videoZoomWrapRef.current.style.opacity !== nextOpacity) {
+        videoZoomWrapRef.current.style.opacity = nextOpacity;
       }
     }
 
@@ -823,7 +864,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     if (useDirectHardwareLayer) {
       // True Zero-Copy Fast Path: 0 Canvas 2D draw calls even with Color Grading & Vignette active!
-      if (!activeBroll && !activeCap && !hasActiveSticker) {
+      if (!activeBroll && !activeCap && !hasActiveSticker && !v1Transition.active) {
         if (!overlayClearedRef.current) {
           ctx.clearRect(0, 0, width, height);
           overlayClearedRef.current = true;
@@ -841,11 +882,17 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     ctx.save();
 
-    // Apply zoom on canvas layer when compositing video on canvas
-    if (!useDirectHardwareLayer && currentZoom !== 1) {
-      ctx.translate(width / 2, height / 2);
-      ctx.scale(currentZoom, currentZoom);
-      ctx.translate(-width / 2, -height / 2);
+    // Apply zoom + V1 entrance transition on canvas layer when compositing video on canvas
+    if (!useDirectHardwareLayer) {
+      const combinedScale = currentZoom * (v1Transition.active ? v1Transition.scale : 1);
+      if (v1Transition.active) {
+        ctx.globalAlpha = v1Transition.alpha;
+      }
+      if (combinedScale !== 1 || (v1Transition.active && (v1Transition.tx !== 0 || v1Transition.ty !== 0))) {
+        ctx.translate(width / 2 + (v1Transition.active ? v1Transition.tx : 0), height / 2 + (v1Transition.active ? v1Transition.ty : 0));
+        ctx.scale(combinedScale, combinedScale);
+        ctx.translate(-width / 2, -height / 2);
+      }
     }
 
     // Determine which source fills Slot 1 and Slot 2 based on swapSlots and Explainer mode
@@ -1085,11 +1132,29 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     ctx.restore();
 
+    // V1 Entrance Transition Visual Accent Overlay (Flash, Whip Streaks, Zoom Speed-Lines, Glitch RGB)
+    if (!isVideoTrackHidden && v1Transition.active) {
+      drawTransitionOverlay(ctx, activeClipNow.transitionIn, v1LocalTime, v1TransDur, width, height);
+    }
+
     // LAYER 2: B-ROLL OVERLAYS
     if (activeBroll) {
       ctx.save();
       const localTime = Math.max(0, currTime - activeBroll.startSec);
       const brollDur = Math.max(0.5, activeBroll.duration);
+      const brollTransDur = activeBroll.transitionDuration ?? 0.36;
+      const brollTrans = computeTransitionTransform(
+        activeBroll.transitionIn,
+        localTime,
+        brollTransDur,
+        width,
+        height
+      );
+      if (brollTrans.active) {
+        ctx.translate(width / 2 + brollTrans.tx, height / 2 + brollTrans.ty);
+        ctx.scale(brollTrans.scale, brollTrans.scale);
+        ctx.translate(-width / 2, -height / 2);
+      }
 
       if (activeBroll.type === 'documentary' && activeBroll.motionGraphic) {
         ctx.globalAlpha = 1;
@@ -1209,6 +1274,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
 
       ctx.restore();
+
+      if (brollTrans.active) {
+        drawTransitionOverlay(ctx, activeBroll.transitionIn, localTime, brollTransDur, width, height);
+      }
     }
 
     // LAYER 3: RESPONSIVE WRAPPED CAPTIONS (All 4 distinct styles + highlightWord + emoji + Karaoke progress)
@@ -1481,6 +1550,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     explainerProject,
     getCanvasDimensions,
     drawVideoCover,
+    findClipAtTime,
     getActiveVideo,
     getSecondaryVideo,
     canvasRef,
@@ -1650,6 +1720,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           return false;
         }
         currentTimeRef.current = 0;
+        triggeredSfxKeysRef.current.clear();
+        lastSfxTimeRef.current = 0;
         recordEmittedPlaybackTime(0);
         syncHeaderBrollTitle(0);
         onTimeUpdate(0);
@@ -1657,6 +1729,32 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         safeDrawFrame();
         return false;
       }
+
+      // Trigger Auto-Sync / Manual Transition SFX during live preview (export mixes SFX directly in ExportModal)
+      if (!isExporting && !isMutedRef.current) {
+        const prevT = lastSfxTimeRef.current;
+        const hitBoundary = (targetStart: number) =>
+          (prevT < targetStart && nextTime >= targetStart) ||
+          (targetStart === 0 && prevT === 0 && nextTime >= 0 && nextTime < 0.25);
+
+        for (const clip of clipsToUse) {
+          if (!clip.sfxType || clip.sfxType === 'none') continue;
+          const key = `v1:${clip.id}`;
+          if (!triggeredSfxKeysRef.current.has(key) && hitBoundary(clip.startSec)) {
+            triggeredSfxKeysRef.current.add(key);
+            playSfxLive(clip.sfxType, clip.sfxVolume ?? 0.75);
+          }
+        }
+        for (const br of brollsRef.current) {
+          if (!br.sfxType || br.sfxType === 'none') continue;
+          const key = `broll:${br.id}`;
+          if (!triggeredSfxKeysRef.current.has(key) && hitBoundary(br.startSec)) {
+            triggeredSfxKeysRef.current.add(key);
+            playSfxLive(br.sfxType, br.sfxVolume ?? 0.75);
+          }
+        }
+      }
+      lastSfxTimeRef.current = nextTime;
 
       currentTimeRef.current = nextTime;
       syncBrollVideos(nextTime, true);
@@ -1697,14 +1795,20 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const t = currentTimeRef.current;
       const hasAnimatedBrollNow = brollsRef.current.some(
         (b) =>
-          (b.type === 'documentary' || b.type === 'video') &&
+          (b.type === 'documentary' || b.type === 'video' || (b.transitionIn && b.transitionIn !== 'none')) &&
           t >= b.startSec - 0.15 &&
           t <= b.startSec + b.duration + 0.15
       );
+      const { clip: clipNow } = findClipAtTime(t);
+      const hasActiveV1Transition = Boolean(
+        clipNow.transitionIn &&
+          clipNow.transitionIn !== 'none' &&
+          t >= clipNow.startSec - 0.06 &&
+          t <= clipNow.startSec + (clipNow.transitionDuration ?? 0.38) + 0.08
+      );
 
-      if (!isExporting && !isExplainerActive && !hasAnimatedBrollNow && now >= forceRafUntil) {
-        const { clip } = findClipAtTime(t);
-        const activeVid = getVideoForClip(clip) as VideoWithRvfc | null;
+      if (!isExporting && !isExplainerActive && !hasAnimatedBrollNow && !hasActiveV1Transition && now >= forceRafUntil) {
+        const activeVid = getVideoForClip(clipNow) as VideoWithRvfc | null;
         if (
           activeVid &&
           !activeVid.paused &&

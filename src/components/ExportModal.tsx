@@ -14,10 +14,14 @@ import {
 import {
   AspectRatio,
   BgmTrack,
+  BrollItem,
   ExplainerProject,
   PreviewQuality,
+  SfxType,
+  VideoClip,
   VideoFilterSettings,
 } from '../types/editor';
+import { scheduleSfx } from '../utils/sfxSynthesizer';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -30,6 +34,8 @@ interface ExportModalProps {
   duration: number;
   currentTime?: number;
   filterSettings: VideoFilterSettings;
+  videoClips?: VideoClip[];
+  brolls?: BrollItem[];
   bgmTrack?: BgmTrack | null;
   audioDucking?: boolean;
   explainerProject?: ExplainerProject | null;
@@ -151,6 +157,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   duration,
   currentTime = 0,
   filterSettings,
+  videoClips = [],
+  brolls = [],
   bgmTrack = null,
   audioDucking = false,
   explainerProject,
@@ -160,6 +168,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onSeek,
   onSetPlaying,
 }) => {
+  const sfxCues = useMemo(() => {
+    const cues: Array<{ startSec: number; type: SfxType; volume: number }> = [];
+    videoClips.forEach((c) => {
+      if (c.sfxType && c.sfxType !== 'none') {
+        cues.push({
+          startSec: Math.max(0, c.startSec),
+          type: c.sfxType,
+          volume: c.sfxVolume ?? 0.75,
+        });
+      }
+    });
+    brolls.forEach((b) => {
+      if (b.sfxType && b.sfxType !== 'none') {
+        cues.push({
+          startSec: Math.max(0, b.startSec),
+          type: b.sfxType,
+          volume: b.sfxVolume ?? 0.75,
+        });
+      }
+    });
+    return cues;
+  }, [videoClips, brolls]);
+
   const mp4Support = useMemo(() => pickSupportedMime('mp4'), []);
   const webmSupport = useMemo(() => pickSupportedMime('webm'), []);
 
@@ -469,8 +500,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
       }
 
-      // If Safari fallback produced direct tracks, also route them into exportAudioCtx so BGM + speech mix cleanly
-      if (extraDirectAudioTracks.length > 0 && bgmAttached) {
+      const hasSfxCues = sfxCues.length > 0;
+      if (hasSfxCues) {
+        audioSourcesConnected += 1;
+      }
+
+      // If Safari fallback produced direct tracks, also route them into exportAudioCtx so BGM + SFX + speech mix cleanly
+      if (extraDirectAudioTracks.length > 0 && (bgmAttached || hasSfxCues)) {
         try {
           const fallbackSrc = exportAudioCtx.createMediaStreamSource(
             new MediaStream(extraDirectAudioTracks)
@@ -483,12 +519,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       }
 
       if (audioSourcesConnected > 0) {
+        const sfxSuffix = hasSfxCues ? ` + ${sfxCues.length} SFX Transisi` : '';
         if (isSoloExplainerWithAudio) {
-          setCapturedAudioLabel(bgmAttached ? 'Narator AI + Musik BGM aktif' : 'Audio Narator AI aktif');
+          setCapturedAudioLabel(
+            (bgmAttached ? 'Narator AI + Musik BGM' : 'Audio Narator AI') + sfxSuffix
+          );
         } else if (bgmAttached) {
-          setCapturedAudioLabel('Audio asli video + Musik BGM ikut direkam');
+          setCapturedAudioLabel(`Audio video + BGM${sfxSuffix} ikut direkam`);
+        } else if (hasSfxCues && audioSourcesConnected === 1) {
+          setCapturedAudioLabel(`${sfxCues.length} SFX Transisi ikut direkam`);
         } else {
-          setCapturedAudioLabel('Audio asli video ikut direkam');
+          setCapturedAudioLabel(`Audio asli video${sfxSuffix} ikut direkam`);
         }
       } else {
         setCapturedAudioLabel('Video saja (tanpa track audio)');
@@ -565,8 +606,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         if (onSeek) onSeek(0);
       };
 
-      // Start recording in steady 250ms chunks + launch synchronized playback
+      // Start recording in steady 250ms chunks + launch synchronized playback & SFX schedule
       recorder.start(250);
+      const exportAudioStart = exportAudioCtx.currentTime;
+      if (sfxCues.length > 0) {
+        sfxCues.forEach((cue) => {
+          scheduleSfx(
+            exportAudioCtx,
+            audioDest,
+            cue.type,
+            exportAudioStart + Math.max(0.015, cue.startSec),
+            cue.volume
+          );
+        });
+      }
       if (explainerBufferSource) {
         explainerBufferSource.start(0);
       }
@@ -796,10 +849,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <span className="truncate">
                     {explainerProject?.active
                       ? bgmTrack && !bgmTrack.muted && bgmTrack.volume > 0
-                        ? 'Narator + BGM'
+                        ? sfxCues.length > 0
+                          ? 'Narator + BGM + SFX'
+                          : 'Narator + BGM'
+                        : sfxCues.length > 0
+                        ? 'Narator + SFX'
                         : 'Narator AI'
                       : bgmTrack && !bgmTrack.muted && bgmTrack.volume > 0
-                      ? 'Audio + BGM'
+                      ? sfxCues.length > 0
+                        ? 'Audio + BGM + SFX'
+                        : 'Audio + BGM'
+                      : sfxCues.length > 0
+                      ? `Audio + ${sfxCues.length} SFX`
                       : 'Audio Asli'}
                   </span>
                 </span>

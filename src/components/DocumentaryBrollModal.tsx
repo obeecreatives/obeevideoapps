@@ -40,6 +40,8 @@ import {
   BookOpen,
   ListOrdered,
   Globe,
+  Zap,
+  Volume2,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -52,7 +54,19 @@ import {
   DocumentaryChatMessage,
   DocumentaryTimelineItem,
   ProjectThemePreset,
+  SfxType,
+  TransitionType,
 } from '../types/editor';
+import {
+  TRANSITION_OPTIONS,
+  SFX_OPTIONS,
+  getAutoSfxForTransition,
+} from '../constants/transitions';
+import {
+  computeTransitionTransform,
+  drawTransitionOverlay,
+} from '../utils/transitionRenderer';
+import { playSfxLive } from '../utils/sfxSynthesizer';
 import { generateDocumentaryBrolls } from '../services/aiDocumentaryBroll';
 import { requestEnrichedBrollPrompts } from '../services/aiDirector';
 import {
@@ -370,6 +384,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   const [accentColor, setAccentColor] = useState<string>('#facc15');
   const [startSec, setStartSec] = useState<number>(Number(currentTime.toFixed(1)));
   const [clipDuration, setClipDuration] = useState<number>(3.5);
+  const [transitionIn, setTransitionIn] = useState<TransitionType>('none');
+  const [transitionDuration, setTransitionDuration] = useState<number>(0.36);
+  const [sfxType, setSfxType] = useState<SfxType>('none');
+  const [sfxAutoSync, setSfxAutoSync] = useState<boolean>(true);
+  const [sfxVolume, setSfxVolume] = useState<number>(0.75);
   const [headline, setHeadline] = useState('70% Bisnis F&B Tutup di Tahun Pertama');
   const [subheadline, setSubheadline] = useState('Bukan karena produknya jelek, tapi salah hitung cashflow');
   const [stampText, setStampText] = useState('FAKTA');
@@ -571,6 +590,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       const durVal = Number(Math.max(0.5, editingBroll.duration || 3.5).toFixed(1));
       setStartSec(Number((editingBroll.startSec || 0).toFixed(1)));
       setClipDuration(durVal);
+      setTransitionIn(editingBroll.transitionIn || 'none');
+      setTransitionDuration(editingBroll.transitionDuration ?? 0.36);
+      setSfxType(editingBroll.sfxType || 'none');
+      setSfxAutoSync(editingBroll.sfxAutoSync ?? true);
+      setSfxVolume(editingBroll.sfxVolume ?? 0.75);
       const initialPreviewSec = Number(Math.min(1.6, Math.max(0.8, durVal * 0.5)).toFixed(2));
       previewElapsedRef.current = initialPreviewSec;
       setPreviewElapsed(initialPreviewSec);
@@ -719,6 +743,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       setEditAsDocumentary(true);
       setBrollSourceType('documentary');
       setStartSec(Number(currentTime.toFixed(1)));
+      setTransitionIn('none');
+      setTransitionDuration(0.36);
+      setSfxType('none');
+      setSfxAutoSync(true);
+      setSfxVolume(0.75);
       setOverlayPosition('top-right');
       setOverlayScale(0.62);
       setOverlayOpacity(0.96);
@@ -1089,6 +1118,15 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       ctx.restore();
     }
 
+    const previewT = Math.max(0, Math.min(previewTotalDur, previewElapsed));
+    const previewTrans = computeTransitionTransform(
+      transitionIn,
+      previewT,
+      transitionDuration,
+      w,
+      h
+    );
+
     if (brollSourceType === 'media') {
       const pv = previewVideoRef.current;
       const hasVid = Boolean(
@@ -1098,9 +1136,16 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         customMediaKind === 'image' && customMediaImgEl && customMediaImgEl.complete && customMediaImgEl.naturalWidth > 0
       );
 
+      ctx.save();
+      if (previewTrans.active) {
+        ctx.translate(w / 2 + previewTrans.tx, h / 2 + previewTrans.ty);
+        ctx.scale(previewTrans.scale, previewTrans.scale);
+        ctx.translate(-w / 2, -h / 2);
+      }
+
       if (hasVid && pv) {
         ctx.save();
-        ctx.globalAlpha = displayMode === 'overlay' ? overlayOpacity : 1;
+        ctx.globalAlpha = (displayMode === 'overlay' ? overlayOpacity : 1) * previewTrans.alpha;
         if (displayMode === 'overlay') {
           const rect = computeBrollOverlayRect(w, h, liveOverlayLayout, pv.videoWidth / pv.videoHeight);
           const radius = Math.max(8, Math.round(Math.min(rect.w, rect.h) * 0.06));
@@ -1126,7 +1171,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         }
       } else if (hasImg && customMediaImgEl) {
         ctx.save();
-        ctx.globalAlpha = displayMode === 'overlay' ? overlayOpacity : 1;
+        ctx.globalAlpha = (displayMode === 'overlay' ? overlayOpacity : 1) * previewTrans.alpha;
         if (displayMode === 'overlay') {
           const rect = computeBrollOverlayRect(
             w,
@@ -1179,13 +1224,23 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         ctx.fillText('Unggah Video / Gambar B-Roll', rect.x + rect.w / 2, rect.y + rect.h / 2);
         ctx.restore();
       }
+      ctx.restore();
+      if (previewTrans.active) {
+        drawTransitionOverlay(ctx, transitionIn, previewT, transitionDuration, w, h);
+      }
       return;
     }
 
+    ctx.save();
+    if (previewTrans.active) {
+      ctx.translate(w / 2 + previewTrans.tx, h / 2 + previewTrans.ty);
+      ctx.scale(previewTrans.scale, previewTrans.scale);
+      ctx.translate(-w / 2, -h / 2);
+    }
     renderDocumentaryBroll(
       ctx,
       liveConfig,
-      Math.max(0, Math.min(previewTotalDur, previewElapsed)),
+      previewT,
       previewTotalDur,
       w,
       h,
@@ -1194,6 +1249,10 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       displayMode === 'overlay' ? liveOverlayLayout : undefined,
       projectTheme
     );
+    ctx.restore();
+    if (previewTrans.active) {
+      drawTransitionOverlay(ctx, transitionIn, previewT, transitionDuration, w, h);
+    }
   }, [
     isOpen,
     activeTab,
@@ -1210,6 +1269,8 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     customMediaUrl,
     customMediaImgEl,
     projectTheme,
+    transitionIn,
+    transitionDuration,
   ]);
 
   const handleTogglePreviewPlay = () => {
@@ -1228,6 +1289,9 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
     previewElapsedRef.current = 0;
     setPreviewElapsed(0);
     setIsPreviewPlaying(true);
+    if (sfxType !== 'none') {
+      playSfxLive(sfxType, sfxVolume);
+    }
   };
 
   const handleScrubPreview = (val: number) => {
@@ -1524,6 +1588,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         blendMode: 'source-over',
         overlayLayout: liveOverlayLayout,
         stockSearchQueryEn: activePrompts.stockKeywordsEn,
+        transitionIn,
+        transitionDuration,
+        sfxType,
+        sfxAutoSync,
+        sfxVolume,
       };
 
       if (isEditing && editingBroll && onUpdateBroll) {
@@ -1551,6 +1620,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
           category: simpleCategory,
           url: uploadedImageUrl || editingBroll.url,
           type: uploadedImageUrl && editingBroll.type === 'procedural' ? 'image' : editingBroll.type,
+          transitionIn,
+          transitionDuration,
+          sfxType,
+          sfxAutoSync,
+          sfxVolume,
         };
         onUpdateBroll(updatedSimple);
         onClose();
@@ -1571,6 +1645,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         blendMode: 'source-over',
         overlayLayout: displayMode === 'overlay' ? liveOverlayLayout : undefined,
         motionGraphic: liveConfig,
+        transitionIn,
+        transitionDuration,
+        sfxType,
+        sfxAutoSync,
+        sfxVolume,
       };
       onUpdateBroll(updatedDoc);
       onClose();
@@ -1589,6 +1668,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
       blendMode: 'source-over',
       overlayLayout: displayMode === 'overlay' ? liveOverlayLayout : undefined,
       motionGraphic: liveConfig,
+      transitionIn,
+      transitionDuration,
+      sfxType,
+      sfxAutoSync,
+      sfxVolume,
     };
 
     onAddBrolls(
@@ -3865,6 +3949,94 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
               )}
                 </>
               )}
+
+              {/* Entrance Transition & Auto-Sync SFX Controls */}
+              <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Transisi Masuk & Auto-Sync SFX</span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <label className="flex items-center gap-1 text-[10px] text-zinc-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={sfxAutoSync}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSfxAutoSync(checked);
+                          if (checked) {
+                            const auto = getAutoSfxForTransition(transitionIn);
+                            setSfxType(auto);
+                            if (auto !== 'none') playSfxLive(auto, sfxVolume);
+                          }
+                        }}
+                        className="accent-cyan-400 rounded cursor-pointer"
+                      />
+                      <span>Auto-Sync SFX</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={sfxType === 'none'}
+                      onClick={() => playSfxLive(sfxType, sfxVolume)}
+                      className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-35 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      <span>Tes</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Efek Transisi Masuk</label>
+                    <select
+                      value={transitionIn}
+                      onChange={(e) => {
+                        const nextTr = e.target.value as TransitionType;
+                        setTransitionIn(nextTr);
+                        const meta = TRANSITION_OPTIONS.find((t) => t.id === nextTr);
+                        if (meta) setTransitionDuration(meta.defaultDuration);
+                        if (sfxAutoSync) {
+                          const auto = getAutoSfxForTransition(nextTr);
+                          setSfxType(auto);
+                          if (auto !== 'none') playSfxLive(auto, sfxVolume);
+                        }
+                        if (nextTr !== 'none') {
+                          previewElapsedRef.current = 0;
+                          setPreviewElapsed(0);
+                          setIsPreviewPlaying(true);
+                        }
+                      }}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-cyan-400 cursor-pointer"
+                    >
+                      {TRANSITION_OPTIONS.map((t) => (
+                        <option key={t.id} value={t.id} className="bg-zinc-900">
+                          {t.label} {t.defaultSfx !== 'none' ? `(Auto: ${t.defaultSfx})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Efek Suara (SFX)</label>
+                    <select
+                      value={sfxType}
+                      onChange={(e) => {
+                        const nextSfx = e.target.value as SfxType;
+                        setSfxType(nextSfx);
+                        setSfxAutoSync(false);
+                        if (nextSfx !== 'none') playSfxLive(nextSfx, sfxVolume);
+                      }}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-400 cursor-pointer"
+                    >
+                      {SFX_OPTIONS.map((s) => (
+                        <option key={s.id} value={s.id} className="bg-zinc-900">
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
 
               <div className="flex items-center gap-2 pt-1">
                 {isEditing && (
