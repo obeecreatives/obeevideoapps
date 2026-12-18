@@ -10,18 +10,30 @@ import {
   RotateCcw,
   StopCircle,
   AlertCircle,
+  Subtitles,
+  FileCode2,
+  Braces,
 } from 'lucide-react';
 import {
   AspectRatio,
   BgmTrack,
   BrollItem,
+  CaptionItem,
   ExplainerProject,
   PreviewQuality,
+  ProjectThemePreset,
+  ScriptItem,
   SfxType,
   VideoClip,
   VideoFilterSettings,
 } from '../types/editor';
 import { scheduleSfx } from '../utils/sfxSynthesizer';
+import {
+  buildFcpxmlContent,
+  buildMarkerJsonContent,
+  buildSrtContent,
+  triggerTextDownload,
+} from '../utils/nleExporter';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -34,8 +46,11 @@ interface ExportModalProps {
   duration: number;
   currentTime?: number;
   filterSettings: VideoFilterSettings;
+  projectTheme?: ProjectThemePreset;
   videoClips?: VideoClip[];
   brolls?: BrollItem[];
+  captions?: CaptionItem[];
+  scripts?: ScriptItem[];
   bgmTrack?: BgmTrack | null;
   audioDucking?: boolean;
   explainerProject?: ExplainerProject | null;
@@ -157,8 +172,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   duration,
   currentTime = 0,
   filterSettings,
+  projectTheme = 'viral-retention',
   videoClips = [],
   brolls = [],
+  captions = [],
+  scripts = [],
   bgmTrack = null,
   audioDucking = false,
   explainerProject,
@@ -168,6 +186,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onSeek,
   onSetPlaying,
 }) => {
+  const [exportTab, setExportTab] = useState<'video' | 'nle'>('video');
+  const [recentNleExport, setRecentNleExport] = useState<'srt' | 'fcpxml' | 'json' | null>(null);
+
   const sfxCues = useMemo(() => {
     const cues: Array<{ startSec: number; type: SfxType; volume: number }> = [];
     videoClips.forEach((c) => {
@@ -677,11 +698,56 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
   })();
 
-  const downloadFilename = `obeemotion-${sanitizeFileName(projectTitle)}-${resolution}.${downloadExt}`;
+  const slugBase = `obeemotion-${sanitizeFileName(projectTitle)}`;
+  const downloadFilename = `${slugBase}-${resolution}.${downloadExt}`;
+
+  const flashNleDownloaded = (kind: 'srt' | 'fcpxml' | 'json') => {
+    setRecentNleExport(kind);
+    window.setTimeout(() => {
+      setRecentNleExport((prev) => (prev === kind ? null : prev));
+    }, 2200);
+  };
+
+  const handleDownloadSrt = () => {
+    const srt = buildSrtContent(captions);
+    if (!srt.trim()) return;
+    triggerTextDownload(`${slugBase}.srt`, srt, 'application/x-subrip;charset=utf-8');
+    flashNleDownloaded('srt');
+  };
+
+  const handleDownloadFcpxml = () => {
+    const xml = buildFcpxmlContent({
+      projectTitle,
+      aspectRatio,
+      duration,
+      projectTheme,
+      videoClips,
+      brolls,
+      captions,
+      scripts,
+    });
+    triggerTextDownload(`${slugBase}.fcpxml`, xml, 'application/xml;charset=utf-8');
+    flashNleDownloaded('fcpxml');
+  };
+
+  const handleDownloadMarkerJson = () => {
+    const json = buildMarkerJsonContent({
+      projectTitle,
+      aspectRatio,
+      duration,
+      projectTheme,
+      videoClips,
+      brolls,
+      captions,
+      scripts,
+    });
+    triggerTextDownload(`${slugBase}-timeline.json`, json, 'application/json;charset=utf-8');
+    flashNleDownloaded('json');
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-200">
-      <div className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl relative text-zinc-100 space-y-5">
+      <div className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl relative text-zinc-100 space-y-5 max-h-[92vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
           <div className="flex items-center gap-2.5">
@@ -689,9 +755,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <Film className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-zinc-100">Ekspor Video Final</h3>
+              <h3 className="font-bold text-base text-zinc-100">Ekspor Video & Project NLE</h3>
               <p className="text-xs text-zinc-400">
-                Render video HD + audio asli + warna, subtitle & B-Roll langsung di browser
+                Render video HD siap unggah atau ekspor `.srt` & `.fcpxml` ke editor NLE
               </p>
             </div>
           </div>
@@ -705,8 +771,38 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </button>
         </div>
 
+        {/* Mode Switcher Tabs (hidden while actively recording video) */}
+        {!isExporting && (
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setExportTab('video')}
+              className={`py-2 px-3 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                exportTab === 'video'
+                  ? 'bg-cyan-400 text-black'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>Render Video (MP4/WebM)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExportTab('nle')}
+              className={`py-2 px-3 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                exportTab === 'nle'
+                  ? 'bg-cyan-400 text-black'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+              <span>Subtitle & NLE (.SRT/.XML)</span>
+            </button>
+          </div>
+        )}
+
         {/* Error message banner */}
-        {errorMessage && (
+        {errorMessage && exportTab === 'video' && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2 justify-between">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
@@ -722,8 +818,145 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
         )}
 
+        {/* NLE & Subtitle Export Tab */}
+        {exportTab === 'nle' && !isExporting && (
+          <div className="space-y-3.5 text-xs">
+            {/* Timeline Inventory Summary */}
+            <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 grid grid-cols-4 gap-2 text-center">
+              <div>
+                <span className="text-[10px] text-zinc-500 block">Video V1</span>
+                <span className="font-mono font-bold text-cyan-400">{videoClips.length}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-zinc-500 block">B-Roll</span>
+                <span className="font-mono font-bold text-amber-400">{brolls.length}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-zinc-500 block">Subtitle</span>
+                <span className="font-mono font-bold text-emerald-400">{captions.length}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-zinc-500 block">Script</span>
+                <span className="font-mono font-bold text-purple-400">{scripts.length}</span>
+              </div>
+            </div>
+
+            {/* Option 1: SRT Subtitle */}
+            <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shrink-0">
+                  <Subtitles className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-zinc-100">File Subtitle (.srt)</div>
+                  <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                    Langsung impor ke CapCut, Premiere Pro, DaVinci Resolve, atau YouTube Studio.
+                  </p>
+                  {captions.length === 0 && (
+                    <span className="text-[10px] text-amber-400 block mt-1">
+                      Belum ada subtitle aktif di timeline.
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={captions.length === 0}
+                onClick={handleDownloadSrt}
+                className="px-3 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:bg-zinc-800 disabled:text-zinc-500 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                {recentNleExport === 'srt' ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Terunduh</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.SRT</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Option 2: FCPXML 1.9 Timeline */}
+            <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 shrink-0">
+                  <FileCode2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-zinc-100">Project Timeline (.fcpxml)</div>
+                  <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                    FCPXML 1.9 untuk DaVinci Resolve, Final Cut Pro & Premiere Pro (potongan V1, marker B-Roll/Script, transisi & subtitle).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadFcpxml}
+                className="px-3 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+              >
+                {recentNleExport === 'fcpxml' ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Terunduh</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.FCPXML</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Option 3: Marker & Timeline JSON Fallback */}
+            <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-amber-400/15 border border-amber-400/30 text-amber-300 shrink-0">
+                  <Braces className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-zinc-100">Marker & Segmen (.json)</div>
+                  <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                    Daftar timecode rapi (V1, transisi/SFX, B-Roll, script & subtitle) sebagai panduan referensi CapCut atau automasi.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadMarkerJson}
+                className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+              >
+                {recentNleExport === 'json' ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-emerald-300">Terunduh</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.JSON</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end pt-2 border-t border-zinc-800">
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-800 hover:bg-zinc-700 transition-colors cursor-pointer"
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Export Configuration */}
-        {!downloadUrl && !isExporting && (
+        {exportTab === 'video' && !downloadUrl && !isExporting && (
           <div className="space-y-4 text-xs">
             {/* Resolution Selector */}
             <div>
@@ -911,7 +1144,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         )}
 
         {/* Download Success Screen */}
-        {downloadUrl && (
+        {exportTab === 'video' && downloadUrl && (
           <div className="py-5 space-y-4 text-center">
             <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-6 h-6" />
@@ -942,7 +1175,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         )}
 
         {/* Footer Actions */}
-        {!downloadUrl && !isExporting && (
+        {exportTab === 'video' && !downloadUrl && !isExporting && (
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-zinc-800">
             <button
               type="button"

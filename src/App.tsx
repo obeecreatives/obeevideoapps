@@ -2696,8 +2696,11 @@ export default function App() {
         duration={duration}
         currentTime={currentTime}
         filterSettings={filterSettings}
+        projectTheme={projectTheme}
         videoClips={videoClips}
         brolls={visibleBrolls}
+        captions={visibleCaptions}
+        scripts={trackVisibility.script ? scripts : []}
         bgmTrack={effectiveBgmTrack}
         audioDucking={audioDucking}
         explainerProject={explainerProject}
