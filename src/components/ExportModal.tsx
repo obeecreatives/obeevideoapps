@@ -13,6 +13,10 @@ import {
   Subtitles,
   FileCode2,
   Braces,
+  FolderOpen,
+  FolderCheck,
+  Save,
+  Trash2,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -34,6 +38,17 @@ import {
   buildSrtContent,
   triggerTextDownload,
 } from '../utils/nleExporter';
+import {
+  FSDirectoryHandle,
+  clearSavedDirectoryHandle,
+  ensureDirectoryPermission,
+  isDirectoryPickerSupported,
+  isSaveFilePickerSupported,
+  loadSavedDirectoryHandle,
+  pickExportDirectory,
+  saveBlobWithFilePicker,
+  writeBlobToDirectory,
+} from '../utils/exportDestination';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -223,9 +238,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [exportProgress, setExportProgress] = useState(0);
   const [capturedAudioLabel, setCapturedAudioLabel] = useState<string>('');
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [renderedBlob, setRenderedBlob] = useState<Blob | null>(null);
   const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('mp4');
   const [downloadSizeBytes, setDownloadSizeBytes] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Destination folder & output filename state
+  const dirPickerSupported = useMemo(() => isDirectoryPickerSupported(), []);
+  const savePickerSupported = useMemo(() => isSaveFilePickerSupported(), []);
+  const [exportDirHandle, setExportDirHandle] = useState<FSDirectoryHandle | null>(null);
+  const [autoSaveToFolder, setAutoSaveToFolder] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('obee_export_autosave_folder');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [customFileBase, setCustomFileBase] = useState<string>('');
+  const [isSavingToFolder, setIsSavingToFolder] = useState<boolean>(false);
+  const [savedFolderPathLabel, setSavedFolderPathLabel] = useState<string | null>(null);
+  const [folderNotice, setFolderNotice] = useState<string | null>(null);
 
   // Active recording refs for clean stop/cancel/unmount
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -235,6 +268,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const intervalRef = useRef<number | null>(null);
   const isCancelledRef = useRef<boolean>(false);
   const lastEndedSignalRef = useRef<number>(exportEndedSignal);
+  const exportDirHandleRef = useRef<FSDirectoryHandle | null>(null);
+  exportDirHandleRef.current = exportDirHandle;
+  const autoSaveToFolderRef = useRef<boolean>(autoSaveToFolder);
+  autoSaveToFolderRef.current = autoSaveToFolder;
+  const downloadFilenameRef = useRef<string>('obeemotion-video.mp4');
+
+  // Load previously chosen destination folder handle from IndexedDB when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    loadSavedDirectoryHandle().then((handle) => {
+      if (!cancelled && handle) {
+        setExportDirHandle(handle);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  const handleToggleAutoSaveFolder = (checked: boolean) => {
+    setAutoSaveToFolder(checked);
+    try {
+      localStorage.setItem('obee_export_autosave_folder', checked ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const cleanupExportResources = useCallback(() => {
     if (intervalRef.current !== null) {
@@ -341,9 +402,41 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       URL.revokeObjectURL(downloadUrl);
       setDownloadUrl(null);
     }
+    setRenderedBlob(null);
     setDownloadSizeBytes(0);
     setExportProgress(0);
     setErrorMessage(null);
+    setSavedFolderPathLabel(null);
+    setFolderNotice(null);
+  };
+
+  const handleChooseExportFolder = async () => {
+    setFolderNotice(null);
+    const result = await pickExportDirectory();
+    if (result.cancelled) return;
+    if (result.handle) {
+      setExportDirHandle(result.handle);
+      setSavedFolderPathLabel(null);
+      setFolderNotice(null);
+    } else if (result.error) {
+      setFolderNotice(result.error);
+    }
+  };
+
+  const handleClearExportFolder = async () => {
+    await clearSavedDirectoryHandle();
+    setExportDirHandle(null);
+    setSavedFolderPathLabel(null);
+    setFolderNotice(null);
+  };
+
+  const triggerDirectBrowserDownload = (url: string, filename: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   };
 
   const handleStartExport = async () => {
@@ -366,10 +459,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       return;
     }
 
+    // Request write permission on the chosen destination folder while inside the click gesture
+    if (exportDirHandle && autoSaveToFolder) {
+      const granted = await ensureDirectoryPermission(exportDirHandle, true);
+      if (!granted) {
+        setFolderNotice(
+          `Izin tulis ke folder "${exportDirHandle.name}" belum aktif. Kamu tetap bisa menyimpan manual setelah render selesai.`
+        );
+      } else {
+        setFolderNotice(null);
+      }
+    }
+
     if (downloadUrl) {
       URL.revokeObjectURL(downloadUrl);
       setDownloadUrl(null);
     }
+    setRenderedBlob(null);
+    setSavedFolderPathLabel(null);
 
     isCancelledRef.current = false;
     setErrorMessage(null);
@@ -620,11 +727,35 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
         const blob = new Blob(chunks, { type: chosen.mimeType });
         const url = URL.createObjectURL(blob);
+        setRenderedBlob(blob);
         setDownloadUrl(url);
         setDownloadSizeBytes(blob.size);
         setIsExporting(false);
         setExportProgress(100);
         if (onSeek) onSeek(0);
+
+        // Auto-save directly into the user's chosen destination folder if permission is granted
+        const dir = exportDirHandleRef.current;
+        if (dir && autoSaveToFolderRef.current) {
+          const targetName = downloadFilenameRef.current.replace(/\.(mp4|webm)$/i, `.${chosen.ext}`);
+          setIsSavingToFolder(true);
+          writeBlobToDirectory(dir, targetName, blob, false)
+            .then((res) => {
+              if (res.ok && res.savedLabel) {
+                setSavedFolderPathLabel(res.savedLabel);
+                setFolderNotice(null);
+              } else if (res.permissionDenied) {
+                setFolderNotice(
+                  `Klik "Simpan ke Folder ${dir.name}" untuk menyetujui izin penyimpanan ke folder tersebut.`
+                );
+              } else if (res.error) {
+                setFolderNotice(res.error);
+              }
+            })
+            .finally(() => {
+              setIsSavingToFolder(false);
+            });
+        }
       };
 
       // Start recording in steady 250ms chunks + launch synchronized playback & SFX schedule
@@ -699,7 +830,65 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   })();
 
   const slugBase = `obeemotion-${sanitizeFileName(projectTitle)}`;
-  const downloadFilename = `${slugBase}-${resolution}.${downloadExt}`;
+  const activeExt = downloadUrl ? downloadExt : format;
+  const effectiveFileBase =
+    customFileBase
+      .trim()
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '-')
+      .replace(/\.(mp4|webm)$/i, '') || `${slugBase}-${resolution}`;
+  const downloadFilename = `${effectiveFileBase}.${activeExt}`;
+  downloadFilenameRef.current = downloadFilename;
+
+  const handleSaveToSelectedFolder = async () => {
+    if (!renderedBlob) return;
+    let targetDir = exportDirHandle;
+    if (!targetDir) {
+      const picked = await pickExportDirectory();
+      if (picked.cancelled) return;
+      if (!picked.handle) {
+        if (picked.error) setFolderNotice(picked.error);
+        if (picked.iframeBlocked && downloadUrl) {
+          triggerDirectBrowserDownload(downloadUrl, downloadFilename);
+        }
+        return;
+      }
+      targetDir = picked.handle;
+      setExportDirHandle(targetDir);
+    }
+
+    setIsSavingToFolder(true);
+    setFolderNotice(null);
+    const res = await writeBlobToDirectory(targetDir, downloadFilename, renderedBlob, true);
+    setIsSavingToFolder(false);
+
+    if (res.ok && res.savedLabel) {
+      setSavedFolderPathLabel(res.savedLabel);
+      setFolderNotice(null);
+    } else if (res.error) {
+      setFolderNotice(res.error);
+    }
+  };
+
+  const handleSaveAsPicker = async () => {
+    if (!renderedBlob) return;
+    setIsSavingToFolder(true);
+    setFolderNotice(null);
+    const res = await saveBlobWithFilePicker(renderedBlob, downloadFilename, downloadExt);
+    setIsSavingToFolder(false);
+
+    if (res.ok && res.fileName) {
+      setSavedFolderPathLabel(res.fileName);
+      setFolderNotice(null);
+      return;
+    }
+    if (res.cancelled) return;
+    if (res.error) {
+      setFolderNotice(res.error);
+    }
+    if (downloadUrl) {
+      triggerDirectBrowserDownload(downloadUrl, downloadFilename);
+    }
+  };
 
   const flashNleDownloaded = (kind: 'srt' | 'fcpxml' | 'json') => {
     setRecentNleExport(kind);
@@ -708,11 +897,30 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }, 2200);
   };
 
+  const saveOrDownloadText = async (
+    filename: string,
+    content: string,
+    mime: string,
+    kind: 'srt' | 'fcpxml' | 'json'
+  ) => {
+    if (exportDirHandle) {
+      const blob = new Blob([content], { type: mime });
+      const res = await writeBlobToDirectory(exportDirHandle, filename, blob, true);
+      if (res.ok && res.savedLabel) {
+        setSavedFolderPathLabel(res.savedLabel);
+        setFolderNotice(null);
+        flashNleDownloaded(kind);
+        return;
+      }
+    }
+    triggerTextDownload(filename, content, mime);
+    flashNleDownloaded(kind);
+  };
+
   const handleDownloadSrt = () => {
     const srt = buildSrtContent(captions);
     if (!srt.trim()) return;
-    triggerTextDownload(`${slugBase}.srt`, srt, 'application/x-subrip;charset=utf-8');
-    flashNleDownloaded('srt');
+    void saveOrDownloadText(`${slugBase}.srt`, srt, 'application/x-subrip;charset=utf-8', 'srt');
   };
 
   const handleDownloadFcpxml = () => {
@@ -726,8 +934,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       captions,
       scripts,
     });
-    triggerTextDownload(`${slugBase}.fcpxml`, xml, 'application/xml;charset=utf-8');
-    flashNleDownloaded('fcpxml');
+    void saveOrDownloadText(`${slugBase}.fcpxml`, xml, 'application/xml;charset=utf-8', 'fcpxml');
   };
 
   const handleDownloadMarkerJson = () => {
@@ -741,8 +948,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       captions,
       scripts,
     });
-    triggerTextDownload(`${slugBase}-timeline.json`, json, 'application/json;charset=utf-8');
-    flashNleDownloaded('json');
+    void saveOrDownloadText(
+      `${slugBase}-timeline.json`,
+      json,
+      'application/json;charset=utf-8',
+      'json'
+    );
   };
 
   return (
@@ -821,6 +1032,47 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {/* NLE & Subtitle Export Tab */}
         {exportTab === 'nle' && !isExporting && (
           <div className="space-y-3.5 text-xs">
+            {/* Destination folder status bar for NLE exports */}
+            {dirPickerSupported && (
+              <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {exportDirHandle ? (
+                    <FolderCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <FolderOpen className="w-4 h-4 text-zinc-400 shrink-0" />
+                  )}
+                  <span className="truncate text-[11px] text-zinc-300">
+                    {exportDirHandle ? (
+                      <>
+                        Folder: <strong className="text-emerald-300">{exportDirHandle.name}</strong>
+                      </>
+                    ) : (
+                      'Folder Downloads (Default Browser)'
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleChooseExportFolder}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 text-[10px] font-semibold cursor-pointer transition-colors"
+                  >
+                    {exportDirHandle ? 'Ganti' : 'Pilih Folder'}
+                  </button>
+                  {exportDirHandle && (
+                    <button
+                      type="button"
+                      onClick={handleClearExportFolder}
+                      className="p-1 rounded-lg bg-zinc-900 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 border border-zinc-800 cursor-pointer transition-colors"
+                      title="Kembali ke folder Downloads default"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Timeline Inventory Summary */}
             <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 grid grid-cols-4 gap-2 text-center">
               <div>
@@ -1061,6 +1313,104 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
 
+            {/* Output Filename & Destination Folder Picker */}
+            <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+              {/* Custom Output Filename */}
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-zinc-300 block">
+                  Nama File Output
+                </label>
+                <div className="flex items-center rounded-lg bg-zinc-900 border border-zinc-800 focus-within:border-cyan-400 overflow-hidden">
+                  <input
+                    type="text"
+                    value={customFileBase}
+                    onChange={(e) => setCustomFileBase(e.target.value)}
+                    placeholder={`${slugBase}-${resolution}`}
+                    className="flex-1 min-w-0 bg-transparent px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                  />
+                  <span className="px-2.5 py-1.5 text-[11px] font-mono font-semibold text-cyan-400 bg-zinc-950 border-l border-zinc-800 shrink-0">
+                    .{format}
+                  </span>
+                </div>
+              </div>
+
+              {/* Destination Folder Row */}
+              <div className="space-y-1.5 pt-1 border-t border-zinc-800/70">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-zinc-300">
+                    Folder Tujuan Penyimpanan
+                  </span>
+                  {exportDirHandle && (
+                    <span className="text-[10px] text-emerald-400 font-medium">Tersimpan otomatis</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div
+                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border flex items-center gap-2 ${
+                      exportDirHandle
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {exportDirHandle ? (
+                      <FolderCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <FolderOpen className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    )}
+                    <span className="truncate text-[11px] font-medium">
+                      {exportDirHandle ? exportDirHandle.name : 'Downloads (Default Browser)'}
+                    </span>
+                  </div>
+
+                  {dirPickerSupported && (
+                    <button
+                      type="button"
+                      onClick={handleChooseExportFolder}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>{exportDirHandle ? 'Ganti Folder' : 'Pilih Folder'}</span>
+                    </button>
+                  )}
+
+                  {exportDirHandle && (
+                    <button
+                      type="button"
+                      onClick={handleClearExportFolder}
+                      className="p-1.5 rounded-lg bg-zinc-900 hover:bg-rose-500/20 border border-zinc-800 hover:border-rose-500/40 text-zinc-400 hover:text-rose-300 shrink-0 transition-colors cursor-pointer"
+                      title="Kembali ke folder Downloads default"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {exportDirHandle && (
+                  <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={autoSaveToFolder}
+                      onChange={(e) => handleToggleAutoSaveFolder(e.target.checked)}
+                      className="accent-cyan-400 rounded cursor-pointer"
+                    />
+                    <span>Otomatis simpan ke folder ini setelah render selesai</span>
+                  </label>
+                )}
+
+                {!dirPickerSupported && (
+                  <p className="text-[10px] text-zinc-500 leading-snug">
+                    Browser ini menyimpan ke folder Downloads default. Gunakan Chrome/Edge desktop atau versi PWA untuk memilih folder tujuan langsung.
+                  </p>
+                )}
+
+                {folderNotice && (
+                  <p className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+                    {folderNotice}
+                  </p>
+                )}
+              </div>
+            </div>
+
             {/* Summary Specs */}
             <div className="p-3 bg-zinc-950 rounded-xl border border-zinc-800 grid grid-cols-3 gap-2">
               <div>
@@ -1145,7 +1495,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         {/* Download Success Screen */}
         {exportTab === 'video' && downloadUrl && (
-          <div className="py-5 space-y-4 text-center">
+          <div className="py-4 space-y-4 text-center">
             <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-6 h-6" />
             </div>
@@ -1155,14 +1505,127 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 {outputPixelLabel} · {downloadExt.toUpperCase()} · {formatFileSize(downloadSizeBytes)}
               </p>
             </div>
-            <a
-              href={downloadUrl}
-              download={downloadFilename}
-              className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-400 hover:bg-cyan-300 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition-all text-sm"
-            >
-              <Download className="w-4 h-4" />
-              <span>Unduh Video ({downloadExt.toUpperCase()})</span>
-            </a>
+
+            {/* Editable Filename right before saving */}
+            <div className="text-left space-y-1">
+              <label className="text-[10px] font-semibold text-zinc-400 block">
+                Nama File Hasil Render
+              </label>
+              <div className="flex items-center rounded-lg bg-zinc-950 border border-zinc-800 focus-within:border-cyan-400 overflow-hidden">
+                <input
+                  type="text"
+                  value={customFileBase}
+                  onChange={(e) => setCustomFileBase(e.target.value)}
+                  placeholder={`${slugBase}-${resolution}`}
+                  className="flex-1 min-w-0 bg-transparent px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                />
+                <span className="px-2.5 py-1.5 text-[11px] font-mono font-semibold text-cyan-400 bg-zinc-900 border-l border-zinc-800 shrink-0">
+                  .{downloadExt}
+                </span>
+              </div>
+            </div>
+
+            {/* Saved-to-Folder Success Banner */}
+            {savedFolderPathLabel && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-300 text-xs flex items-center justify-center gap-2">
+                <FolderCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span className="truncate">
+                  Tersimpan di: <strong className="font-mono">{savedFolderPathLabel}</strong>
+                </span>
+              </div>
+            )}
+
+            {/* Folder Notice / Info */}
+            {folderNotice && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] text-left leading-snug">
+                {folderNotice}
+              </div>
+            )}
+
+            {/* Primary Save / Download Action */}
+            <div className="space-y-2">
+              {exportDirHandle ? (
+                <button
+                  type="button"
+                  disabled={isSavingToFolder}
+                  onClick={handleSaveToSelectedFolder}
+                  className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition-all text-sm cursor-pointer"
+                >
+                  {isSavingToFolder ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FolderCheck className="w-4 h-4" />
+                  )}
+                  <span className="truncate px-2">
+                    {savedFolderPathLabel
+                      ? `Simpan Ulang ke "${exportDirHandle.name}" (${downloadExt.toUpperCase()})`
+                      : `Simpan ke Folder "${exportDirHandle.name}" (${downloadExt.toUpperCase()})`}
+                  </span>
+                </button>
+              ) : savePickerSupported ? (
+                <button
+                  type="button"
+                  disabled={isSavingToFolder}
+                  onClick={handleSaveAsPicker}
+                  className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition-all text-sm cursor-pointer"
+                >
+                  {isSavingToFolder ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                  <span>Pilih Folder &amp; Simpan ({downloadExt.toUpperCase()})</span>
+                </button>
+              ) : (
+                <a
+                  href={downloadUrl}
+                  download={downloadFilename}
+                  className="inline-flex items-center justify-center gap-2 w-full py-3 bg-cyan-400 hover:bg-cyan-300 text-black font-bold rounded-xl shadow-lg shadow-cyan-500/20 active:scale-[0.99] transition-all text-sm"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Unduh Video ({downloadExt.toUpperCase()})</span>
+                </a>
+              )}
+
+              {/* Secondary Save Options Row */}
+              {(exportDirHandle || savePickerSupported || dirPickerSupported) && (
+                <div className="grid grid-cols-2 gap-2">
+                  {exportDirHandle && savePickerSupported ? (
+                    <button
+                      type="button"
+                      disabled={isSavingToFolder}
+                      onClick={handleSaveAsPicker}
+                      className="py-2 px-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span className="truncate">Simpan di Folder Lain</span>
+                    </button>
+                  ) : dirPickerSupported ? (
+                    <button
+                      type="button"
+                      disabled={isSavingToFolder}
+                      onClick={handleChooseExportFolder}
+                      className="py-2 px-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span className="truncate">Tetapkan Folder Default</span>
+                    </button>
+                  ) : (
+                    <div />
+                  )}
+
+                  <a
+                    href={downloadUrl}
+                    download={downloadFilename}
+                    className="py-2 px-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <span className="truncate">Unduh ke Downloads</span>
+                  </a>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleResetToConfigure}
