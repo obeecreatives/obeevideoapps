@@ -1224,6 +1224,76 @@ export default function App() {
     handleRotateVideo('all', 90, true);
   }, [handleRotateVideo]);
 
+  // CapCut-style per-clip or all-clips speed adjustment with automatic timeline reflow & keyframe scaling
+  const handleUpdateClipSpeed = useCallback(
+    (
+      target: string | 'all',
+      patch: { speed?: number; preservesPitch?: boolean }
+    ) => {
+      if (videoClips.length === 0) return;
+      commitTimelineHistory();
+
+      let appliedSpeed: number | null = null;
+      const nextClips = videoClips.map((clip, idx) => {
+        const shouldUpdate =
+          target === 'all' || clip.id === target || (videoClips.length === 1 && idx === 0);
+        if (!shouldUpdate) return clip;
+
+        const oldSpeed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
+        const nextSpeed =
+          patch.speed !== undefined
+            ? Number(Math.max(0.25, Math.min(4, patch.speed)).toFixed(2))
+            : oldSpeed;
+        const nextPreservesPitch =
+          patch.preservesPitch !== undefined
+            ? patch.preservesPitch
+            : clip.preservesPitch ?? true;
+
+        appliedSpeed = nextSpeed;
+
+        if (Math.abs(nextSpeed - oldSpeed) < 0.001) {
+          return { ...clip, preservesPitch: nextPreservesPitch };
+        }
+
+        const sourceSpan = Math.max(0.2, clip.duration * oldSpeed);
+        const nextDuration = Math.max(0.3, Number((sourceSpan / nextSpeed).toFixed(2)));
+        const durationRatio = nextDuration / Math.max(0.1, clip.duration);
+
+        const scaledCamera =
+          clip.cameraMotion?.keyframes && clip.cameraMotion.keyframes.length > 0
+            ? {
+                ...clip.cameraMotion,
+                keyframes: clip.cameraMotion.keyframes.map((kf) => ({
+                  ...kf,
+                  timeOffset: Number(
+                    Math.max(0, Math.min(nextDuration, kf.timeOffset * durationRatio)).toFixed(2)
+                  ),
+                })),
+              }
+            : clip.cameraMotion;
+
+        return {
+          ...clip,
+          speed: nextSpeed,
+          duration: nextDuration,
+          preservesPitch: nextPreservesPitch,
+          cameraMotion: scaledCamera,
+        };
+      });
+
+      handleUpdateVideoClips(nextClips);
+      if (appliedSpeed !== null && patch.speed !== undefined) {
+        setStatusMessage(
+          target === 'all'
+            ? `Kecepatan semua klip V1 diatur ke ${appliedSpeed}x`
+            : `Kecepatan klip diatur ke ${appliedSpeed}x`
+        );
+        setTimeout(() => setStatusMessage(''), 2600);
+      }
+    },
+    [videoClips, commitTimelineHistory, handleUpdateVideoClips]
+  );
+
   // Quick add subtitle at playhead from Timeline track '+' button
   const handleQuickAddCaption = useCallback(() => {
     commitTimelineHistory();
@@ -1684,6 +1754,18 @@ export default function App() {
             case 'CUT_SILENCE':
               handleSplitClip(currentTime);
               break;
+
+            case 'SPEED_RAMP': {
+              const targetSpeed = Number(payload?.speed);
+              if (Number.isFinite(targetSpeed) && targetSpeed > 0) {
+                const targetId =
+                  selectedTimelineItem?.track === 'video'
+                    ? selectedTimelineItem.id
+                    : 'all';
+                handleUpdateClipSpeed(targetId, { speed: targetSpeed });
+              }
+              break;
+            }
 
             case 'SET_LAYOUT':
               if (payload?.type) {
@@ -3249,6 +3331,7 @@ export default function App() {
             onUpdateFilter={setFilterSettings}
             onSelectAspectRatio={setAspectRatio}
             onRotateVideo={handleRotateVideo}
+            onUpdateClipSpeed={handleUpdateClipSpeed}
           />
         </aside>
 
@@ -3317,6 +3400,7 @@ export default function App() {
             onUpdateBrolls={setBrolls}
             onUpdateCaptions={setCaptions}
             onUpdateVideoClips={handleUpdateVideoClips}
+            onUpdateClipSpeed={handleUpdateClipSpeed}
             onQuickAddScript={handleQuickAddScript}
             onQuickAddCaption={handleQuickAddCaption}
             onQuickAddBroll={handleOpenNewDocumentaryBroll}
@@ -3452,6 +3536,7 @@ export default function App() {
                 onUpdateFilter={setFilterSettings}
                 onSelectAspectRatio={setAspectRatio}
                 onRotateVideo={handleRotateVideo}
+                onUpdateClipSpeed={handleUpdateClipSpeed}
               />
             )}
 
@@ -3489,6 +3574,7 @@ export default function App() {
                 onUpdateBrolls={setBrolls}
                 onUpdateCaptions={setCaptions}
                 onUpdateVideoClips={handleUpdateVideoClips}
+                onUpdateClipSpeed={handleUpdateClipSpeed}
                 onQuickAddScript={handleQuickAddScript}
                 onQuickAddCaption={handleQuickAddCaption}
                 onQuickAddBroll={handleOpenNewDocumentaryBroll}

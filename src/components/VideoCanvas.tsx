@@ -53,6 +53,26 @@ import {
 } from 'lucide-react';
 import { WorkspaceLayoutMode } from './Header';
 
+function applyClipPlaybackSpeed(vid: HTMLVideoElement, clip: VideoClip | undefined): void {
+  const safeSpeed = Math.max(0.25, Math.min(4, Number(clip?.speed) || 1));
+  if (Math.abs(vid.playbackRate - safeSpeed) > 0.001) {
+    try {
+      vid.playbackRate = safeSpeed;
+    } catch {
+      // Ignore unsupported rate error on some browsers
+    }
+  }
+  const keepPitch = clip?.preservesPitch !== false;
+  const pitchVid = vid as HTMLVideoElement & {
+    preservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+  };
+  if ('preservesPitch' in pitchVid) pitchVid.preservesPitch = keepPitch;
+  if ('webkitPreservesPitch' in pitchVid) pitchVid.webkitPreservesPitch = keepPitch;
+  if ('mozPreservesPitch' in pitchVid) pitchVid.mozPreservesPitch = keepPitch;
+}
+
 interface VideoCanvasProps {
   videoUrl: string;
   videoClips?: VideoClip[];
@@ -658,7 +678,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       overlayClearedRef.current = false;
 
       if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
-        activeVid.playbackRate = speed;
+        applyClipPlaybackSpeed(activeVid, clip);
         wakeUpVideoElement(activeVid, targetLocal, isPlayingRef.current, false);
       }
 
@@ -742,8 +762,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       });
 
       if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
-        const speed = clip.speed || 1;
-        activeVid.playbackRate = speed;
+        const speed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
+        applyClipPlaybackSpeed(activeVid, clip);
         const targetLocalTime = Math.max(
           0,
           (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
@@ -813,6 +833,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     videoRef,
     audioRef,
   ]);
+
+  // Immediately synchronize playbackRate & pitch preservation when user edits clip speed live
+  useEffect(() => {
+    const { clip } = findClipAtTime(currentTimeRef.current);
+    const activeVid = getVideoForClip(clip);
+    if (activeVid) {
+      applyClipPlaybackSpeed(activeVid, clip);
+    }
+  }, [activeClip.id, activeClip.speed, activeClip.preservesPitch, findClipAtTime, getVideoForClip]);
 
   // Synchronize explicit seek/scrub ONLY when paused or when user jumps playhead (NEVER fight decoder mid-playback!)
   useEffect(() => {
@@ -2039,9 +2068,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         // Lock timeline to hardware-decoded <video> element clock — ZERO mid-playback seek fights!
         const { clip, index } = findClipAtTime(currentTimeRef.current);
         const vid = getVideoForClip(clip);
-        const speed = clip.speed || 1;
+        const speed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
 
         if (vid && !vid.paused && !vid.ended && vid.readyState >= 2) {
+          applyClipPlaybackSpeed(vid, clip);
           const mediaPos =
             typeof reportedMediaTime === 'number' && Number.isFinite(reportedMediaTime)
               ? reportedMediaTime
@@ -2087,7 +2117,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               vid.pause();
             }
             if (nextVid) {
-              nextVid.playbackRate = nextClip.speed || 1;
+              applyClipPlaybackSpeed(nextVid, nextClip);
               const targetSourceStart = nextClip.sourceStartSec || 0;
               // Never force-seek a contiguous split on the same <video> element (avoids 150ms decoder flush/black flash!)
               const needsSeek =

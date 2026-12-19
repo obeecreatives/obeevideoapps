@@ -31,6 +31,7 @@ import {
   Focus,
   CheckSquare,
   RotateCw,
+  Gauge,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -83,6 +84,10 @@ interface TimelineProps {
   onUpdateBrolls: (brolls: BrollItem[]) => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
   onUpdateVideoClips: (clips: VideoClip[]) => void;
+  onUpdateClipSpeed?: (
+    target: string | 'all',
+    patch: { speed?: number; preservesPitch?: boolean }
+  ) => void;
   onQuickAddScript?: () => void;
   onQuickAddCaption?: () => void;
   onQuickAddBroll?: () => void;
@@ -144,6 +149,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onUpdateBrolls,
   onUpdateCaptions,
   onUpdateVideoClips,
+  onUpdateClipSpeed,
   onQuickAddScript,
   onQuickAddCaption,
   onQuickAddBroll,
@@ -834,18 +840,21 @@ export const Timeline: React.FC<TimelineProps> = ({
         } else if (dragState.track === 'video' && dragState.mode !== 'move') {
           const updated = videoClips.map((clip) => {
             if (clip.id !== dragState.id) return clip;
+            const clipSpeed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
             if (dragState.mode === 'trim-left') {
               const maxTrimIn = dragState.origDuration - MIN_CLIP_DUR;
-              const minTrimIn = -dragState.origSourceStartSec;
+              const minTrimIn = -dragState.origSourceStartSec / clipSpeed;
               const clampedDelta = Math.max(minTrimIn, Math.min(maxTrimIn, deltaSec));
-              const newSourceStart = Number((dragState.origSourceStartSec + clampedDelta).toFixed(2));
+              const newSourceStart = Number(
+                Math.max(0, dragState.origSourceStartSec + clampedDelta * clipSpeed).toFixed(2)
+              );
               const newDur = Number((dragState.origDuration - clampedDelta).toFixed(2));
               setDragTooltip(`Trim V1 In: durasi ${newDur.toFixed(1)}s`);
               return { ...clip, sourceStartSec: newSourceStart, duration: newDur };
             } else {
               const maxAvailableDur = Math.max(
                 MIN_CLIP_DUR,
-                dragState.origSourceDuration - dragState.origSourceStartSec
+                (dragState.origSourceDuration - dragState.origSourceStartSec) / clipSpeed
               );
               const newDur = Number(
                 Math.max(
@@ -1224,6 +1233,59 @@ export const Timeline: React.FC<TimelineProps> = ({
               </span>
             )}
           </button>
+
+          {/* Quick Video Speed Selector (CapCut Style) */}
+          {onUpdateClipSpeed && videoClips.length > 0 && (() => {
+            const targetClip =
+              (selectedItem?.track === 'video'
+                ? videoClips.find((c) => c.id === selectedItem.id)
+                : null) ||
+              videoClips.find(
+                (c) => currentTime >= c.startSec && currentTime < c.startSec + c.duration
+              ) ||
+              videoClips[0];
+            if (!targetClip) return null;
+            const currentSpeed = Number(
+              Math.max(0.25, Math.min(4, Number(targetClip.speed) || 1)).toFixed(2)
+            );
+            const isModified = Math.abs(currentSpeed - 1) > 0.01;
+            const speedOptions = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+            const hasExactOption = speedOptions.some((s) => Math.abs(s - currentSpeed) < 0.01);
+            return (
+              <label
+                className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                  isModified
+                    ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
+                    : 'bg-[#1c1f26] hover:bg-zinc-800 border-zinc-800 text-zinc-200'
+                }`}
+                title="Ubah kecepatan klip video aktif (0.25x – 4x) · Detail lengkap ada di Inspector → Layout"
+              >
+                <Gauge className="w-3 h-3 text-amber-400 shrink-0" />
+                <select
+                  value={currentSpeed}
+                  onChange={(e) => {
+                    const nextSpeed = parseFloat(e.target.value);
+                    if (Number.isFinite(nextSpeed)) {
+                      onUpdateClipSpeed(targetClip.id, { speed: nextSpeed });
+                    }
+                  }}
+                  aria-label="Kecepatan klip video"
+                  className="bg-transparent text-inherit outline-none cursor-pointer pr-0.5"
+                >
+                  {!hasExactOption && (
+                    <option value={currentSpeed} className="bg-[#16181d] text-amber-200">
+                      {currentSpeed}x
+                    </option>
+                  )}
+                  {speedOptions.map((s) => (
+                    <option key={s} value={s} className="bg-[#16181d] text-zinc-100">
+                      {s}x
+                    </option>
+                  ))}
+                </select>
+              </label>
+            );
+          })()}
         </div>
 
         {/* Center: Play / Rewind / FastForward Controls + Timecode + Live Drag/Selection Info */}
@@ -2040,6 +2102,12 @@ export const Timeline: React.FC<TimelineProps> = ({
                             <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/55 border border-cyan-400/50 text-[8px] font-bold text-cyan-200 shrink-0">
                               <RotateCw className="w-2 h-2 text-cyan-300" />
                               {clip.rotation}°
+                            </span>
+                          )}
+                          {clip.speed !== undefined && Math.abs(clip.speed - 1) > 0.01 && (
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/60 border border-amber-400/60 text-[8px] font-bold text-amber-200 font-mono tabular-nums shrink-0">
+                              <Gauge className="w-2 h-2 text-amber-300" />
+                              {Number(clip.speed.toFixed(2))}x
                             </span>
                           )}
                           <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>

@@ -21,6 +21,7 @@ import {
   Focus,
   Plus,
   Trash2,
+  Gauge,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -115,6 +116,10 @@ interface InspectorPanelProps {
     deltaDeg: 90 | -90 | 180 | 0,
     autoSwapAspectRatio: boolean
   ) => void;
+  onUpdateClipSpeed?: (
+    target: string | 'all',
+    patch: { speed?: number; preservesPitch?: boolean }
+  ) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -151,6 +156,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateFilter,
   onSelectAspectRatio,
   onRotateVideo,
+  onUpdateClipSpeed,
 }) => {
   const [activeTab, setActiveTab] = useState<
     'ai' | 'color' | 'camera' | 'transition' | 'layout' | 'detail'
@@ -1655,6 +1661,150 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             )}
 
+            {/* Kecepatan Video (CapCut Style: 0.25x - 4x + Keep Pitch) */}
+            {onUpdateClipSpeed && resolvedCameraClip && (() => {
+              const currentClipSpeed = Number(
+                Math.max(0.25, Math.min(4, Number(resolvedCameraClip.speed) || 1)).toFixed(2)
+              );
+              const keepPitch = resolvedCameraClip.preservesPitch !== false;
+              const clipIndex = videoClips.findIndex((c) => c.id === resolvedCameraClip.id);
+              const speedTag =
+                currentClipSpeed < 0.99
+                  ? 'Slow-Mo'
+                  : currentClipSpeed > 1.01
+                  ? 'Cepat'
+                  : 'Normal';
+              const presets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
+              return (
+                <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Gauge className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Kecepatan Video</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono text-[11px] px-1.5 py-0.5 rounded border font-semibold tabular-nums ${
+                          Math.abs(currentClipSpeed - 1) > 0.01
+                            ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                            : 'bg-zinc-800/80 border-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        {currentClipSpeed.toFixed(2).replace(/\.00$/, '')}x
+                      </span>
+                      {Math.abs(currentClipSpeed - 1) > 0.01 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateClipSpeed(resolvedCameraClip.id, { speed: 1 })
+                          }
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-[#1a1d24] hover:bg-zinc-800 border border-zinc-700 text-zinc-300 hover:text-white cursor-pointer transition-colors"
+                          title="Kembalikan kecepatan ke 1x"
+                        >
+                          Reset 1x
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400 bg-[#1a1d24] border border-zinc-800/90 rounded-md px-2 py-1">
+                    <span className="truncate">
+                      Klip aktif:{' '}
+                      <strong className="text-zinc-200 font-mono">
+                        V1 #{clipIndex >= 0 ? clipIndex + 1 : 1}
+                      </strong>{' '}
+                      · {speedTag}
+                    </span>
+                    <span className="font-mono tabular-nums text-cyan-300 shrink-0 ml-2">
+                      Durasi {resolvedCameraClip.duration.toFixed(1)}s
+                    </span>
+                  </div>
+
+                  {/* Quick Speed Presets (CapCut Style) */}
+                  <div className="grid grid-cols-4 gap-1">
+                    {presets.map((val) => {
+                      const isActive = Math.abs(currentClipSpeed - val) < 0.015;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() =>
+                            onUpdateClipSpeed(resolvedCameraClip.id, { speed: val })
+                          }
+                          className={`py-1.5 px-1 rounded-md border font-mono text-[11px] tabular-nums cursor-pointer transition-colors ${
+                            isActive
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
+                              : 'bg-[#1a1d24] hover:bg-zinc-800 border-zinc-800 hover:border-zinc-600 text-zinc-300'
+                          }`}
+                        >
+                          {val}x
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Continuous Speed Slider */}
+                  <div className="space-y-1">
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={4}
+                      step={0.05}
+                      value={currentClipSpeed}
+                      onChange={(e) =>
+                        onUpdateClipSpeed(resolvedCameraClip.id, {
+                          speed: parseFloat(e.target.value),
+                        })
+                      }
+                      className="w-full accent-amber-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                      aria-label="Slider kecepatan video"
+                    />
+                    <div className="flex items-center justify-between text-[9px] font-mono text-zinc-500">
+                      <span>0.25x Slow</span>
+                      <span>1x Normal</span>
+                      <span>2x</span>
+                      <span>4x Cepat</span>
+                    </div>
+                  </div>
+
+                  {/* Keep Pitch Toggle */}
+                  <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepPitch}
+                      onChange={(e) =>
+                        onUpdateClipSpeed(resolvedCameraClip.id, {
+                          preservesPitch: e.target.checked,
+                        })
+                      }
+                      className="accent-amber-400 rounded cursor-pointer"
+                    />
+                    <span>Pertahankan nada suara (Keep Pitch)</span>
+                  </label>
+
+                  {videoClips.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateClipSpeed('all', {
+                          speed: currentClipSpeed,
+                          preservesPitch: keepPitch,
+                        })
+                      }
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-[#1a1d24] hover:bg-amber-500/15 border border-zinc-700 hover:border-amber-400/60 text-zinc-200 hover:text-amber-200 text-[11px] font-semibold transition-colors cursor-pointer flex items-center justify-between"
+                    >
+                      <span>
+                        Terapkan {currentClipSpeed.toFixed(2).replace(/\.00$/, '')}x ke Semua Klip V1
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-400">
+                        {videoClips.length} klip
+                      </span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Rotasi Video (16:9 ⇄ 9:16 & Sudut 0°/90°/180°/270°) */}
             {onRotateVideo && (
               <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
@@ -1835,6 +1985,45 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   {videoClipsCount} Video · {brollsCount} B-Roll · {captionsCount} Teks · {scriptsCount} Script
                 </span>
               </div>
+              {onUpdateClipSpeed && resolvedCameraClip && (
+                <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-300 font-semibold flex items-center gap-1.5">
+                      <Gauge className="w-3.5 h-3.5 text-amber-400" />
+                      Kecepatan Klip Aktif
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-300 font-semibold tabular-nums">
+                      {(Number(resolvedCameraClip.speed) || 1).toFixed(2).replace(/\.00$/, '')}x
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[0.5, 1, 1.5, 2].map((val) => {
+                      const active = Math.abs((Number(resolvedCameraClip.speed) || 1) - val) < 0.015;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => onUpdateClipSpeed(resolvedCameraClip.id, { speed: val })}
+                          className={`py-1 rounded border font-mono text-[11px] cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
+                              : 'bg-[#1a1d24] hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+                          }`}
+                        >
+                          {val}x
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('layout')}
+                    className="w-full py-1 px-2 rounded bg-[#1a1d24] hover:bg-zinc-800 border border-zinc-800 text-[11px] text-cyan-300 cursor-pointer transition-colors"
+                  >
+                    Buka Kontrol Speed Lengkap (0.25x – 4x) →
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

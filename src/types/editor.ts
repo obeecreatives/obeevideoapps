@@ -77,6 +77,7 @@ export interface VideoClip {
   sourceStartSec: number;
   sourceDuration: number;
   speed: number;
+  preservesPitch?: boolean;
   volume: number;
   muted: boolean;
   transitionIn?: TransitionType;
