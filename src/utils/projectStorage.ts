@@ -543,3 +543,640 @@ export function formatSavedTime(timestamp: number): string {
     return '';
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/*  CapCut-Style Multi-Project Local Library (IDB + Trash + Ref-Count Media)  */
+/* -------------------------------------------------------------------------- */
+
+const LOCAL_PROJECT_PREFIX = 'local_proj_';
+const ACTIVE_LOCAL_PROJECT_KEY = 'obeeMotion_active_local_project_id_v1';
+
+export interface LocalProjectRecord {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number | null;
+  thumbnailDataUrl?: string;
+  duration: number;
+  aspectRatio: AspectRatio;
+  clipsCount: number;
+  estimatedBytes: number;
+  cloudProjectId?: string | null;
+  data: PersistedProjectData;
+}
+
+export interface LocalProjectSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  thumbnailDataUrl?: string;
+  duration: number;
+  aspectRatio: AspectRatio;
+  clipsCount: number;
+  estimatedBytes: number;
+  cloudProjectId?: string | null;
+}
+
+export function createLocalProjectId(): string {
+  return `${LOCAL_PROJECT_PREFIX}${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+}
+
+export function isLocalProjectRecord(raw: unknown): raw is LocalProjectRecord {
+  if (!raw || typeof raw !== 'object') return false;
+  const rec = raw as Partial<LocalProjectRecord>;
+  return (
+    typeof rec.id === 'string' &&
+    rec.id.startsWith(LOCAL_PROJECT_PREFIX) &&
+    typeof rec.title === 'string' &&
+    typeof rec.updatedAt === 'number' &&
+    Boolean(rec.data)
+  );
+}
+
+export function getActiveLocalProjectId(): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const val = window.localStorage.getItem(ACTIVE_LOCAL_PROJECT_KEY);
+    return val && val.startsWith(LOCAL_PROJECT_PREFIX) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveLocalProjectId(projectId: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (projectId) {
+      window.localStorage.setItem(ACTIVE_LOCAL_PROJECT_KEY, projectId);
+    } else {
+      window.localStorage.removeItem(ACTIVE_LOCAL_PROJECT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function collectProjectMediaIds(data: PersistedProjectData | undefined | null): Set<string> {
+  const ids = new Set<string>();
+  if (!data) return ids;
+  (data.videoClips || []).forEach((c) => {
+    if (c.mediaId) ids.add(c.mediaId);
+  });
+  (data.brolls || []).forEach((b) => {
+    if (b.mediaId) ids.add(b.mediaId);
+  });
+  if (data.bgmTrack?.mediaId) {
+    ids.add(data.bgmTrack.mediaId);
+  }
+  if (data.explainerAudioMediaId) {
+    ids.add(data.explainerAudioMediaId);
+  }
+  return ids;
+}
+
+export function formatBytesShort(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}G`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)}M`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)}K`;
+  }
+  return `${bytes}B`;
+}
+
+export function formatDurationMMSS(sec: number): string {
+  const total = Math.max(0, Math.round(Number(sec) || 0));
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+async function getMediaSizeMap(): Promise<Map<string, number>> {
+  const sizeMap = new Map<string, number>();
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as StoredMediaBlob[]) || [];
+        for (const r of rows) {
+          const sz = r.size || r.buffer?.byteLength || r.blob?.size || 0;
+          sizeMap.set(String(r.id), sz);
+        }
+        resolve();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    // ignore
+  }
+  return sizeMap;
+}
+
+function estimateProjectBytes(
+  data: PersistedProjectData,
+  mediaSizes: Map<string, number>
+): number {
+  let bytes = 0;
+  const mediaIds = collectProjectMediaIds(data);
+  mediaIds.forEach((mid) => {
+    bytes += mediaSizes.get(mid) || 0;
+  });
+  // Add approximate JSON metadata size (~few KB)
+  try {
+    bytes += new Blob([JSON.stringify(data)]).size;
+  } catch {
+    bytes += 4096;
+  }
+  return bytes;
+}
+
+function toSummary(rec: LocalProjectRecord): LocalProjectSummary {
+  return {
+    id: rec.id,
+    title: rec.title,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+    deletedAt: rec.deletedAt ?? null,
+    thumbnailDataUrl: rec.thumbnailDataUrl,
+    duration: rec.duration,
+    aspectRatio: rec.aspectRatio,
+    clipsCount: rec.clipsCount,
+    estimatedBytes: rec.estimatedBytes,
+    cloudProjectId: rec.cloudProjectId ?? null,
+  };
+}
+
+/**
+ * Captures a compact 320x180 JPEG thumbnail from a video URL (blob: or CORS-enabled URL).
+ * Gracefully returns undefined on timeout or tainted canvas.
+ */
+export async function captureVideoThumbnailDataUrl(
+  videoUrl: string | undefined | null
+): Promise<string | undefined> {
+  if (!videoUrl || typeof document === 'undefined') return undefined;
+  return await new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    const finish = (val: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      resolve(val);
+    };
+
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    if (!videoUrl.startsWith('blob:') && !videoUrl.startsWith('data:')) {
+      video.crossOrigin = 'anonymous';
+    }
+
+    const timer = window.setTimeout(() => finish(undefined), 3500);
+
+    const drawFrame = () => {
+      try {
+        const vw = video.videoWidth || 320;
+        const vh = video.videoHeight || 180;
+        if (vw <= 0 || vh <= 0) {
+          finish(undefined);
+          return;
+        }
+        const targetW = 320;
+        const targetH = Math.max(120, Math.min(360, Math.round((vh / vw) * targetW)));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish(undefined);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        finish(dataUrl.length > 200 ? dataUrl : undefined);
+      } catch {
+        finish(undefined);
+      }
+    };
+
+    video.onloadeddata = () => {
+      const seekTarget =
+        Number.isFinite(video.duration) && video.duration > 0.6
+          ? Math.min(0.45, video.duration * 0.15)
+          : 0;
+      if (seekTarget > 0.05) {
+        video.onseeked = drawFrame;
+        try {
+          video.currentTime = seekTarget;
+        } catch {
+          drawFrame();
+        }
+      } else {
+        drawFrame();
+      }
+    };
+    video.onerror = () => finish(undefined);
+    video.src = videoUrl;
+  });
+}
+
+async function readAllLocalProjectRecords(): Promise<LocalProjectRecord[]> {
+  try {
+    const db = await openWorkspaceDb();
+    return await new Promise<LocalProjectRecord[]>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readonly');
+      const req = tx.objectStore(PROJECT_STORE).getAll();
+      req.onsuccess = () => {
+        const all = (req.result as unknown[]) || [];
+        const records = all.filter(isLocalProjectRecord);
+        records.sort((a, b) => b.updatedAt - a.updatedAt);
+        resolve(records);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('[projectStorage] Failed to list local projects:', err);
+    return [];
+  }
+}
+
+export async function listLocalProjects(): Promise<LocalProjectSummary[]> {
+  const [records, mediaSizes] = await Promise.all([
+    readAllLocalProjectRecords(),
+    getMediaSizeMap(),
+  ]);
+  return records.map((rec) => {
+    const computedBytes = estimateProjectBytes(rec.data, mediaSizes);
+    return toSummary({ ...rec, estimatedBytes: computedBytes });
+  });
+}
+
+export async function getLocalProject(
+  projectId: string
+): Promise<LocalProjectRecord | null> {
+  try {
+    const db = await openWorkspaceDb();
+    return await new Promise<LocalProjectRecord | null>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readonly');
+      const req = tx.objectStore(PROJECT_STORE).get(projectId);
+      req.onsuccess = () => {
+        const res = req.result;
+        resolve(isLocalProjectRecord(res) ? res : null);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('[projectStorage] Failed to get local project:', err);
+    return null;
+  }
+}
+
+export async function saveLocalProject(
+  projectId: string,
+  data: PersistedProjectData,
+  options?: {
+    title?: string;
+    thumbnailDataUrl?: string;
+    cloudProjectId?: string | null;
+    createdAt?: number;
+  }
+): Promise<{ ok: boolean; savedAt: number; record: LocalProjectRecord }> {
+  const savedAt = Date.now();
+  const sanitized = sanitizeProjectData(data);
+
+  // Also keep legacy autosave + shadow sync updated for hard-refresh resilience
+  saveProjectShadowSync(sanitized, savedAt);
+  setActiveLocalProjectId(projectId);
+
+  const existing = await getLocalProject(projectId);
+  const mediaSizes = await getMediaSizeMap();
+  const resolvedTitle =
+    options?.title?.trim() ||
+    sanitized.currentProject?.title?.trim() ||
+    existing?.title ||
+    'Proyek Tanpa Judul';
+
+  const record: LocalProjectRecord = {
+    id: projectId,
+    title: resolvedTitle,
+    createdAt: options?.createdAt ?? existing?.createdAt ?? savedAt,
+    updatedAt: savedAt,
+    deletedAt: existing?.deletedAt ?? null,
+    thumbnailDataUrl: options?.thumbnailDataUrl ?? existing?.thumbnailDataUrl,
+    duration: Math.max(0, Number(sanitized.duration) || 0),
+    aspectRatio: sanitized.aspectRatio || '16:9',
+    clipsCount: (sanitized.videoClips || []).length,
+    estimatedBytes: estimateProjectBytes(sanitized, mediaSizes),
+    cloudProjectId:
+      options?.cloudProjectId !== undefined
+        ? options.cloudProjectId
+        : existing?.cloudProjectId ?? null,
+    data: {
+      ...sanitized,
+      currentProject: {
+        ...sanitized.currentProject,
+        title: resolvedTitle,
+      },
+    },
+  };
+
+  const legacyAutosave: StoredProjectSnapshot = {
+    id: AUTOSAVE_KEY,
+    savedAt,
+    data: record.data,
+  };
+
+  const writeBoth = async () => {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      const store = tx.objectStore(PROJECT_STORE);
+      store.put(record);
+      store.put(legacyAutosave);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  };
+
+  try {
+    try {
+      await writeBoth();
+    } catch {
+      dbPromise = null;
+      await writeBoth();
+    }
+    return { ok: true, savedAt, record };
+  } catch (err) {
+    console.warn('[projectStorage] Failed to save local project:', err);
+    return { ok: false, savedAt, record };
+  }
+}
+
+export async function renameLocalProject(
+  projectId: string,
+  newTitle: string
+): Promise<LocalProjectRecord | null> {
+  const existing = await getLocalProject(projectId);
+  if (!existing) return null;
+  const trimmed = newTitle.trim();
+  if (!trimmed) return existing;
+
+  const updated: LocalProjectRecord = {
+    ...existing,
+    title: trimmed,
+    updatedAt: Date.now(),
+    data: {
+      ...existing.data,
+      currentProject: {
+        ...existing.data.currentProject,
+        title: trimmed,
+      },
+    },
+  };
+
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      tx.objectStore(PROJECT_STORE).put(updated);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return updated;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to rename local project:', err);
+    return null;
+  }
+}
+
+export async function duplicateLocalProject(
+  projectId: string
+): Promise<LocalProjectRecord | null> {
+  const existing = await getLocalProject(projectId);
+  if (!existing) return null;
+  const now = Date.now();
+  const newId = createLocalProjectId();
+  const copyTitle = existing.title.endsWith('-copy')
+    ? `${existing.title} (2)`
+    : `${existing.title}-copy`;
+
+  const copyRecord: LocalProjectRecord = {
+    ...existing,
+    id: newId,
+    title: copyTitle,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    cloudProjectId: null, // Detach cloud link so duplicate never overwrites original in Cloud
+    data: {
+      ...existing.data,
+      currentProject: {
+        ...existing.data.currentProject,
+        id: `proj-${now}`,
+        title: copyTitle,
+      },
+    },
+  };
+
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      tx.objectStore(PROJECT_STORE).put(copyRecord);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return copyRecord;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to duplicate local project:', err);
+    return null;
+  }
+}
+
+export async function moveLocalProjectToTrash(projectId: string): Promise<boolean> {
+  const existing = await getLocalProject(projectId);
+  if (!existing) return false;
+  const trashed: LocalProjectRecord = {
+    ...existing,
+    deletedAt: Date.now(),
+  };
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      tx.objectStore(PROJECT_STORE).put(trashed);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to move project to trash:', err);
+    return false;
+  }
+}
+
+export async function restoreLocalProjectFromTrash(projectId: string): Promise<boolean> {
+  const existing = await getLocalProject(projectId);
+  if (!existing) return false;
+  const restored: LocalProjectRecord = {
+    ...existing,
+    deletedAt: null,
+    updatedAt: Date.now(),
+  };
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      tx.objectStore(PROJECT_STORE).put(restored);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to restore project from trash:', err);
+    return false;
+  }
+}
+
+/**
+ * Reference-counted garbage collector: scans ALL local projects (active + Trash)
+ * and ONLY deletes media blobs referenced by zero projects.
+ */
+export async function pruneUnreferencedMediaBlobsAcrossAllProjects(
+  extraKeepIds?: Set<string>,
+  minAgeMs = 30_000
+): Promise<number> {
+  try {
+    const allProjects = await readAllLocalProjectRecords();
+    const keepIds = new Set<string>();
+    if (extraKeepIds) {
+      extraKeepIds.forEach((id) => keepIds.add(id));
+    }
+    for (const proj of allProjects) {
+      collectProjectMediaIds(proj.data).forEach((id) => keepIds.add(id));
+    }
+
+    const db = await openWorkspaceDb();
+    const now = Date.now();
+    let deletedCount = 0;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(MEDIA_STORE, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as StoredMediaBlob[]) || [];
+        rows.forEach((row) => {
+          const isOldEnough = !row.savedAt || now - row.savedAt >= minAgeMs;
+          if (!keepIds.has(String(row.id)) && isOldEnough) {
+            store.delete(row.id);
+            deletedCount += 1;
+          }
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return deletedCount;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to prune unreferenced media blobs:', err);
+    return 0;
+  }
+}
+
+export async function permanentlyDeleteLocalProject(
+  projectId: string,
+  activeEditorMediaIds?: Set<string>
+): Promise<boolean> {
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      tx.objectStore(PROJECT_STORE).delete(projectId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    await pruneUnreferencedMediaBlobsAcrossAllProjects(activeEditorMediaIds, 0);
+    return true;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to permanently delete project:', err);
+    return false;
+  }
+}
+
+export async function emptyLocalProjectsTrash(
+  activeEditorMediaIds?: Set<string>
+): Promise<number> {
+  try {
+    const all = await readAllLocalProjectRecords();
+    const trashed = all.filter((p) => Boolean(p.deletedAt));
+    if (trashed.length === 0) return 0;
+
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      const store = tx.objectStore(PROJECT_STORE);
+      trashed.forEach((p) => store.delete(p.id));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    await pruneUnreferencedMediaBlobsAcrossAllProjects(activeEditorMediaIds, 0);
+    return trashed.length;
+  } catch (err) {
+    console.warn('[projectStorage] Failed to empty trash:', err);
+    return 0;
+  }
+}
+
+/**
+ * Seamlessly migrates a pre-existing single-slot `autosave_v1` workspace into the
+ * multi-project library on first boot so zero user edits are ever lost.
+ */
+export async function migrateLegacyAutosaveIfNeeded(): Promise<{
+  activeProject: LocalProjectRecord | null;
+  allProjects: LocalProjectSummary[];
+}> {
+  const existing = await readAllLocalProjectRecords();
+  const activeId = getActiveLocalProjectId();
+
+  if (existing.length > 0) {
+    const foundActive =
+      (activeId && existing.find((p) => p.id === activeId && !p.deletedAt)) ||
+      existing.find((p) => !p.deletedAt) ||
+      null;
+    if (foundActive) {
+      setActiveLocalProjectId(foundActive.id);
+    }
+    const summaries = await listLocalProjects();
+    return { activeProject: foundActive, allProjects: summaries };
+  }
+
+  // No multi-project records yet — check if there is a legacy autosave_v1 snapshot to migrate
+  const { snapshot } = await loadProjectSnapshot();
+  if (snapshot?.data) {
+    const migratedId = createLocalProjectId();
+    const saved = await saveLocalProject(migratedId, snapshot.data, {
+      title: snapshot.data.currentProject?.title || 'Proyek Sebelumnya',
+      createdAt: snapshot.savedAt,
+    });
+    const summaries = await listLocalProjects();
+    return { activeProject: saved.record, allProjects: summaries };
+  }
+
+  return { activeProject: null, allProjects: [] };
+}
+

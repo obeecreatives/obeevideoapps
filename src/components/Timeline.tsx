@@ -32,6 +32,7 @@ import {
   CheckSquare,
   RotateCw,
   Gauge,
+  Activity,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -45,6 +46,15 @@ import {
 import { LIBRARY_DRAG_MIME } from '../constants/libraryPresets';
 import { getTransitionMeta, getSfxMeta } from '../constants/transitions';
 import { getCameraMotionMeta } from '../constants/cameraMotion';
+import { ClipSpeedPatch } from './SpeedControlPanel';
+import {
+  buildSpeedCurveSvgPaths,
+  clampVideoSpeed,
+  formatSpeedLabel,
+  getClipEffectiveSpeed,
+  getSpeedCurvePresetMeta,
+  isClipSpeedCurveActive,
+} from '../utils/speedCurve';
 
 export interface TimelineSelection {
   track: 'script' | 'broll' | 'caption' | 'video';
@@ -84,10 +94,7 @@ interface TimelineProps {
   onUpdateBrolls: (brolls: BrollItem[]) => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
   onUpdateVideoClips: (clips: VideoClip[]) => void;
-  onUpdateClipSpeed?: (
-    target: string | 'all',
-    patch: { speed?: number; preservesPitch?: boolean }
-  ) => void;
+  onUpdateClipSpeed?: (target: string | 'all', patch: ClipSpeedPatch) => void;
   onQuickAddScript?: () => void;
   onQuickAddCaption?: () => void;
   onQuickAddBroll?: () => void;
@@ -840,7 +847,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         } else if (dragState.track === 'video' && dragState.mode !== 'move') {
           const updated = videoClips.map((clip) => {
             if (clip.id !== dragState.id) return clip;
-            const clipSpeed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
+            const clipSpeed = getClipEffectiveSpeed(clip);
             if (dragState.mode === 'trim-left') {
               const maxTrimIn = dragState.origDuration - MIN_CLIP_DUR;
               const minTrimIn = -dragState.origSourceStartSec / clipSpeed;
@@ -1234,7 +1241,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             )}
           </button>
 
-          {/* Quick Video Speed Selector (CapCut Style) */}
+          {/* Quick Video Speed Selector (CapCut Style: 0.1x – 10x + Curve Indicator) */}
           {onUpdateClipSpeed && videoClips.length > 0 && (() => {
             const targetClip =
               (selectedItem?.track === 'video'
@@ -1245,40 +1252,55 @@ export const Timeline: React.FC<TimelineProps> = ({
               ) ||
               videoClips[0];
             if (!targetClip) return null;
-            const currentSpeed = Number(
-              Math.max(0.25, Math.min(4, Number(targetClip.speed) || 1)).toFixed(2)
-            );
-            const isModified = Math.abs(currentSpeed - 1) > 0.01;
-            const speedOptions = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
-            const hasExactOption = speedOptions.some((s) => Math.abs(s - currentSpeed) < 0.01);
+            const hasCurve = isClipSpeedCurveActive(targetClip);
+            const currentSpeed = clampVideoSpeed(targetClip.speed);
+            const isModified = hasCurve || Math.abs(currentSpeed - 1) > 0.01;
+            const speedOptions = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 10];
+            const hasExactOption =
+              !hasCurve && speedOptions.some((s) => Math.abs(s - currentSpeed) < 0.01);
             return (
               <label
                 className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
-                  isModified
+                  hasCurve
+                    ? 'bg-violet-500/15 border-violet-400/60 text-violet-200'
+                    : isModified
                     ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
                     : 'bg-[#1c1f26] hover:bg-zinc-800 border-zinc-800 text-zinc-200'
                 }`}
-                title="Ubah kecepatan klip video aktif (0.25x – 4x) · Detail lengkap ada di Inspector → Layout"
+                title="Ubah kecepatan klip video aktif (0.1x – 10x) · Untuk slider halus & Speed Curve buka Inspector → Layout"
               >
-                <Gauge className="w-3 h-3 text-amber-400 shrink-0" />
+                {hasCurve ? (
+                  <Activity className="w-3 h-3 text-violet-300 shrink-0" />
+                ) : (
+                  <Gauge className="w-3 h-3 text-amber-400 shrink-0" />
+                )}
                 <select
-                  value={currentSpeed}
+                  value={hasCurve ? 'curve' : String(currentSpeed)}
                   onChange={(e) => {
+                    if (e.target.value === 'curve') return;
                     const nextSpeed = parseFloat(e.target.value);
                     if (Number.isFinite(nextSpeed)) {
-                      onUpdateClipSpeed(targetClip.id, { speed: nextSpeed });
+                      onUpdateClipSpeed(targetClip.id, {
+                        speed: nextSpeed,
+                        speedCurve: null,
+                      });
                     }
                   }}
                   aria-label="Kecepatan klip video"
                   className="bg-transparent text-inherit outline-none cursor-pointer pr-0.5"
                 >
-                  {!hasExactOption && (
-                    <option value={currentSpeed} className="bg-[#16181d] text-amber-200">
-                      {currentSpeed}x
+                  {hasCurve && (
+                    <option value="curve" className="bg-[#16181d] text-violet-200">
+                      Kurva
+                    </option>
+                  )}
+                  {!hasCurve && !hasExactOption && (
+                    <option value={String(currentSpeed)} className="bg-[#16181d] text-amber-200">
+                      {formatSpeedLabel(currentSpeed)}
                     </option>
                   )}
                   {speedOptions.map((s) => (
-                    <option key={s} value={s} className="bg-[#16181d] text-zinc-100">
+                    <option key={s} value={String(s)} className="bg-[#16181d] text-zinc-100">
                       {s}x
                     </option>
                   ))}
@@ -2104,11 +2126,19 @@ export const Timeline: React.FC<TimelineProps> = ({
                               {clip.rotation}°
                             </span>
                           )}
-                          {clip.speed !== undefined && Math.abs(clip.speed - 1) > 0.01 && (
-                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/60 border border-amber-400/60 text-[8px] font-bold text-amber-200 font-mono tabular-nums shrink-0">
-                              <Gauge className="w-2 h-2 text-amber-300" />
-                              {Number(clip.speed.toFixed(2))}x
+                          {isClipSpeedCurveActive(clip) ? (
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/65 border border-violet-400/65 text-[8px] font-bold text-violet-200 font-mono tabular-nums shrink-0">
+                              <Activity className="w-2 h-2 text-violet-300" />
+                              {getSpeedCurvePresetMeta(clip.speedCurve?.preset)?.shortLabel || 'Kurva'}
                             </span>
+                          ) : (
+                            clip.speed !== undefined &&
+                            Math.abs(clip.speed - 1) > 0.01 && (
+                              <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/60 border border-amber-400/60 text-[8px] font-bold text-amber-200 font-mono tabular-nums shrink-0">
+                                <Gauge className="w-2 h-2 text-amber-300" />
+                                {formatSpeedLabel(clip.speed)}
+                              </span>
+                            )
                           )}
                           <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>
                           <span className="font-medium truncate">{clip.title}</span>
@@ -2116,6 +2146,28 @@ export const Timeline: React.FC<TimelineProps> = ({
                             {clip.duration.toFixed(1)}s
                           </span>
                         </div>
+
+                        {/* Miniature CapCut-style Speed Curve Sparkline Overlay on V1 Clip */}
+                        {isClipSpeedCurveActive(clip) && (() => {
+                          const { linePath: miniCurveLine, areaPath: miniCurveArea } =
+                            buildSpeedCurveSvgPaths(clip.speedCurve!.points, 120, 22, 1, 2, 24);
+                          return (
+                            <svg
+                              viewBox="0 0 120 22"
+                              preserveAspectRatio="none"
+                              className="absolute inset-x-1 bottom-0.5 h-3.5 w-[calc(100%-8px)] pointer-events-none opacity-75"
+                            >
+                              <path d={miniCurveArea} fill="rgba(167,139,250,0.22)" />
+                              <path
+                                d={miniCurveLine}
+                                fill="none"
+                                stroke="#c4b5fd"
+                                strokeWidth={1.4}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                            </svg>
+                          );
+                        })()}
 
                         {/* Miniature Keyframe Diamonds on V1 Clip Bottom Edge */}
                         {clip.cameraMotion?.type === 'custom-keyframes' &&

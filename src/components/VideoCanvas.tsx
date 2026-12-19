@@ -52,10 +52,19 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { WorkspaceLayoutMode } from './Header';
+import {
+  clipSourceToTimelineTime,
+  getClipInstantSpeedAt,
+  timelineToClipSourceTime,
+} from '../utils/speedCurve';
 
-function applyClipPlaybackSpeed(vid: HTMLVideoElement, clip: VideoClip | undefined): void {
-  const safeSpeed = Math.max(0.25, Math.min(4, Number(clip?.speed) || 1));
-  if (Math.abs(vid.playbackRate - safeSpeed) > 0.001) {
+function applyClipPlaybackSpeed(
+  vid: HTMLVideoElement,
+  clip: VideoClip | undefined,
+  localTimelineSec = 0
+): void {
+  const safeSpeed = getClipInstantSpeedAt(clip, localTimelineSec);
+  if (Math.abs(vid.playbackRate - safeSpeed) > 0.015) {
     try {
       vid.playbackRate = safeSpeed;
     } catch {
@@ -671,14 +680,13 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const { clip } = findClipAtTime(t);
       const activeVid = getVideoForClip(clip);
       const secVid = getSecondaryVideo();
-      const speed = clip.speed || 1;
-      const targetLocal = Math.max(0, (t - clip.startSec) * speed + (clip.sourceStartSec || 0));
+      const targetLocal = timelineToClipSourceTime(clip, t);
 
       forceRafUntilRef.current = performance.now() + 1200;
       overlayClearedRef.current = false;
 
       if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
-        applyClipPlaybackSpeed(activeVid, clip);
+        applyClipPlaybackSpeed(activeVid, clip, Math.max(0, t - clip.startSec));
         wakeUpVideoElement(activeVid, targetLocal, isPlayingRef.current, false);
       }
 
@@ -762,12 +770,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       });
 
       if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
-        const speed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
-        applyClipPlaybackSpeed(activeVid, clip);
-        const targetLocalTime = Math.max(
-          0,
-          (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
+        applyClipPlaybackSpeed(
+          activeVid,
+          clip,
+          Math.max(0, currentTimeRef.current - clip.startSec)
         );
+        const targetLocalTime = timelineToClipSourceTime(clip, currentTimeRef.current);
         const clampedLocal =
           Number.isFinite(activeVid.duration) && activeVid.duration > 0
             ? Math.min(targetLocalTime, Math.max(0, activeVid.duration - 0.05))
@@ -834,14 +842,25 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     audioRef,
   ]);
 
-  // Immediately synchronize playbackRate & pitch preservation when user edits clip speed live
+  // Immediately synchronize playbackRate & pitch preservation when user edits clip speed or speed curve live
   useEffect(() => {
     const { clip } = findClipAtTime(currentTimeRef.current);
     const activeVid = getVideoForClip(clip);
     if (activeVid) {
-      applyClipPlaybackSpeed(activeVid, clip);
+      applyClipPlaybackSpeed(
+        activeVid,
+        clip,
+        Math.max(0, currentTimeRef.current - clip.startSec)
+      );
     }
-  }, [activeClip.id, activeClip.speed, activeClip.preservesPitch, findClipAtTime, getVideoForClip]);
+  }, [
+    activeClip.id,
+    activeClip.speed,
+    activeClip.preservesPitch,
+    activeClip.speedCurve,
+    findClipAtTime,
+    getVideoForClip,
+  ]);
 
   // Synchronize explicit seek/scrub ONLY when paused or when user jumps playhead (NEVER fight decoder mid-playback!)
   useEffect(() => {
@@ -865,11 +884,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     const expAudio = audioRef.current;
 
     if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
-      const speed = clip.speed || 1;
-      const clipLocalTime = Math.max(
-        0,
-        (currentTime - clip.startSec) * speed + (clip.sourceStartSec || 0)
-      );
+      applyClipPlaybackSpeed(activeVid, clip, Math.max(0, currentTime - clip.startSec));
+      const clipLocalTime = timelineToClipSourceTime(clip, currentTime);
       const clampedLocal =
         Number.isFinite(activeVid.duration) && activeVid.duration > 0
           ? Math.min(clipLocalTime, Math.max(0, activeVid.duration - 0.05))
@@ -2068,22 +2084,21 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         // Lock timeline to hardware-decoded <video> element clock — ZERO mid-playback seek fights!
         const { clip, index } = findClipAtTime(currentTimeRef.current);
         const vid = getVideoForClip(clip);
-        const speed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
 
         if (vid && !vid.paused && !vid.ended && vid.readyState >= 2) {
-          applyClipPlaybackSpeed(vid, clip);
           const mediaPos =
             typeof reportedMediaTime === 'number' && Number.isFinite(reportedMediaTime)
               ? reportedMediaTime
               : vid.currentTime;
-          const derivedTime =
-            clip.startSec + (mediaPos - (clip.sourceStartSec || 0)) / speed;
+          const derivedTime = clipSourceToTimelineTime(clip, mediaPos);
           // Guard against brief stale video currentTime right after clip switch
           if (derivedTime >= clip.startSec - 0.15) {
             nextTime = Math.max(clip.startSec, derivedTime);
           } else {
             nextTime = currentTimeRef.current + deltaSec;
           }
+          // Smoothly update live playbackRate along Speed Curve (or constant speed)
+          applyClipPlaybackSpeed(vid, clip, Math.max(0, nextTime - clip.startSec));
 
           // Smooth multi-clip boundary handover with 0.85s lookahead pre-roll & zero redundant seek on contiguous splits
           const clipEnd = clip.startSec + clip.duration;
@@ -2117,7 +2132,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               vid.pause();
             }
             if (nextVid) {
-              applyClipPlaybackSpeed(nextVid, nextClip);
+              applyClipPlaybackSpeed(nextVid, nextClip, 0);
               const targetSourceStart = nextClip.sourceStartSec || 0;
               // Never force-seek a contiguous split on the same <video> element (avoids 150ms decoder flush/black flash!)
               const needsSeek =
@@ -2138,10 +2153,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             activeClipIdRef.current = nextClip.id;
           }
         } else if (vid && vid.ended) {
-          const expectedLocal = Math.max(
-            0,
-            (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
-          );
+          const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
           const vidDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
           if (vidDur > 0 && expectedLocal < vidDur - 0.15 && now - lastPlayNudgeAt > 350) {
             lastPlayNudgeAt = now;
@@ -2154,10 +2166,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           if (now - lastPlayNudgeAt > 350) {
             lastPlayNudgeAt = now;
             if (vid.readyState < 2 || vid.error) {
-              const expectedLocal = Math.max(
-                0,
-                (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
-              );
+              const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
               wakeUpVideoElement(vid, expectedLocal, true, Boolean(vid.error));
             } else {
               vid.play().catch(() => {});
@@ -2168,10 +2177,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           if (vid && vid.src && (vid.error || (vid.readyState === 0 && vid.networkState === HTMLMediaElement.NETWORK_EMPTY))) {
             if (now - lastPlayNudgeAt > 500) {
               lastPlayNudgeAt = now;
-              const expectedLocal = Math.max(
-                0,
-                (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
-              );
+              const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
               wakeUpVideoElement(vid, expectedLocal, true, true);
             }
           } else if (!vid || !vid.src) {
@@ -2366,10 +2372,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               } else if (now - lastDecodedFrameAdvanceAt > 950) {
                 frozenRecoveryStrikes += 1;
                 lastDecodedFrameAdvanceAt = now;
-                const speed = clipNow.speed || 1;
-                const expectedLocal = Math.max(
-                  0,
-                  (currentTimeRef.current - clipNow.startSec) * speed + (clipNow.sourceStartSec || 0)
+                const expectedLocal = timelineToClipSourceTime(
+                  clipNow,
+                  currentTimeRef.current
                 );
                 const hardReload = frozenRecoveryStrikes >= 2;
                 forceRafUntil = now + 900;

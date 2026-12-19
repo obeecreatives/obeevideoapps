@@ -4,6 +4,7 @@ import { VideoCanvas } from './components/VideoCanvas';
 import { LeftLibraryPanel } from './components/LeftLibraryPanel';
 import { Timeline, TimelineSelection } from './components/Timeline';
 import { InspectorPanel, TransitionPatch } from './components/InspectorPanel';
+import { ClipSpeedPatch } from './components/SpeedControlPanel';
 import { ExportModal } from './components/ExportModal';
 import { ArchitectureModal } from './components/ArchitectureModal';
 import { CameraRecorderModal } from './components/CameraRecorderModal';
@@ -14,6 +15,7 @@ import { CaptionEditModal } from './components/CaptionEditModal';
 import { ScriptEditModal } from './components/ScriptEditModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { CloudProjectsModal, CloudConflictInfo } from './components/CloudProjectsModal';
+import { ProjectsHubModal } from './components/ProjectsHubModal';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import { getThemePackConfig } from './constants/themePacks';
 import { getTransitionMeta } from './constants/transitions';
@@ -52,17 +54,39 @@ import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
 import {
   saveMediaBlob,
   getMediaBlob,
-  pruneUnusedMediaBlobs,
-  saveProjectSnapshot,
   saveProjectShadowSync,
-  loadProjectSnapshot,
-  clearAllWorkspaceStorage,
   formatSavedTime,
   requestPersistentStorage,
   PersistedProjectData,
+  LocalProjectSummary,
+  createLocalProjectId,
+  listLocalProjects,
+  getLocalProject,
+  saveLocalProject,
+  renameLocalProject,
+  duplicateLocalProject,
+  moveLocalProjectToTrash,
+  restoreLocalProjectFromTrash,
+  permanentlyDeleteLocalProject,
+  emptyLocalProjectsTrash,
+  pruneUnreferencedMediaBlobsAcrossAllProjects,
+  migrateLegacyAutosaveIfNeeded,
+  captureVideoThumbnailDataUrl,
+  collectProjectMediaIds,
+  getWorkspaceStorageSummary,
+  setActiveLocalProjectId,
 } from './utils/projectStorage';
 import { extractVideoAudioWavBase64 } from './utils/audioExtractor';
 import { buildCaptionsFromRawTranscript } from './utils/captionBuilder';
+import {
+  clampVideoSpeed,
+  formatSpeedLabel,
+  getClipEffectiveSpeed,
+  getSpeedCurvePresetMeta,
+  isClipSpeedCurveActive,
+  splitSpeedCurve,
+  timelineToClipSourceTime,
+} from './utils/speedCurve';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
@@ -282,6 +306,35 @@ export default function App() {
   const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
   const lastSyncedCloudFingerprintRef = useRef<string>('');
   const isCloudSyncInFlightRef = useRef<boolean>(false);
+
+  // CapCut-Style Local Multi-Project Library State
+  const [isProjectsHubOpen, setIsProjectsHubOpen] = useState(false);
+  const [activeLocalProjectId, setActiveLocalProjectIdState] = useState<string | null>(null);
+  const activeLocalProjectIdRef = useRef<string | null>(null);
+  const [localProjects, setLocalProjects] = useState<LocalProjectSummary[]>([]);
+  const [localStorageTotalBytes, setLocalStorageTotalBytes] = useState<number>(0);
+
+  const setActiveLocalProject = useCallback((id: string | null) => {
+    activeLocalProjectIdRef.current = id;
+    setActiveLocalProjectIdState(id);
+    setActiveLocalProjectId(id);
+  }, []);
+
+  const refreshLocalProjectsList = useCallback(async () => {
+    const [list, summary] = await Promise.all([
+      listLocalProjects(),
+      getWorkspaceStorageSummary(),
+    ]);
+    setLocalProjects(list);
+    setLocalStorageTotalBytes(summary.totalBytes);
+  }, []);
+
+  const ensureActiveLocalProjectId = useCallback((): string => {
+    if (activeLocalProjectIdRef.current) return activeLocalProjectIdRef.current;
+    const freshId = createLocalProjectId();
+    setActiveLocalProject(freshId);
+    return freshId;
+  }, [setActiveLocalProject]);
 
   // Editable Raw Transcript State (extracted from all V1 timeline video clips)
   const [rawTranscript, setRawTranscript] = useState<string>('');
@@ -536,7 +589,10 @@ export default function App() {
   };
 
   // Upload Multiple Custom User Videos at once (and persist raw files in IndexedDB)
-  const handleUploadCustomVideos = async (files: File[]) => {
+  const handleUploadCustomVideos = async (
+    files: File[],
+    options?: { targetLocalProjectId?: string; freshProject?: boolean }
+  ) => {
     if (!files || files.length === 0) return;
 
     setStatusMessage(`Memproses & menyimpan ${files.length} video terpilih...`);
@@ -605,7 +661,9 @@ export default function App() {
       }
 
       const totalDuration = cumulativeTime;
-      const keepExplainerSplit = Boolean(explainerProject?.active && layoutSettings.type !== 'solo');
+      const keepExplainerSplit = Boolean(
+        !options?.freshProject && explainerProject?.active && layoutSettings.type !== 'solo'
+      );
       const nextRatio = detectedAspectRatio || aspectRatio;
       const projectTitle =
         files.length === 1
@@ -623,6 +681,14 @@ export default function App() {
         setDuration(totalDuration);
         setCaptions([]);
       }
+      if (options?.freshProject) {
+        setScripts([]);
+        setStickers([]);
+        setBgmTrack(null);
+        setAudioDucking(false);
+        setRawTranscript('');
+        setTranscriptSpan(null);
+      }
       setCurrentTime(0);
       setIsPlaying(false);
       setBrolls([]);
@@ -636,37 +702,49 @@ export default function App() {
         videoUrl: newClips[0].sourceUrl,
         duration: totalDuration,
         thumbnail: '',
-        defaultFilter: filterSettings,
+        defaultFilter: options?.freshProject ? FILTER_PRESETS.none : filterSettings,
         defaultCaptions: [],
         defaultBroll: [],
       };
       setCurrentProject(nextProject);
 
-      // Immediately commit snapshot to IndexedDB + sync localStorage shadow so even instant hard refresh restores imported footage
+      const targetLocalId = options?.targetLocalProjectId || ensureActiveLocalProjectId();
+      if (options?.targetLocalProjectId) {
+        setActiveLocalProject(options.targetLocalProjectId);
+      }
+
+      // Capture compact JPEG thumbnail from the first video clip for the Projects Hub card
+      const thumbDataUrl = await captureVideoThumbnailDataUrl(newClips[0].sourceUrl);
+
+      // Immediately commit snapshot to Multi-Project IndexedDB + sync localStorage shadow
       const snapshotPayload: PersistedProjectData = {
         currentProject: nextProject,
         aspectRatio: nextRatio,
         duration: keepExplainerSplit ? duration : totalDuration,
         previewQuality,
-        layoutSettings,
-        filterSettings,
+        layoutSettings: options?.freshProject ? DEFAULT_LAYOUT_SETTINGS : layoutSettings,
+        filterSettings: options?.freshProject ? FILTER_PRESETS.none : filterSettings,
         projectTheme,
         videoClips: newClips,
         captions: keepExplainerSplit ? captions : [],
         brolls: [],
-        scripts,
-        stickers,
+        scripts: options?.freshProject ? [] : scripts,
+        stickers: options?.freshProject ? [] : stickers,
         zoomKeyframes: [],
-        audioDucking,
-        bgmTrack,
+        audioDucking: options?.freshProject ? false : audioDucking,
+        bgmTrack: options?.freshProject ? null : bgmTrack,
         explainerProject: keepExplainerSplit ? explainerProject : null,
         explainerAudioMediaId: explainerAudioMediaIdRef.current,
-        rawTranscript,
-        transcriptSpan,
+        rawTranscript: options?.freshProject ? '' : rawTranscript,
+        transcriptSpan: options?.freshProject ? null : transcriptSpan,
         trackVisibility,
       };
       saveProjectShadowSync(snapshotPayload);
-      const immediateSave = await saveProjectSnapshot(snapshotPayload);
+      const immediateSave = await saveLocalProject(targetLocalId, snapshotPayload, {
+        title: nextProject.title,
+        thumbnailDataUrl: thumbDataUrl,
+        cloudProjectId: options?.freshProject ? null : activeCloudProjectId,
+      });
       if (immediateSave.ok) {
         setLastSavedAt(immediateSave.savedAt);
         setSaveStatus('saved');
@@ -677,21 +755,10 @@ export default function App() {
         );
       }
 
-      // Prune orphaned media blobs from previous projects so IndexedDB stays tidy
-      const activeIds = new Set<string>();
-      newClips.forEach((c) => {
-        if (c.mediaId) activeIds.add(c.mediaId);
-      });
-      if (explainerAudioMediaIdRef.current) {
-        activeIds.add(explainerAudioMediaIdRef.current);
-      }
-      if (bgmTrack?.mediaId) {
-        activeIds.add(bgmTrack.mediaId);
-      }
-      brolls.forEach((b) => {
-        if (b.mediaId) activeIds.add(b.mediaId);
-      });
-      pruneUnusedMediaBlobs(activeIds).catch(() => {});
+      // Reference-counted cleanup: ONLY remove blobs unreferenced across ALL saved local projects (active + Trash)
+      const activeIds = collectProjectMediaIds(snapshotPayload);
+      await pruneUnreferencedMediaBlobsAcrossAllProjects(activeIds).catch(() => {});
+      await refreshLocalProjectsList();
 
       setActionLogs((prev) => [
         {
@@ -877,13 +944,22 @@ export default function App() {
         if (leftDur < MIN_PART || rightDur < MIN_PART) return false;
 
         commitTimelineHistory();
-        const partA: VideoClip = { ...target, duration: leftDur };
+        const splitSourceTime = Number(timelineToClipSourceTime(target, t).toFixed(2));
+        const splitCurveResult = isClipSpeedCurveActive(target)
+          ? splitSpeedCurve(target.speedCurve!, leftDur / Math.max(0.05, target.duration))
+          : null;
+        const partA: VideoClip = {
+          ...target,
+          duration: leftDur,
+          ...(splitCurveResult ? { speedCurve: splitCurveResult.left } : {}),
+        };
         const partB: VideoClip = {
           ...target,
           id: `${target.id}-split-${Date.now()}`,
           startSec: t,
           duration: rightDur,
-          sourceStartSec: Number((target.sourceStartSec + leftDur * (target.speed || 1)).toFixed(2)),
+          sourceStartSec: splitSourceTime,
+          ...(splitCurveResult ? { speedCurve: splitCurveResult.right } : {}),
         };
         const nextClips = videoClips.flatMap((v) => (v.id === target.id ? [partA, partB] : [v]));
         handleUpdateVideoClips(nextClips);
@@ -1224,39 +1300,65 @@ export default function App() {
     handleRotateVideo('all', 90, true);
   }, [handleRotateVideo]);
 
-  // CapCut-style per-clip or all-clips speed adjustment with automatic timeline reflow & keyframe scaling
+  // CapCut-style per-clip or all-clips speed & Speed Curve adjustment (0.1x–10x) with automatic timeline reflow & keyframe scaling
   const handleUpdateClipSpeed = useCallback(
-    (
-      target: string | 'all',
-      patch: { speed?: number; preservesPitch?: boolean }
-    ) => {
+    (target: string | 'all', patch: ClipSpeedPatch) => {
       if (videoClips.length === 0) return;
       commitTimelineHistory();
 
-      let appliedSpeed: number | null = null;
+      let statusLabel: string | null = null;
       const nextClips = videoClips.map((clip, idx) => {
         const shouldUpdate =
           target === 'all' || clip.id === target || (videoClips.length === 1 && idx === 0);
         if (!shouldUpdate) return clip;
 
-        const oldSpeed = Math.max(0.25, Math.min(4, Number(clip.speed) || 1));
-        const nextSpeed =
+        const oldEffectiveSpeed = getClipEffectiveSpeed(clip);
+        const nextNormalSpeed =
           patch.speed !== undefined
-            ? Number(Math.max(0.25, Math.min(4, patch.speed)).toFixed(2))
-            : oldSpeed;
+            ? clampVideoSpeed(patch.speed)
+            : clampVideoSpeed(clip.speed);
         const nextPreservesPitch =
           patch.preservesPitch !== undefined
             ? patch.preservesPitch
             : clip.preservesPitch ?? true;
 
-        appliedSpeed = nextSpeed;
-
-        if (Math.abs(nextSpeed - oldSpeed) < 0.001) {
-          return { ...clip, preservesPitch: nextPreservesPitch };
+        // Determine updated speedCurve state
+        let nextCurve = clip.speedCurve;
+        if (patch.speedCurve === null) {
+          nextCurve = undefined;
+        } else if (patch.speedCurve !== undefined) {
+          nextCurve = {
+            ...patch.speedCurve,
+            points: patch.speedCurve.points.map((pt) => ({ ...pt })),
+          };
         }
 
-        const sourceSpan = Math.max(0.2, clip.duration * oldSpeed);
-        const nextDuration = Math.max(0.3, Number((sourceSpan / nextSpeed).toFixed(2)));
+        const candidateClip: VideoClip = {
+          ...clip,
+          speed: nextNormalSpeed,
+          preservesPitch: nextPreservesPitch,
+          speedCurve: nextCurve,
+        };
+        const nextEffectiveSpeed = getClipEffectiveSpeed(candidateClip);
+
+        if (patch.speedCurve && patch.speedCurve.enabled) {
+          const presetMeta = getSpeedCurvePresetMeta(patch.speedCurve.preset);
+          statusLabel = presetMeta
+            ? `Speed Curve "${presetMeta.name}" (~${formatSpeedLabel(nextEffectiveSpeed)})`
+            : `Speed Curve Kustom (~${formatSpeedLabel(nextEffectiveSpeed)})`;
+        } else if (patch.speed !== undefined) {
+          statusLabel = formatSpeedLabel(nextNormalSpeed);
+        }
+
+        if (Math.abs(nextEffectiveSpeed - oldEffectiveSpeed) < 0.002) {
+          return candidateClip;
+        }
+
+        const sourceSpan = Math.max(0.2, clip.duration * oldEffectiveSpeed);
+        const nextDuration = Math.max(
+          0.3,
+          Number((sourceSpan / nextEffectiveSpeed).toFixed(2))
+        );
         const durationRatio = nextDuration / Math.max(0.1, clip.duration);
 
         const scaledCamera =
@@ -1273,20 +1375,18 @@ export default function App() {
             : clip.cameraMotion;
 
         return {
-          ...clip,
-          speed: nextSpeed,
+          ...candidateClip,
           duration: nextDuration,
-          preservesPitch: nextPreservesPitch,
           cameraMotion: scaledCamera,
         };
       });
 
       handleUpdateVideoClips(nextClips);
-      if (appliedSpeed !== null && patch.speed !== undefined) {
+      if (statusLabel) {
         setStatusMessage(
           target === 'all'
-            ? `Kecepatan semua klip V1 diatur ke ${appliedSpeed}x`
-            : `Kecepatan klip diatur ke ${appliedSpeed}x`
+            ? `Kecepatan semua klip V1: ${statusLabel}`
+            : `Kecepatan klip: ${statusLabel}`
         );
         setTimeout(() => setStatusMessage(''), 2600);
       }
@@ -1829,150 +1929,191 @@ export default function App() {
   };
 
   // Hydrate previously saved workspace & local uploaded footage from IndexedDB + localStorage shadow on startup
+  // Reusable helper to hydrate any saved PersistedProjectData into the editor & restore local IndexedDB media blobs
+  const hydratePersistedProject = useCallback(
+    async (
+      saved: PersistedProjectData,
+      savedAt: number,
+      overrideTitle?: string
+    ): Promise<{ missingLocalFootageCount: number }> => {
+      const urlByMediaId = new Map<string, string>();
+      let missingLocalFootageCount = 0;
+
+      const restoredClips: VideoClip[] = [];
+      for (const clip of saved.videoClips || []) {
+        if (clip.mediaId) {
+          let restoredUrl = urlByMediaId.get(clip.mediaId);
+          if (!restoredUrl) {
+            const storedMedia = await getMediaBlob(clip.mediaId);
+            if (storedMedia?.blob) {
+              restoredUrl = URL.createObjectURL(storedMedia.blob);
+              urlByMediaId.set(clip.mediaId, restoredUrl);
+            }
+          }
+          if (restoredUrl) {
+            restoredClips.push({ ...clip, sourceUrl: restoredUrl });
+          } else {
+            missingLocalFootageCount += 1;
+          }
+        } else if (clip.sourceUrl && !clip.sourceUrl.startsWith('blob:')) {
+          restoredClips.push(clip);
+        }
+      }
+
+      let restoredExplainer = saved.explainerProject || null;
+      if (restoredExplainer && saved.explainerAudioMediaId) {
+        const audioRecord = await getMediaBlob(saved.explainerAudioMediaId);
+        if (audioRecord?.blob) {
+          explainerAudioMediaIdRef.current = saved.explainerAudioMediaId;
+          restoredExplainer = {
+            ...restoredExplainer,
+            audioUrl: URL.createObjectURL(audioRecord.blob),
+          };
+        }
+      } else {
+        explainerAudioMediaIdRef.current = undefined;
+      }
+
+      let restoredBgm: BgmTrack | null = null;
+      if (saved.bgmTrack) {
+        if (saved.bgmTrack.mediaId) {
+          const bgmRecord = await getMediaBlob(saved.bgmTrack.mediaId);
+          if (bgmRecord?.blob) {
+            restoredBgm = {
+              ...saved.bgmTrack,
+              url: URL.createObjectURL(bgmRecord.blob),
+            };
+          }
+        } else if (saved.bgmTrack.url && !saved.bgmTrack.url.startsWith('blob:')) {
+          restoredBgm = saved.bgmTrack;
+        }
+      }
+
+      const restoredBrolls: BrollItem[] = [];
+      for (const b of saved.brolls || []) {
+        if (b.mediaId) {
+          let restoredBrollUrl = urlByMediaId.get(b.mediaId);
+          if (!restoredBrollUrl) {
+            const mediaRec = await getMediaBlob(b.mediaId);
+            if (mediaRec?.blob) {
+              restoredBrollUrl = URL.createObjectURL(mediaRec.blob);
+              urlByMediaId.set(b.mediaId, restoredBrollUrl);
+            }
+          }
+          restoredBrolls.push(restoredBrollUrl ? { ...b, url: restoredBrollUrl } : b);
+        } else {
+          restoredBrolls.push(b);
+        }
+      }
+
+      const primaryUrl =
+        restoredClips[0]?.sourceUrl ||
+        (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
+          ? saved.currentProject.videoUrl
+          : SAMPLE_PROJECTS[0].videoUrl);
+
+      if (restoredClips.length > 0) {
+        setVideoClips(restoredClips);
+      } else {
+        setVideoClips([
+          {
+            id: `clip-restored-${Date.now()}`,
+            sourceUrl: primaryUrl,
+            title: overrideTitle || saved.currentProject?.title || SAMPLE_PROJECTS[0].title,
+            startSec: 0,
+            duration: saved.duration > 0 ? saved.duration : 15,
+            sourceStartSec: 0,
+            sourceDuration: saved.duration > 0 ? saved.duration : 15,
+            speed: 1,
+            volume: 1,
+            muted: false,
+          },
+        ]);
+      }
+
+      setVideoUrl(primaryUrl);
+      setCurrentProject({
+        ...(saved.currentProject || SAMPLE_PROJECTS[0]),
+        title: overrideTitle || saved.currentProject?.title || SAMPLE_PROJECTS[0].title,
+        videoUrl: primaryUrl,
+      });
+      setAspectRatio(saved.aspectRatio || '16:9');
+      setDuration(saved.duration > 0 ? saved.duration : 15);
+      setCurrentTime(0);
+      setLayoutSettings(saved.layoutSettings || DEFAULT_LAYOUT_SETTINGS);
+      setFilterSettings(saved.filterSettings || FILTER_PRESETS.none);
+      setProjectTheme(saved.projectTheme || 'viral-retention');
+      setCaptions(Array.isArray(saved.captions) ? saved.captions : []);
+      setBrolls(restoredBrolls);
+      setScripts(Array.isArray(saved.scripts) ? saved.scripts : []);
+      setStickers(Array.isArray(saved.stickers) ? saved.stickers : []);
+      setZoomKeyframes(Array.isArray(saved.zoomKeyframes) ? saved.zoomKeyframes : []);
+      setRawTranscript(typeof saved.rawTranscript === 'string' ? saved.rawTranscript : '');
+      setTranscriptSpan(saved.transcriptSpan || null);
+      setTrackVisibility(
+        saved.trackVisibility || {
+          script: true,
+          caption: true,
+          broll: true,
+          video: true,
+          audio: true,
+        }
+      );
+      setAudioDucking(Boolean(saved.audioDucking));
+      setBgmTrack(restoredBgm);
+      setExplainerProject(restoredExplainer);
+      setSelectedTimelineItem(null);
+      setUndoStack([]);
+      setRedoStack([]);
+      setLastSavedAt(savedAt);
+      setSaveStatus('saved');
+
+      return { missingLocalFootageCount };
+    },
+    []
+  );
+
+  // Hydrate Multi-Project Local Library on initial app launch (auto-migrates legacy single-slot autosave with zero data loss!)
   useEffect(() => {
     let cancelled = false;
     requestPersistentStorage();
 
     const hydrateWorkspace = async () => {
-      let readFailed = false;
       try {
-        const { snapshot, hadReadError } = await loadProjectSnapshot();
-        readFailed = hadReadError;
+        const { activeProject, allProjects } = await migrateLegacyAutosaveIfNeeded();
         if (cancelled) return;
 
-        if (!snapshot?.data) {
-          if (!hadReadError) {
-            hasHydratedRef.current = true;
-          }
+        setLocalProjects(allProjects);
+        const summary = await getWorkspaceStorageSummary();
+        if (!cancelled) {
+          setLocalStorageTotalBytes(summary.totalBytes);
+        }
+
+        if (!activeProject?.data) {
+          // Brand-new workspace: register initial project with its own unique ID
+          const initialId = createLocalProjectId();
+          setActiveLocalProject(initialId);
           return;
         }
 
-        const saved = snapshot.data;
-        const urlByMediaId = new Map<string, string>();
-        let missingLocalFootageCount = 0;
-
-        // Reconstruct object URLs for each saved local video file in IndexedDB
-        const restoredClips: VideoClip[] = [];
-        for (const clip of saved.videoClips || []) {
-          if (clip.mediaId) {
-            let restoredUrl = urlByMediaId.get(clip.mediaId);
-            if (!restoredUrl) {
-              const storedMedia = await getMediaBlob(clip.mediaId);
-              if (storedMedia?.blob) {
-                restoredUrl = URL.createObjectURL(storedMedia.blob);
-                urlByMediaId.set(clip.mediaId, restoredUrl);
-              }
-            }
-            if (restoredUrl) {
-              restoredClips.push({ ...clip, sourceUrl: restoredUrl });
-            } else {
-              missingLocalFootageCount += 1;
-            }
-          } else if (clip.sourceUrl && !clip.sourceUrl.startsWith('blob:')) {
-            restoredClips.push(clip);
-          }
-        }
-
-        // Restore AI Explainer voiceover blob if saved
-        let restoredExplainer = saved.explainerProject || null;
-        if (restoredExplainer && saved.explainerAudioMediaId) {
-          const audioRecord = await getMediaBlob(saved.explainerAudioMediaId);
-          if (audioRecord?.blob) {
-            explainerAudioMediaIdRef.current = saved.explainerAudioMediaId;
-            restoredExplainer = {
-              ...restoredExplainer,
-              audioUrl: URL.createObjectURL(audioRecord.blob),
-            };
-          }
-        }
-
-        // Restore saved BGM track audio blob if present
-        let restoredBgm: BgmTrack | null = null;
-        if (saved.bgmTrack) {
-          if (saved.bgmTrack.mediaId) {
-            const bgmRecord = await getMediaBlob(saved.bgmTrack.mediaId);
-            if (bgmRecord?.blob) {
-              restoredBgm = {
-                ...saved.bgmTrack,
-                url: URL.createObjectURL(bgmRecord.blob),
-              };
-            }
-          } else if (saved.bgmTrack.url && !saved.bgmTrack.url.startsWith('blob:')) {
-            restoredBgm = saved.bgmTrack;
-          }
-        }
-
-        // Restore saved custom uploaded B-Roll video/image blobs if present
-        const restoredBrolls: BrollItem[] = [];
-        for (const b of saved.brolls || []) {
-          if (b.mediaId) {
-            let restoredBrollUrl = urlByMediaId.get(b.mediaId);
-            if (!restoredBrollUrl) {
-              const mediaRec = await getMediaBlob(b.mediaId);
-              if (mediaRec?.blob) {
-                restoredBrollUrl = URL.createObjectURL(mediaRec.blob);
-                urlByMediaId.set(b.mediaId, restoredBrollUrl);
-              }
-            }
-            if (restoredBrollUrl) {
-              restoredBrolls.push({ ...b, url: restoredBrollUrl });
-            } else {
-              restoredBrolls.push(b);
-            }
-          } else {
-            restoredBrolls.push(b);
-          }
-        }
-
+        setActiveLocalProject(activeProject.id);
+        const { missingLocalFootageCount } = await hydratePersistedProject(
+          activeProject.data,
+          activeProject.updatedAt,
+          activeProject.title
+        );
         if (cancelled) return;
 
-        if (restoredClips.length > 0 || restoredExplainer?.active) {
-          const primaryUrl =
-            restoredClips[0]?.sourceUrl ||
-            (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
-              ? saved.currentProject.videoUrl
-              : SAMPLE_PROJECTS[0].videoUrl);
-
-          if (restoredClips.length > 0) {
-            setVideoClips(restoredClips);
-          }
-          setVideoUrl(primaryUrl);
-          setCurrentProject({
-            ...saved.currentProject,
-            videoUrl: primaryUrl,
-          });
-          if (saved.aspectRatio) setAspectRatio(saved.aspectRatio);
-          if (saved.duration > 0) setDuration(saved.duration);
-          if (saved.layoutSettings) setLayoutSettings(saved.layoutSettings);
-          if (saved.filterSettings) setFilterSettings(saved.filterSettings);
-          if (saved.projectTheme) setProjectTheme(saved.projectTheme);
-          if (Array.isArray(saved.captions)) setCaptions(saved.captions);
-          if (Array.isArray(saved.brolls)) setBrolls(restoredBrolls);
-          if (Array.isArray(saved.scripts)) setScripts(saved.scripts);
-          if (Array.isArray(saved.stickers)) setStickers(saved.stickers);
-          if (Array.isArray(saved.zoomKeyframes)) setZoomKeyframes(saved.zoomKeyframes);
-          if (typeof saved.rawTranscript === 'string') setRawTranscript(saved.rawTranscript);
-          if (saved.transcriptSpan) setTranscriptSpan(saved.transcriptSpan);
-          if (saved.trackVisibility) setTrackVisibility(saved.trackVisibility);
-          setAudioDucking(Boolean(saved.audioDucking));
-          setBgmTrack(restoredBgm);
-          setExplainerProject(restoredExplainer);
-          setLastSavedAt(snapshot.savedAt);
-          setSaveStatus('saved');
-
-          if (missingLocalFootageCount > 0) {
-            setStatusMessage(
-              `${missingLocalFootageCount} footage lokal sebelumnya terhapus oleh kuota browser. Edit timeline tetap dipulihkan.`
-            );
-            setTimeout(() => setStatusMessage(''), 4500);
-          }
+        if (missingLocalFootageCount > 0) {
+          setStatusMessage(
+            `${missingLocalFootageCount} footage lokal sebelumnya terhapus oleh kuota browser. Edit timeline tetap dipulihkan.`
+          );
+          setTimeout(() => setStatusMessage(''), 4500);
         }
       } catch (err) {
-        readFailed = true;
         console.warn('[App] Could not hydrate workspace from IndexedDB:', err);
       } finally {
-        if (!cancelled && !readFailed) {
-          // Wait one animation frame so hydrated React state commits before enabling autosave
+        if (!cancelled) {
           window.requestAnimationFrame(() => {
             if (!cancelled) {
               hasHydratedRef.current = true;
@@ -1986,7 +2127,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hydratePersistedProject, setActiveLocalProject]);
 
   const currentPersistedData: PersistedProjectData = useMemo(
     () => ({
@@ -2060,15 +2201,43 @@ export default function App() {
 
   // Core save routine (used by both debounced auto-save and manual Save button / Ctrl+S)
   const persistWorkspaceNow = useCallback(
-    async (isManual = false) => {
+    async (isManual = false, captureThumb = false) => {
       if (!hasHydratedRef.current && !isManual) return;
       setSaveStatus('saving');
       saveProjectShadowSync(currentPersistedData);
-      const result = await saveProjectSnapshot(currentPersistedData);
+      const localId = ensureActiveLocalProjectId();
+
+      let thumbDataUrl: string | undefined;
+      if (captureThumb || isManual) {
+        const firstUrl = currentPersistedData.videoClips[0]?.sourceUrl || videoUrl;
+        thumbDataUrl = await captureVideoThumbnailDataUrl(firstUrl);
+      }
+
+      const result = await saveLocalProject(localId, currentPersistedData, {
+        title: currentPersistedData.currentProject.title,
+        thumbnailDataUrl: thumbDataUrl,
+        cloudProjectId: activeCloudProjectId,
+      });
 
       if (result.ok) {
         setLastSavedAt(result.savedAt);
         setSaveStatus('saved');
+        setLocalProjects((prev) => {
+          const summary: LocalProjectSummary = {
+            id: result.record.id,
+            title: result.record.title,
+            createdAt: result.record.createdAt,
+            updatedAt: result.record.updatedAt,
+            deletedAt: result.record.deletedAt ?? null,
+            thumbnailDataUrl: result.record.thumbnailDataUrl,
+            duration: result.record.duration,
+            aspectRatio: result.record.aspectRatio,
+            clipsCount: result.record.clipsCount,
+            estimatedBytes: result.record.estimatedBytes,
+            cloudProjectId: result.record.cloudProjectId ?? null,
+          };
+          return [summary, ...prev.filter((p) => p.id !== summary.id)];
+        });
         if (isManual) {
           setStatusMessage('Proyek & file footage berhasil disimpan di browser.');
           setTimeout(() => setStatusMessage(''), 2800);
@@ -2081,7 +2250,7 @@ export default function App() {
         }
       }
     },
-    [currentPersistedData]
+    [currentPersistedData, ensureActiveLocalProjectId, activeCloudProjectId, videoUrl]
   );
 
   // Automatic debounced auto-save whenever project edits or media clips change
@@ -2295,12 +2464,16 @@ export default function App() {
     ]
   );
 
-  // Hydrate an isolated Cloud project into the editor (with automatic local media relink if on same device)
+  // Hydrate an isolated Cloud project into the editor (saves current local project first so it is never overwritten!)
   const handleOpenCloudProject = useCallback(
     async (projectId: string) => {
       if (!cloudUser) return;
       setCloudError(null);
       setIsPlaying(false);
+      // Save current local project before switching to the cloud project
+      if (hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
+      }
       hasHydratedRef.current = false;
 
       try {
@@ -2310,6 +2483,14 @@ export default function App() {
           hasHydratedRef.current = true;
           return;
         }
+        // Attach to matching local project slot (or create a dedicated local slot so other local projects stay untouched!)
+        const existingLocalForCloud = localProjects.find(
+          (p) => p.cloudProjectId === record.id && !p.deletedAt
+        );
+        const targetLocalId = existingLocalForCloud
+          ? existingLocalForCloud.id
+          : createLocalProjectId();
+        setActiveLocalProject(targetLocalId);
 
         const saved = record.payload;
         const urlByMediaId = new Map<string, string>();
@@ -2471,7 +2652,14 @@ export default function App() {
         });
       }
     },
-    [cloudUser, rememberActiveCloudLink, setSelectedTimelineItem]
+    [
+      cloudUser,
+      rememberActiveCloudLink,
+      setSelectedTimelineItem,
+      persistWorkspaceNow,
+      localProjects,
+      setActiveLocalProject,
+    ]
   );
 
   const handleRenameCloudProject = useCallback(
@@ -2946,40 +3134,45 @@ export default function App() {
     setIsDocBrollOpen(true);
   }, []);
 
-  // Start Fresh New Project & Wipe IndexedDB Local Cache
-  const handleResetNewProject = useCallback(async () => {
-    setIsPlaying(false);
-    hasHydratedRef.current = false;
-
-    // Revoke active local blob URLs
-    videoClips.forEach((c) => {
-      if (c.sourceUrl?.startsWith('blob:')) {
-        URL.revokeObjectURL(c.sourceUrl);
+  // CapCut-Style Safe New Project: ALWAYS saves the current project first so previous work is NEVER overwritten!
+  const handleCreateNewProject = useCallback(
+    async (customTitle?: string, template?: SampleProject) => {
+      setIsPlaying(false);
+      if (hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
       }
-    });
-    if (bgmTrack?.url?.startsWith('blob:')) {
-      URL.revokeObjectURL(bgmTrack.url);
-    }
-    if (explainerProject?.audioUrl?.startsWith('blob:')) {
-      URL.revokeObjectURL(explainerProject.audioUrl);
-    }
+      hasHydratedRef.current = false;
 
-    await clearAllWorkspaceStorage();
+      const now = new Date();
+      const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}${String(
+        now.getDate()
+      ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      const starter = template || SAMPLE_PROJECTS[0];
+      const nextTitle = customTitle?.trim() || `Proyek ${stamp}`;
+      const freshLocalId = createLocalProjectId();
+      setActiveLocalProject(freshLocalId);
 
-    const starter = SAMPLE_PROJECTS[0];
-    explainerAudioMediaIdRef.current = undefined;
-    setCurrentProject(starter);
-    setVideoUrl(starter.videoUrl);
-    setAspectRatio(starter.aspectRatio);
-    setDuration(starter.duration || 15);
-    setCurrentTime(0);
-    setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
-    setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
-    setVideoClips([
-      {
+      // Detach Cloud link so edits in this brand-new project never overwrite the previous cloud project
+      setActiveCloudProjectId(null);
+      setActiveCloudProjectVersion(1);
+      setCloudConflictInfo(null);
+      setCloudSyncStatus('idle');
+      lastSyncedCloudFingerprintRef.current = '';
+      if (cloudUser) {
+        rememberActiveCloudLink(cloudUser.uid, null, 1);
+      }
+
+      const freshProject: SampleProject = {
+        ...starter,
+        id: `proj-${Date.now()}`,
+        title: nextTitle,
+      };
+      const freshClip: VideoClip = {
         id: `clip-fresh-${Date.now()}`,
         sourceUrl: starter.videoUrl,
-        title: starter.title,
+        title: nextTitle,
         startSec: 0,
         duration: starter.duration || 15,
         sourceStartSec: 0,
@@ -2987,49 +3180,273 @@ export default function App() {
         speed: 1,
         volume: 1,
         muted: false,
-      },
-    ]);
-    setCaptions([]);
-    setBrolls([]);
-    setScripts([]);
-    setStickers([]);
-    setZoomKeyframes([]);
-    setAudioDucking(false);
-    setBgmTrack(null);
-    setExplainerProject(null);
-    setRawTranscript('');
-    setTranscriptSpan(null);
-    setBrollModalInitialScript('');
-    setTrackVisibility({
-      script: true,
-      caption: true,
-      broll: true,
-      video: true,
-      audio: true,
-    });
-    setSelectedTimelineItem(null);
-    setUndoStack([]);
-    setRedoStack([]);
-    setLastSavedAt(null);
-    setSaveStatus('idle');
-    // Detach any previously linked cloud project so new project won't overwrite it
-    setActiveCloudProjectId(null);
-    setActiveCloudProjectVersion(1);
-    setCloudConflictInfo(null);
-    setCloudSyncStatus('idle');
-    lastSyncedCloudFingerprintRef.current = '';
-    if (cloudUser) {
-      rememberActiveCloudLink(cloudUser.uid, null, 1);
+      };
+
+      explainerAudioMediaIdRef.current = undefined;
+      setCurrentProject(freshProject);
+      setVideoUrl(starter.videoUrl);
+      setAspectRatio(starter.aspectRatio);
+      setDuration(starter.duration || 15);
+      setCurrentTime(0);
+      setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
+      setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
+      setVideoClips([freshClip]);
+      setCaptions(template?.defaultCaptions || []);
+      setBrolls(template?.defaultBroll || []);
+      setScripts([]);
+      setStickers([]);
+      setZoomKeyframes([]);
+      setAudioDucking(false);
+      setBgmTrack(null);
+      setExplainerProject(null);
+      setRawTranscript('');
+      setTranscriptSpan(null);
+      setBrollModalInitialScript('');
+      setTrackVisibility({
+        script: true,
+        caption: true,
+        broll: true,
+        video: true,
+        audio: true,
+      });
+      setSelectedTimelineItem(null);
+      setUndoStack([]);
+      setRedoStack([]);
+
+      const initialPayload: PersistedProjectData = {
+        currentProject: freshProject,
+        aspectRatio: starter.aspectRatio,
+        duration: starter.duration || 15,
+        previewQuality,
+        layoutSettings: DEFAULT_LAYOUT_SETTINGS,
+        filterSettings: starter.defaultFilter || FILTER_PRESETS['cinematic-teal'],
+        projectTheme,
+        videoClips: [freshClip],
+        captions: template?.defaultCaptions || [],
+        brolls: template?.defaultBroll || [],
+        scripts: [],
+        stickers: [],
+        zoomKeyframes: [],
+        audioDucking: false,
+        bgmTrack: null,
+        explainerProject: null,
+        rawTranscript: '',
+        transcriptSpan: null,
+        trackVisibility: {
+          script: true,
+          caption: true,
+          broll: true,
+          video: true,
+          audio: true,
+        },
+      };
+
+      const savedNew = await saveLocalProject(freshLocalId, initialPayload, {
+        title: nextTitle,
+        cloudProjectId: null,
+      });
+      if (savedNew.ok) {
+        setLastSavedAt(savedNew.savedAt);
+        setSaveStatus('saved');
+      }
+      await refreshLocalProjectsList();
+      setStatusMessage(
+        `Proyek baru "${nextTitle}" dibuat · Proyek sebelumnya tetap tersimpan aman di Projects Hub.`
+      );
+      setTimeout(() => setStatusMessage(''), 3400);
+
+      window.requestAnimationFrame(() => {
+        hasHydratedRef.current = true;
+      });
+    },
+    [
+      persistWorkspaceNow,
+      setActiveLocalProject,
+      cloudUser,
+      rememberActiveCloudLink,
+      previewQuality,
+      projectTheme,
+      refreshLocalProjectsList,
+    ]
+  );
+
+  // Create a brand-new project directly from uploaded video files without touching any existing project
+  const handleCreateNewProjectFromVideos = useCallback(
+    async (files: File[]) => {
+      if (!files || files.length === 0) return;
+      setIsPlaying(false);
+      if (hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
+      }
+      const freshLocalId = createLocalProjectId();
+      setActiveLocalProject(freshLocalId);
+      setActiveCloudProjectId(null);
+      setActiveCloudProjectVersion(1);
+      setCloudConflictInfo(null);
+      setCloudSyncStatus('idle');
+      lastSyncedCloudFingerprintRef.current = '';
+      if (cloudUser) {
+        rememberActiveCloudLink(cloudUser.uid, null, 1);
+      }
+      await handleUploadCustomVideos(files, {
+        targetLocalProjectId: freshLocalId,
+        freshProject: true,
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [persistWorkspaceNow, setActiveLocalProject, cloudUser, rememberActiveCloudLink]
+  );
+
+  // Switch cleanly to another saved local project from Projects Hub (saves current project first!)
+  const handleOpenLocalProject = useCallback(
+    async (projectId: string) => {
+      if (projectId === activeLocalProjectIdRef.current) return;
+      setIsPlaying(false);
+      if (hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
+      }
+      hasHydratedRef.current = false;
+
+      try {
+        const record = await getLocalProject(projectId);
+        if (!record) {
+          setStatusMessage('Proyek tidak ditemukan di penyimpanan lokal.');
+          setTimeout(() => setStatusMessage(''), 3000);
+          return;
+        }
+        setActiveLocalProject(record.id);
+
+        // Sync Cloud link if this local project was previously synced to a Cloud project
+        if (record.cloudProjectId && cloudUser) {
+          const cloudMatch = cloudProjects.find((c) => c.id === record.cloudProjectId);
+          setActiveCloudProjectId(record.cloudProjectId);
+          setActiveCloudProjectVersion(cloudMatch?.version || 1);
+          rememberActiveCloudLink(cloudUser.uid, record.cloudProjectId, cloudMatch?.version || 1);
+        } else {
+          setActiveCloudProjectId(null);
+          setActiveCloudProjectVersion(1);
+          setCloudConflictInfo(null);
+        }
+
+        const { missingLocalFootageCount } = await hydratePersistedProject(
+          record.data,
+          record.updatedAt,
+          record.title
+        );
+        await refreshLocalProjectsList();
+        if (missingLocalFootageCount > 0) {
+          setStatusMessage(
+            `Proyek "${record.title}" dibuka (${missingLocalFootageCount} file video tidak ditemukan di cache browser).`
+          );
+        } else {
+          setStatusMessage(`Proyek "${record.title}" berhasil dibuka.`);
+        }
+        setTimeout(() => setStatusMessage(''), 3000);
+      } finally {
+        window.requestAnimationFrame(() => {
+          hasHydratedRef.current = true;
+        });
+      }
+    },
+    [
+      persistWorkspaceNow,
+      setActiveLocalProject,
+      cloudUser,
+      cloudProjects,
+      rememberActiveCloudLink,
+      hydratePersistedProject,
+      refreshLocalProjectsList,
+    ]
+  );
+
+  const handleDuplicateLocalProject = useCallback(
+    async (projectId: string) => {
+      if (projectId === activeLocalProjectIdRef.current && hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
+      }
+      const copy = await duplicateLocalProject(projectId);
+      if (copy) {
+        await refreshLocalProjectsList();
+        setStatusMessage(`Proyek diduplikasi menjadi "${copy.title}".`);
+        setTimeout(() => setStatusMessage(''), 2600);
+      }
+    },
+    [persistWorkspaceNow, refreshLocalProjectsList]
+  );
+
+  const handleRenameLocalProject = useCallback(
+    async (projectId: string, newTitle: string) => {
+      const updated = await renameLocalProject(projectId, newTitle);
+      if (updated) {
+        if (projectId === activeLocalProjectIdRef.current) {
+          setCurrentProject((prev) => ({ ...prev, title: updated.title }));
+        }
+        await refreshLocalProjectsList();
+      }
+    },
+    [refreshLocalProjectsList]
+  );
+
+  const handleMoveLocalProjectToTrash = useCallback(
+    async (projectId: string) => {
+      if (projectId === activeLocalProjectIdRef.current && hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
+      }
+      const ok = await moveLocalProjectToTrash(projectId);
+      if (!ok) return;
+
+      const updatedList = await listLocalProjects();
+      setLocalProjects(updatedList);
+
+      // If user trashed the currently open project, switch to another active project (or start a clean one)
+      if (projectId === activeLocalProjectIdRef.current) {
+        const nextActive = updatedList.find((p) => !p.deletedAt);
+        if (nextActive) {
+          await handleOpenLocalProject(nextActive.id);
+        } else {
+          await handleCreateNewProject();
+        }
+      }
+      setStatusMessage('Proyek dipindahkan ke Trash (masih bisa dipulihkan kapan saja).');
+      setTimeout(() => setStatusMessage(''), 2800);
+    },
+    [persistWorkspaceNow, handleOpenLocalProject, handleCreateNewProject]
+  );
+
+  const handleRestoreLocalProject = useCallback(
+    async (projectId: string) => {
+      const ok = await restoreLocalProjectFromTrash(projectId);
+      if (ok) {
+        await refreshLocalProjectsList();
+        setStatusMessage('Proyek berhasil dipulihkan dari Trash.');
+        setTimeout(() => setStatusMessage(''), 2600);
+      }
+    },
+    [refreshLocalProjectsList]
+  );
+
+  const handlePermanentDeleteLocalProject = useCallback(
+    async (projectId: string) => {
+      const activeIds = collectProjectMediaIds(currentPersistedData);
+      const ok = await permanentlyDeleteLocalProject(projectId, activeIds);
+      if (ok) {
+        await refreshLocalProjectsList();
+        setStatusMessage('Proyek dihapus permanen & ruang penyimpanan yang tidak terpakai dibersihkan.');
+        setTimeout(() => setStatusMessage(''), 3000);
+      }
+    },
+    [currentPersistedData, refreshLocalProjectsList]
+  );
+
+  const handleEmptyLocalTrash = useCallback(async () => {
+    const activeIds = collectProjectMediaIds(currentPersistedData);
+    const removed = await emptyLocalProjectsTrash(activeIds);
+    await refreshLocalProjectsList();
+    if (removed > 0) {
+      setStatusMessage(`${removed} proyek di Trash dihapus permanen & penyimpanan dibersihkan.`);
+      setTimeout(() => setStatusMessage(''), 3000);
     }
-
-    // Re-enable auto-save on next edit
-    window.setTimeout(() => {
-      hasHydratedRef.current = true;
-    }, 300);
-
-    setStatusMessage('Proyek baru siap & cache penyimpanan lokal browser telah dibersihkan.');
-    setTimeout(() => setStatusMessage(''), 3500);
-  }, [videoClips, bgmTrack, explainerProject]);
+  }, [currentPersistedData, refreshLocalProjectsList]);
 
   // Keyboard Shortcuts: Ctrl+S (Save), Space (Play/Pause), Arrows (Seek), Ctrl+Z/Y (Undo/Redo), S/Ctrl+B (Split), Del/Backspace (Delete)
   useEffect(() => {
@@ -3128,7 +3545,16 @@ export default function App() {
         saveStatus={saveStatus}
         lastSavedLabel={lastSavedAt ? formatSavedTime(lastSavedAt) : ''}
         onManualSave={handleManualSave}
-        onResetNewProject={handleResetNewProject}
+        onCreateNewProject={() => handleCreateNewProject()}
+        onOpenProjectsHub={async () => {
+          if (hasHydratedRef.current) {
+            await persistWorkspaceNow(false, true);
+          }
+          await refreshLocalProjectsList();
+          setIsProjectsHubOpen(true);
+        }}
+        localProjectsCount={localProjects.filter((p) => !p.deletedAt).length}
+        trashedProjectsCount={localProjects.filter((p) => Boolean(p.deletedAt)).length}
         onOpenExplainer={() => setIsExplainerOpen(true)}
         onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
         onOpenRecorder={() => setIsRecorderOpen(true)}
@@ -3727,6 +4153,25 @@ export default function App() {
         onResolveConflictOverwrite={async () => {
           await handleSaveCurrentToCloud(currentProject.title, false, true, false);
         }}
+      />
+
+      <ProjectsHubModal
+        isOpen={isProjectsHubOpen}
+        onClose={() => setIsProjectsHubOpen(false)}
+        projects={localProjects}
+        activeLocalProjectId={activeLocalProjectId}
+        totalStorageBytes={localStorageTotalBytes}
+        cloudUserEmail={cloudUser?.email || null}
+        onOpenProject={handleOpenLocalProject}
+        onCreateNewProject={handleCreateNewProject}
+        onCreateNewProjectFromVideos={handleCreateNewProjectFromVideos}
+        onDuplicateProject={handleDuplicateLocalProject}
+        onRenameProject={handleRenameLocalProject}
+        onMoveToTrash={handleMoveLocalProjectToTrash}
+        onRestoreFromTrash={handleRestoreLocalProject}
+        onPermanentDelete={handlePermanentDeleteLocalProject}
+        onEmptyTrash={handleEmptyLocalTrash}
+        onOpenCloudModal={() => setIsCloudModalOpen(true)}
       />
 
       <OfflineIndicator />

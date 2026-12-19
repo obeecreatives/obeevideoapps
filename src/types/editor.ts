@@ -67,6 +67,30 @@ export interface CameraMotionConfig {
   keyframes?: CameraKeyframe[];
 }
 
+export type SpeedCurvePresetId =
+  | 'none'
+  | 'custom'
+  | 'montage'
+  | 'hero'
+  | 'bullet'
+  | 'jump-cut'
+  | 'flash-in'
+  | 'flash-out';
+
+export interface SpeedCurvePoint {
+  id: string;
+  /** Normalized position along the clip timeline: 0 (start) to 1 (end) */
+  t: number;
+  /** Playback speed multiplier at this beat: 0.1x to 10x */
+  speed: number;
+}
+
+export interface SpeedCurveConfig {
+  enabled: boolean;
+  preset: SpeedCurvePresetId;
+  points: SpeedCurvePoint[];
+}
+
 export interface VideoClip {
   id: string;
   mediaId?: string;
@@ -78,6 +102,7 @@ export interface VideoClip {
   sourceDuration: number;
   speed: number;
   preservesPitch?: boolean;
+  speedCurve?: SpeedCurveConfig;
   volume: number;
   muted: boolean;
   transitionIn?: TransitionType;
