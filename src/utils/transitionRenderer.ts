@@ -42,17 +42,17 @@ export function computeTransitionTransform(
         tx: 0,
         ty: 0,
         scale: 1 + (1 - eased) * 0.035,
-        alpha: Math.min(1, p / 0.35),
+        alpha: 0.48 + 0.52 * easeOutCubic(Math.min(1, p / 0.38)),
         active: true,
         progress: p,
       };
 
     case 'whip-pan-left':
       return {
-        tx: width * 0.42 * (1 - eased),
+        tx: width * 0.38 * (1 - eased),
         ty: 0,
         scale: 1 + 0.08 * Math.sin(p * Math.PI),
-        alpha: Math.min(1, p / 0.2),
+        alpha: 1,
         active: true,
         progress: p,
       };
@@ -61,8 +61,8 @@ export function computeTransitionTransform(
       return {
         tx: 0,
         ty: 0,
-        scale: 1.38 - 0.38 * eased,
-        alpha: Math.min(1, p / 0.3),
+        scale: 1.36 - 0.36 * eased,
+        alpha: 0.52 + 0.48 * easeOutCubic(Math.min(1, p / 0.34)),
         active: true,
         progress: p,
       };
@@ -70,9 +70,9 @@ export function computeTransitionTransform(
     case 'slide-up':
       return {
         tx: 0,
-        ty: height * 0.3 * (1 - eased),
-        scale: 0.96 + 0.04 * eased,
-        alpha: Math.min(1, p / 0.28),
+        ty: height * 0.28 * (1 - eased),
+        scale: 1,
+        alpha: 0.68 + 0.32 * easeOutCubic(Math.min(1, p / 0.26)),
         active: true,
         progress: p,
       };
@@ -118,9 +118,10 @@ export function drawTransitionOverlay(
   ctx.globalCompositeOperation = 'source-over';
 
   if (type === 'fade-flash') {
-    // Warm-white cinematic exposure flash peaking quickly and dissolving smoothly
-    const flashPeak = p < 0.22 ? p / 0.22 : Math.max(0, 1 - (p - 0.22) / 0.78);
-    const alpha = Math.pow(flashPeak, 1.4) * 0.82;
+    // Warm-white cinematic exposure flash peaking immediately at the cut (never dipping to black first)
+    const flashPeak =
+      p < 0.14 ? 0.68 + 0.32 * (p / 0.14) : Math.max(0, 1 - (p - 0.14) / 0.86);
+    const alpha = Math.pow(flashPeak, 1.35) * 0.85;
     if (alpha > 0.01) {
       const grad = ctx.createRadialGradient(
         width * 0.5,

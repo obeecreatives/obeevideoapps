@@ -197,6 +197,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const forceRafUntilRef = useRef<number>(0);
   const wasHiddenRef = useRef<boolean>(false);
   const offscreenVideosHostRef = useRef<HTMLDivElement>(null);
+  const lastGoodVideoFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasLastGoodVideoFrameRef = useRef<boolean>(false);
+  const lastGoodBrollFrameMapRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const triggeredSfxKeysRef = useRef<Set<string>>(new Set());
   const lastSfxTimeRef = useRef<number>(currentTime);
 
@@ -443,29 +446,95 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         bv.load();
         bv.remove();
         brollVideosMap.current.delete(url);
+        lastGoodBrollFrameMapRef.current.delete(url);
       }
     });
   }, [brolls]);
 
-  // Sync custom Video B-Roll elements with current timeline time & play state
+  // Reset frame-hold buffer on source swap or export toggle, and pre-warm all clip/B-Roll decoders for gapless export
+  useEffect(() => {
+    hasLastGoodVideoFrameRef.current = false;
+    if (!isExporting) return;
+
+    brollVideosMap.current.forEach((bv) => {
+      bv.preload = 'auto';
+      if (bv.readyState === 0 && bv.src) {
+        try {
+          bv.load();
+        } catch {
+          // ignore
+        }
+      } else if (bv.readyState >= 1 && Math.abs(bv.currentTime) > 0.05 && !bv.seeking) {
+        try {
+          bv.currentTime = 0;
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    clipVideosMap.current.forEach((cv) => {
+      cv.preload = 'auto';
+      if (cv.readyState === 0 && cv.src) {
+        try {
+          cv.load();
+        } catch {
+          // ignore
+        }
+      }
+    });
+  }, [isExporting, videoUrl]);
+
+  // Sync custom Video B-Roll elements with current timeline time & play state (with 1.0s lookahead pre-roll!)
   const syncBrollVideos = useCallback((t: number, playing: boolean) => {
     const activeBrollUrls = new Set<string>();
+    const preRollUrls = new Set<string>();
     for (const b of brollsRef.current) {
       if (b.type !== 'video' || !b.url) continue;
       const isInWindow = t >= b.startSec && t <= b.startSec + b.duration;
-      if (!isInWindow) continue;
-      activeBrollUrls.add(b.url);
+      const isPreRoll = !isInWindow && t >= b.startSec - 1.0 && t < b.startSec;
+
       const bv = brollVideosMap.current.get(b.url);
       if (!bv) continue;
 
+      if (isPreRoll) {
+        preRollUrls.add(b.url);
+        if (!bv.paused) bv.pause();
+        if (bv.readyState === 0 && bv.src) {
+          try {
+            bv.load();
+          } catch {
+            // ignore
+          }
+        } else if (bv.readyState >= 1 && Math.abs(bv.currentTime) > 0.06 && !bv.seeking) {
+          try {
+            bv.currentTime = 0;
+          } catch {
+            // ignore
+          }
+        }
+        continue;
+      }
+
+      if (!isInWindow) continue;
+      activeBrollUrls.add(b.url);
+
       const localT = Math.max(0, t - b.startSec);
-      const targetT =
-        Number.isFinite(bv.duration) && bv.duration > 0.1
-          ? localT % bv.duration
-          : localT;
+      const hasDur = Number.isFinite(bv.duration) && bv.duration > 0.1;
+      const targetT = hasDur ? localT % bv.duration : localT;
 
       if (playing) {
-        if (bv.readyState >= 1 && Math.abs(bv.currentTime - targetT) > 0.35) {
+        // Avoid fighting native loop wraparound within 0.25s of the end/start seam
+        const nearLoopSeam =
+          hasDur &&
+          ((bv.currentTime > bv.duration - 0.25 && targetT < 0.25) ||
+            (targetT > bv.duration - 0.25 && bv.currentTime < 0.25));
+        if (
+          !nearLoopSeam &&
+          bv.readyState >= 1 &&
+          Math.abs(bv.currentTime - targetT) > 0.35 &&
+          !bv.seeking
+        ) {
           try {
             bv.currentTime = targetT;
           } catch {
@@ -477,7 +546,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         }
       } else {
         if (!bv.paused) bv.pause();
-        if (bv.readyState >= 1 && Math.abs(bv.currentTime - targetT) > 0.06) {
+        if (bv.readyState >= 1 && Math.abs(bv.currentTime - targetT) > 0.06 && !bv.seeking) {
           try {
             bv.currentTime = targetT;
           } catch {
@@ -489,7 +558,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     // Pause inactive B-Roll videos immediately to keep GPU decode overhead at zero
     brollVideosMap.current.forEach((bv, url) => {
-      if (!activeBrollUrls.has(url) && !bv.paused) {
+      if (!activeBrollUrls.has(url) && !preRollUrls.has(url) && !bv.paused) {
         bv.pause();
       }
     });
@@ -928,6 +997,20 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       rotation: 0 | 90 | 180 | 270 = 0
     ) => {
       if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+        const heldFrame = lastGoodVideoFrameCanvasRef.current;
+        if (hasLastGoodVideoFrameRef.current && heldFrame && heldFrame.width > 0 && heldFrame.height > 0) {
+          ctx.save();
+          ctx.beginPath();
+          if (roundedRadius > 0) {
+            ctx.roundRect(dx, dy, dWidth, dHeight, roundedRadius);
+          } else {
+            ctx.rect(dx, dy, dWidth, dHeight);
+          }
+          ctx.clip();
+          ctx.drawImage(heldFrame, dx, dy, dWidth, dHeight);
+          ctx.restore();
+          return;
+        }
         ctx.fillStyle = '#14161b';
         if (roundedRadius > 0) {
           ctx.beginPath();
@@ -1115,6 +1198,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       // Solid dark canvas backdrop (safe across all browsers/GPUs without alpha:false bugs)
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, width, height);
+
+      // Seamless A->B outgoing frame hold behind incoming V1 clip transitions (prevents black gaps on wipe/slide/fade!)
+      const heldOutgoing = lastGoodVideoFrameCanvasRef.current;
+      if (
+        !isVideoTrackHidden &&
+        v1Transition.active &&
+        hasLastGoodVideoFrameRef.current &&
+        heldOutgoing &&
+        heldOutgoing.width > 0 &&
+        heldOutgoing.height > 0
+      ) {
+        ctx.drawImage(heldOutgoing, 0, 0, width, height);
+      }
     }
 
     ctx.save();
@@ -1374,6 +1470,32 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     ctx.restore();
 
+    // Snapshot clean V1 composited frame (outside transition window) for gapless A->B transitions & seek-hold
+    if (
+      !useDirectHardwareLayer &&
+      !isVideoTrackHidden &&
+      !v1Transition.active &&
+      primaryVideo &&
+      primaryVideo.readyState >= 2 &&
+      primaryVideo.videoWidth > 0 &&
+      primaryVideo.videoHeight > 0
+    ) {
+      let snap = lastGoodVideoFrameCanvasRef.current;
+      if (!snap) {
+        snap = document.createElement('canvas');
+        lastGoodVideoFrameCanvasRef.current = snap;
+      }
+      if (snap.width !== width || snap.height !== height) {
+        snap.width = width;
+        snap.height = height;
+      }
+      const snapCtx = snap.getContext('2d');
+      if (snapCtx) {
+        snapCtx.drawImage(canvas, 0, 0, width, height);
+        hasLastGoodVideoFrameRef.current = true;
+      }
+    }
+
     // V1 Entrance Transition Visual Accent Overlay (Flash, Whip Streaks, Zoom Speed-Lines, Glitch RGB)
     if (!isVideoTrackHidden && v1Transition.active) {
       drawTransitionOverlay(ctx, activeClipNow.transitionIn, v1LocalTime, v1TransDur, width, height);
@@ -1418,8 +1540,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         );
       } else {
         const isFloating = activeBroll.overlayLayout?.mode === 'overlay';
-        const fadeIn = Math.min(1, localTime / 0.22);
-        const fadeOut = Math.min(1, Math.max(0, (brollDur - localTime) / 0.22));
+        const fadeIn = brollTrans.active ? brollTrans.alpha : Math.min(1, localTime / 0.14);
+        const fadeOut = Math.min(1, Math.max(0, (brollDur - localTime) / 0.18));
         const baseAlpha = isFloating
           ? Math.max(0.25, Math.min(1, activeBroll.overlayLayout?.opacity ?? activeBroll.opacity ?? 1))
           : activeBroll.opacity || 1;
@@ -1427,7 +1549,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         ctx.globalCompositeOperation = activeBroll.blendMode || 'source-over';
 
         const drawMediaInBox = (
-          media: HTMLVideoElement | HTMLImageElement,
+          media: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
           naturalW: number,
           naturalH: number
         ) => {
@@ -1493,9 +1615,40 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
         if (brollVid && brollVid.readyState >= 2 && brollVid.videoWidth > 0 && brollVid.videoHeight > 0) {
           drawMediaInBox(brollVid, brollVid.videoWidth, brollVid.videoHeight);
+
+          // Lightweight frame-hold cache for Video B-Roll (prevents dark flicker on loop wraparound or seek)
+          if (activeBroll.url) {
+            const bvDur = Number.isFinite(brollVid.duration) ? brollVid.duration : 0;
+            const existingSnap = lastGoodBrollFrameMapRef.current.get(activeBroll.url);
+            const shouldRefreshSnap =
+              !existingSnap ||
+              localTime < 0.2 ||
+              (bvDur > 0.25 && bvDur - (localTime % bvDur) < 0.35);
+            if (shouldRefreshSnap) {
+              const snapScale = Math.min(1, 960 / Math.max(1, brollVid.videoWidth));
+              const sw = Math.max(2, Math.round(brollVid.videoWidth * snapScale));
+              const sh = Math.max(2, Math.round(brollVid.videoHeight * snapScale));
+              const snapCanvas = existingSnap || document.createElement('canvas');
+              if (snapCanvas.width !== sw || snapCanvas.height !== sh) {
+                snapCanvas.width = sw;
+                snapCanvas.height = sh;
+              }
+              const sCtx = snapCanvas.getContext('2d');
+              if (sCtx) {
+                sCtx.drawImage(brollVid, 0, 0, sw, sh);
+                lastGoodBrollFrameMapRef.current.set(activeBroll.url, snapCanvas);
+              }
+            }
+          }
         } else if (brollImg && brollImg.complete && brollImg.naturalWidth > 0) {
           drawMediaInBox(brollImg, brollImg.naturalWidth, brollImg.naturalHeight);
-        } else {
+        } else if (activeBroll.type === 'video' && activeBroll.url) {
+          // Video B-Roll is still decoding/buffering: hold last decoded B-Roll frame or keep clean V1 video visible (never flash dark loading box!)
+          const cachedSnap = lastGoodBrollFrameMapRef.current.get(activeBroll.url);
+          if (cachedSnap && cachedSnap.width > 0 && cachedSnap.height > 0) {
+            drawMediaInBox(cachedSnap, cachedSnap.width, cachedSnap.height);
+          }
+        } else if (!activeBroll.url) {
           const bGrad = ctx.createLinearGradient(0, 0, width, height);
           bGrad.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
           bGrad.addColorStop(1, 'rgba(30, 27, 75, 0.95)');
@@ -1506,9 +1659,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           ctx.font = `bold ${Math.round(width * 0.042)}px 'Plus Jakarta Sans', sans-serif`;
           ctx.textAlign = 'center';
           ctx.fillText(
-            activeBroll.type === 'video'
-              ? `MEMUAT VIDEO B-ROLL: ${activeBroll.title.toUpperCase()}`
-              : `[ AI B-ROLL: ${activeBroll.title.toUpperCase()} ]`,
+            `[ AI B-ROLL: ${activeBroll.title.toUpperCase()} ]`,
             width / 2,
             height / 2
           );
@@ -1904,8 +2055,30 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             nextTime = currentTimeRef.current + deltaSec;
           }
 
-          // Smooth multi-clip boundary handover
+          // Smooth multi-clip boundary handover with 0.85s lookahead pre-roll & zero redundant seek on contiguous splits
           const clipEnd = clip.startSec + clip.duration;
+          if (
+            nextTime >= clipEnd - 0.85 &&
+            nextTime < clipEnd - 0.035 &&
+            index + 1 < clipsToUse.length
+          ) {
+            const upcomingClip = clipsToUse[index + 1];
+            const upcomingVid = getVideoForClip(upcomingClip);
+            if (upcomingVid && upcomingVid !== vid && upcomingVid.readyState >= 1) {
+              const upcomingStart = upcomingClip.sourceStartSec || 0;
+              if (
+                Math.abs(upcomingVid.currentTime - upcomingStart) > 0.08 &&
+                !upcomingVid.seeking
+              ) {
+                try {
+                  upcomingVid.currentTime = upcomingStart;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+
           if (nextTime >= clipEnd - 0.035 && index + 1 < clipsToUse.length) {
             const nextClip = clipsToUse[index + 1];
             const nextVid = getVideoForClip(nextClip);
@@ -1915,9 +2088,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             }
             if (nextVid) {
               nextVid.playbackRate = nextClip.speed || 1;
-              if (nextVid.readyState >= 1) {
+              const targetSourceStart = nextClip.sourceStartSec || 0;
+              // Never force-seek a contiguous split on the same <video> element (avoids 150ms decoder flush/black flash!)
+              const needsSeek =
+                nextVid !== vid
+                  ? Math.abs(nextVid.currentTime - targetSourceStart) > 0.08
+                  : Math.abs(nextVid.currentTime - targetSourceStart) > 0.14;
+              if (nextVid.readyState >= 1 && needsSeek) {
                 try {
-                  nextVid.currentTime = nextClip.sourceStartSec || 0;
+                  nextVid.currentTime = targetSourceStart;
                 } catch {
                   // ignore
                 }
