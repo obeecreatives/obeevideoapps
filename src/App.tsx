@@ -13,6 +13,7 @@ import { DocumentaryBrollModal } from './components/DocumentaryBrollModal';
 import { CaptionEditModal } from './components/CaptionEditModal';
 import { ScriptEditModal } from './components/ScriptEditModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { CloudProjectsModal, CloudConflictInfo } from './components/CloudProjectsModal';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import { getThemePackConfig } from './constants/themePacks';
 import { getTransitionMeta } from './constants/transitions';
@@ -62,6 +63,19 @@ import {
 } from './utils/projectStorage';
 import { extractVideoAudioWavBase64 } from './utils/audioExtractor';
 import { buildCaptionsFromRawTranscript } from './utils/captionBuilder';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  CloudProjectRecord,
+  createCloudProject,
+  deleteCloudProject,
+  getCloudProjectById,
+  listUserCloudProjects,
+  prepareCloudPayload,
+  renameCloudProject,
+  saveCloudProject,
+  upsertUserProfile,
+} from './services/cloudProjects';
 import { FolderOpen, Sparkles, Layers } from 'lucide-react';
 
 export default function App() {
@@ -245,6 +259,22 @@ export default function App() {
   const [editingBroll, setEditingBroll] = useState<BrollItem | null>(null);
   const [editingCaption, setEditingCaption] = useState<CaptionItem | null>(null);
   const [editingScript, setEditingScript] = useState<ScriptItem | null>(null);
+
+  // Firebase Auth & Isolated Multi-Project Cloud Sync State
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudProjects, setCloudProjects] = useState<CloudProjectRecord[]>([]);
+  const [activeCloudProjectId, setActiveCloudProjectId] = useState<string | null>(null);
+  const [activeCloudProjectVersion, setActiveCloudProjectVersion] = useState<number>(1);
+  const [isLoadingCloudProjects, setIsLoadingCloudProjects] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<
+    'idle' | 'syncing' | 'synced' | 'conflict' | 'error'
+  >('idle');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudConflictInfo, setCloudConflictInfo] = useState<CloudConflictInfo | null>(null);
+  const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
+  const lastSyncedCloudFingerprintRef = useRef<string>('');
+  const isCloudSyncInFlightRef = useRef<boolean>(false);
 
   // Editable Raw Transcript State (extracted from all V1 timeline video clips)
   const [rawTranscript, setRawTranscript] = useState<string>('');
@@ -1976,9 +2006,473 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [currentPersistedData, persistWorkspaceNow]);
 
+  // Firebase Auth listener & initial user cloud projects load
+  const loadCloudProjectsForUser = useCallback(async (user: User) => {
+    setIsLoadingCloudProjects(true);
+    setCloudError(null);
+    try {
+      const list = await listUserCloudProjects(user.uid);
+      setCloudProjects(list);
+
+      // Re-link active cloud project if this device was editing one previously
+      try {
+        const storedLinkRaw = localStorage.getItem(`obee_active_cloud_project_${user.uid}`);
+        if (storedLinkRaw) {
+          const storedLink = JSON.parse(storedLinkRaw) as { id?: string; version?: number };
+          if (storedLink?.id) {
+            const match = list.find((p) => p.id === storedLink.id);
+            if (match) {
+              setActiveCloudProjectId(match.id);
+              setActiveCloudProjectVersion(storedLink.version || match.version);
+            }
+          }
+        }
+      } catch {
+        // ignore storage parse error
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memuat daftar proyek cloud.';
+      if (msg.includes('Quota exceeded')) {
+        setCloudError('Kuota harian Firestore sedang tercapai. Proyek lokal tetap aman.');
+      } else {
+        setCloudError('Gagal mengambil daftar proyek dari cloud. Coba muat ulang.');
+      }
+    } finally {
+      setIsLoadingCloudProjects(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+      setCloudError(null);
+      setCloudConflictInfo(null);
+
+      if (user) {
+        try {
+          await upsertUserProfile(user);
+        } catch {
+          // profile sync error logged in handleFirestoreError
+        }
+        await loadCloudProjectsForUser(user);
+      } else {
+        setCloudProjects([]);
+        setActiveCloudProjectId(null);
+        setActiveCloudProjectVersion(1);
+        setCloudSyncStatus('idle');
+        lastSyncedCloudFingerprintRef.current = '';
+      }
+    });
+    return unsubscribe;
+  }, [loadCloudProjectsForUser]);
+
+  const rememberActiveCloudLink = useCallback((uid: string, projectId: string | null, version: number) => {
+    try {
+      const key = `obee_active_cloud_project_${uid}`;
+      if (projectId) {
+        localStorage.setItem(key, JSON.stringify({ id: projectId, version }));
+      } else {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setCloudError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user')) {
+        setCloudError('Gagal masuk dengan Google. Pastikan pop-up diizinkan di browser.');
+      }
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    setCloudError(null);
+    await signOutUser();
+    setStatusMessage('Berhasil keluar dari akun Google. Edit lokal tetap tersimpan di perangkat ini.');
+    setTimeout(() => setStatusMessage(''), 3200);
+  }, []);
+
+  // Save current workspace to Cloud (create new or update existing with version conflict detection)
+  const handleSaveCurrentToCloud = useCallback(
+    async (
+      customTitle?: string,
+      asNewCopy = false,
+      forceOverwrite = false,
+      silent = false
+    ) => {
+      if (!cloudUser) return;
+      if (isCloudSyncInFlightRef.current) return;
+      isCloudSyncInFlightRef.current = true;
+      setCloudSyncStatus('syncing');
+      setCloudError(null);
+
+      const resolvedTitle = (customTitle || currentPersistedData.currentProject.title || 'Proyek Tanpa Judul').trim();
+      const { payload } = prepareCloudPayload({
+        ...currentPersistedData,
+        currentProject: {
+          ...currentPersistedData.currentProject,
+          title: resolvedTitle,
+        },
+      });
+      const nextFingerprint = JSON.stringify({ title: resolvedTitle, payload });
+
+      try {
+        if (!activeCloudProjectId || asNewCopy) {
+          const created = await createCloudProject(cloudUser, resolvedTitle, currentPersistedData);
+          setActiveCloudProjectId(created.id);
+          setActiveCloudProjectVersion(created.version);
+          rememberActiveCloudLink(cloudUser.uid, created.id, created.version);
+          setCurrentProject((prev) => ({ ...prev, title: created.title }));
+          setCloudProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+          setCloudConflictInfo(null);
+          setCloudSyncStatus('synced');
+          lastSyncedCloudFingerprintRef.current = nextFingerprint;
+          if (!silent) {
+            setStatusMessage(`Proyek "${created.title}" berhasil disimpan ke Cloud!`);
+            setTimeout(() => setStatusMessage(''), 3200);
+          }
+        } else {
+          const result = await saveCloudProject(
+            cloudUser,
+            activeCloudProjectId,
+            activeCloudProjectVersion,
+            resolvedTitle,
+            currentPersistedData,
+            forceOverwrite
+          );
+
+          if (result.status === 'conflict') {
+            setCloudSyncStatus('conflict');
+            setCloudConflictInfo({
+              projectId: activeCloudProjectId,
+              remoteVersion: result.remoteVersion,
+              remoteDevice: result.remoteDevice,
+              remoteUpdatedAtMs: result.remoteUpdatedAtMs,
+            });
+            setStatusMessage(
+              `Konflik versi terdeteksi (v${result.remoteVersion} dari ${result.remoteDevice}). Buka menu Cloud untuk memilih versi.`
+            );
+            setTimeout(() => setStatusMessage(''), 5500);
+          } else {
+            const savedProj = result.project;
+            setActiveCloudProjectVersion(savedProj.version);
+            rememberActiveCloudLink(cloudUser.uid, savedProj.id, savedProj.version);
+            if (currentProject.title !== savedProj.title) {
+              setCurrentProject((prev) => ({ ...prev, title: savedProj.title }));
+            }
+            setCloudProjects((prev) => {
+              const others = prev.filter((p) => p.id !== savedProj.id);
+              return [savedProj, ...others];
+            });
+            setCloudConflictInfo(null);
+            setCloudSyncStatus('synced');
+            lastSyncedCloudFingerprintRef.current = nextFingerprint;
+            if (!silent) {
+              setStatusMessage(`Proyek "${savedProj.title}" tersinkronisasi ke Cloud (v${savedProj.version}).`);
+              setTimeout(() => setStatusMessage(''), 3000);
+            }
+          }
+        }
+      } catch (err) {
+        setCloudSyncStatus('error');
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Quota exceeded')) {
+          setCloudError('Kuota harian penyimpanan cloud sedang penuh. Coba lagi besok atau simpan lokal.');
+        } else {
+          setCloudError('Gagal menyinkronkan ke Cloud. Pastikan koneksi internet aktif.');
+        }
+      } finally {
+        isCloudSyncInFlightRef.current = false;
+      }
+    },
+    [
+      cloudUser,
+      activeCloudProjectId,
+      activeCloudProjectVersion,
+      currentPersistedData,
+      currentProject.title,
+      rememberActiveCloudLink,
+    ]
+  );
+
+  // Hydrate an isolated Cloud project into the editor (with automatic local media relink if on same device)
+  const handleOpenCloudProject = useCallback(
+    async (projectId: string) => {
+      if (!cloudUser) return;
+      setCloudError(null);
+      setIsPlaying(false);
+      hasHydratedRef.current = false;
+
+      try {
+        const record = await getCloudProjectById(projectId);
+        if (!record || !record.payload) {
+          setCloudError('Proyek cloud tidak ditemukan atau sudah dihapus.');
+          hasHydratedRef.current = true;
+          return;
+        }
+
+        const saved = record.payload;
+        const urlByMediaId = new Map<string, string>();
+        let missingLocalFootageCount = 0;
+
+        const restoredClips: VideoClip[] = [];
+        for (const clip of saved.videoClips || []) {
+          if (clip.mediaId) {
+            let restoredUrl = urlByMediaId.get(clip.mediaId);
+            if (!restoredUrl) {
+              const storedMedia = await getMediaBlob(clip.mediaId);
+              if (storedMedia?.blob) {
+                restoredUrl = URL.createObjectURL(storedMedia.blob);
+                urlByMediaId.set(clip.mediaId, restoredUrl);
+              }
+            }
+            if (restoredUrl) {
+              restoredClips.push({ ...clip, sourceUrl: restoredUrl });
+            } else {
+              missingLocalFootageCount += 1;
+              restoredClips.push({
+                ...clip,
+                sourceUrl: clip.sourceUrl || SAMPLE_PROJECTS[0].videoUrl,
+              });
+            }
+          } else {
+            restoredClips.push({
+              ...clip,
+              sourceUrl: clip.sourceUrl || SAMPLE_PROJECTS[0].videoUrl,
+            });
+          }
+        }
+
+        let restoredExplainer = saved.explainerProject || null;
+        if (restoredExplainer && saved.explainerAudioMediaId) {
+          const audioRecord = await getMediaBlob(saved.explainerAudioMediaId);
+          if (audioRecord?.blob) {
+            explainerAudioMediaIdRef.current = saved.explainerAudioMediaId;
+            restoredExplainer = {
+              ...restoredExplainer,
+              audioUrl: URL.createObjectURL(audioRecord.blob),
+            };
+          }
+        } else {
+          explainerAudioMediaIdRef.current = undefined;
+        }
+
+        let restoredBgm: BgmTrack | null = null;
+        if (saved.bgmTrack) {
+          if (saved.bgmTrack.mediaId) {
+            const bgmRecord = await getMediaBlob(saved.bgmTrack.mediaId);
+            if (bgmRecord?.blob) {
+              restoredBgm = {
+                ...saved.bgmTrack,
+                url: URL.createObjectURL(bgmRecord.blob),
+              };
+            }
+          } else if (saved.bgmTrack.url && !saved.bgmTrack.url.startsWith('blob:')) {
+            restoredBgm = saved.bgmTrack;
+          }
+        }
+
+        const restoredBrolls: BrollItem[] = [];
+        for (const b of saved.brolls || []) {
+          if (b.mediaId) {
+            let restoredBrollUrl = urlByMediaId.get(b.mediaId);
+            if (!restoredBrollUrl) {
+              const mediaRec = await getMediaBlob(b.mediaId);
+              if (mediaRec?.blob) {
+                restoredBrollUrl = URL.createObjectURL(mediaRec.blob);
+                urlByMediaId.set(b.mediaId, restoredBrollUrl);
+              }
+            }
+            restoredBrolls.push(restoredBrollUrl ? { ...b, url: restoredBrollUrl } : b);
+          } else {
+            restoredBrolls.push(b);
+          }
+        }
+
+        const primaryUrl =
+          restoredClips[0]?.sourceUrl ||
+          (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
+            ? saved.currentProject.videoUrl
+            : SAMPLE_PROJECTS[0].videoUrl);
+
+        if (restoredClips.length > 0) {
+          setVideoClips(restoredClips);
+        } else {
+          setVideoClips([
+            {
+              id: `clip-cloud-${Date.now()}`,
+              sourceUrl: primaryUrl,
+              title: record.title,
+              startSec: 0,
+              duration: record.duration || 15,
+              sourceStartSec: 0,
+              sourceDuration: record.duration || 15,
+              speed: 1,
+              volume: 1,
+              muted: false,
+            },
+          ]);
+        }
+
+        setVideoUrl(primaryUrl);
+        setCurrentProject({
+          ...(saved.currentProject || SAMPLE_PROJECTS[0]),
+          title: record.title,
+          videoUrl: primaryUrl,
+        });
+        setAspectRatio(record.aspectRatio);
+        setDuration(record.duration > 0 ? record.duration : 15);
+        setCurrentTime(0);
+        if (saved.layoutSettings) setLayoutSettings(saved.layoutSettings);
+        if (saved.filterSettings) setFilterSettings(saved.filterSettings);
+        setProjectTheme(record.projectTheme || 'viral-retention');
+        setCaptions(Array.isArray(saved.captions) ? saved.captions : []);
+        setBrolls(restoredBrolls);
+        setScripts(Array.isArray(saved.scripts) ? saved.scripts : []);
+        setStickers(Array.isArray(saved.stickers) ? saved.stickers : []);
+        setZoomKeyframes(Array.isArray(saved.zoomKeyframes) ? saved.zoomKeyframes : []);
+        setRawTranscript(typeof saved.rawTranscript === 'string' ? saved.rawTranscript : '');
+        setTranscriptSpan(saved.transcriptSpan || null);
+        if (saved.trackVisibility) setTrackVisibility(saved.trackVisibility);
+        setAudioDucking(Boolean(saved.audioDucking));
+        setBgmTrack(restoredBgm);
+        setExplainerProject(restoredExplainer);
+        setSelectedTimelineItem(null);
+        setUndoStack([]);
+        setRedoStack([]);
+
+        setActiveCloudProjectId(record.id);
+        setActiveCloudProjectVersion(record.version);
+        rememberActiveCloudLink(cloudUser.uid, record.id, record.version);
+        setCloudConflictInfo(null);
+        setCloudSyncStatus('synced');
+        setCloudProjects((prev) => [record, ...prev.filter((p) => p.id !== record.id)]);
+
+        const { payload: syncedPayload } = prepareCloudPayload(saved);
+        lastSyncedCloudFingerprintRef.current = JSON.stringify({
+          title: record.title,
+          payload: syncedPayload,
+        });
+
+        if (missingLocalFootageCount > 0) {
+          setStatusMessage(
+            `Proyek "${record.title}" dimuat dari Cloud! ${missingLocalFootageCount} footage video lokal belum ada di perangkat ini — silakan unggah file videonya untuk pratinjau penuh.`
+          );
+          setTimeout(() => setStatusMessage(''), 6500);
+        } else {
+          setStatusMessage(`Proyek Cloud "${record.title}" (v${record.version}) berhasil dibuka!`);
+          setTimeout(() => setStatusMessage(''), 3200);
+        }
+      } catch {
+        setCloudError('Gagal membuka proyek dari cloud.');
+      } finally {
+        window.requestAnimationFrame(() => {
+          hasHydratedRef.current = true;
+        });
+      }
+    },
+    [cloudUser, rememberActiveCloudLink, setSelectedTimelineItem]
+  );
+
+  const handleRenameCloudProject = useCallback(
+    async (projectId: string, newTitle: string) => {
+      if (!cloudUser) return;
+      try {
+        const res = await renameCloudProject(projectId, newTitle);
+        setCloudProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? { ...p, title: res.title, version: res.version, updatedAtMs: Date.now() }
+              : p
+          )
+        );
+        if (activeCloudProjectId === projectId) {
+          setActiveCloudProjectVersion(res.version);
+          rememberActiveCloudLink(cloudUser.uid, projectId, res.version);
+          setCurrentProject((prev) => ({ ...prev, title: res.title }));
+        }
+      } catch {
+        setCloudError('Gagal mengganti nama proyek di cloud.');
+      }
+    },
+    [cloudUser, activeCloudProjectId, rememberActiveCloudLink]
+  );
+
+  const handleDeleteCloudProject = useCallback(
+    async (projectId: string) => {
+      if (!cloudUser) return;
+      try {
+        await deleteCloudProject(projectId);
+        setCloudProjects((prev) => prev.filter((p) => p.id !== projectId));
+        if (activeCloudProjectId === projectId) {
+          setActiveCloudProjectId(null);
+          setActiveCloudProjectVersion(1);
+          rememberActiveCloudLink(cloudUser.uid, null, 1);
+          setCloudConflictInfo(null);
+          setCloudSyncStatus('idle');
+        }
+        setStatusMessage('Proyek berhasil dihapus dari Cloud.');
+        setTimeout(() => setStatusMessage(''), 2800);
+      } catch {
+        setCloudError('Gagal menghapus proyek dari cloud.');
+      }
+    },
+    [cloudUser, activeCloudProjectId, rememberActiveCloudLink]
+  );
+
+  // Quota-efficient debounced Cloud Auto-Sync (3s delay, strictly skipping no-op writes!)
+  useEffect(() => {
+    if (
+      !authReady ||
+      !cloudUser ||
+      !activeCloudProjectId ||
+      !hasHydratedRef.current ||
+      cloudSyncStatus === 'conflict'
+    ) {
+      return;
+    }
+
+    const { payload } = prepareCloudPayload(currentPersistedData);
+    const nextFingerprint = JSON.stringify({
+      title: currentPersistedData.currentProject.title,
+      payload,
+    });
+    if (nextFingerprint === lastSyncedCloudFingerprintRef.current) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      handleSaveCurrentToCloud(undefined, false, false, true);
+    }, 3000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    cloudUser,
+    activeCloudProjectId,
+    cloudSyncStatus,
+    currentPersistedData,
+    handleSaveCurrentToCloud,
+  ]);
+
+  const activeCloudProjectTitle = useMemo(() => {
+    if (!activeCloudProjectId) return null;
+    return cloudProjects.find((p) => p.id === activeCloudProjectId)?.title || currentProject.title;
+  }, [activeCloudProjectId, cloudProjects, currentProject.title]);
+
   const handleManualSave = useCallback(() => {
     persistWorkspaceNow(true);
-  }, [persistWorkspaceNow]);
+    if (cloudUser && activeCloudProjectId) {
+      handleSaveCurrentToCloud(undefined, false, false, false);
+    }
+  }, [persistWorkspaceNow, cloudUser, activeCloudProjectId, handleSaveCurrentToCloud]);
 
   // Upload Real Background Music (BGM) Audio File & persist in IndexedDB
   const handleUploadBgm = useCallback(async (file: File) => {
@@ -2425,6 +2919,15 @@ export default function App() {
     setRedoStack([]);
     setLastSavedAt(null);
     setSaveStatus('idle');
+    // Detach any previously linked cloud project so new project won't overwrite it
+    setActiveCloudProjectId(null);
+    setActiveCloudProjectVersion(1);
+    setCloudConflictInfo(null);
+    setCloudSyncStatus('idle');
+    lastSyncedCloudFingerprintRef.current = '';
+    if (cloudUser) {
+      rememberActiveCloudLink(cloudUser.uid, null, 1);
+    }
 
     // Re-enable auto-save on next edit
     window.setTimeout(() => {
@@ -2539,6 +3042,10 @@ export default function App() {
         onOpenExport={() => setIsExportOpen(true)}
         onOpenArchitecture={() => setIsArchitectureOpen(true)}
         onOpenGuide={() => setIsGuideOpen(true)}
+        cloudUser={cloudUser}
+        cloudSyncStatus={cloudSyncStatus}
+        activeCloudProjectTitle={activeCloudProjectTitle}
+        onOpenCloudProjects={() => setIsCloudModalOpen(true)}
       />
 
       {/* 2. CapCut Floating-Card Resizable Workspace Grid (Default & Vertical share one unified VideoCanvas) */}
@@ -3080,6 +3587,48 @@ export default function App() {
         isOpen={isGuideOpen}
         onClose={() => setIsGuideOpen(false)}
         shareUrl="https://ais-pre-uywl2uudm2r3yigxejum7f-421277974915.asia-southeast1.run.app"
+      />
+
+      <CloudProjectsModal
+        isOpen={isCloudModalOpen}
+        onClose={() => setIsCloudModalOpen(false)}
+        user={cloudUser}
+        authReady={authReady}
+        currentProjectTitle={currentProject.title}
+        activeCloudProjectId={activeCloudProjectId}
+        activeCloudProjectVersion={activeCloudProjectVersion}
+        cloudProjects={cloudProjects}
+        isLoadingProjects={isLoadingCloudProjects}
+        isSyncing={cloudSyncStatus === 'syncing'}
+        cloudError={cloudError}
+        conflictInfo={cloudConflictInfo}
+        onSignIn={handleGoogleSignIn}
+        onSignOut={handleGoogleSignOut}
+        onRefreshProjects={async () => {
+          if (cloudUser) await loadCloudProjectsForUser(cloudUser);
+        }}
+        onSaveCurrentToCloud={async (title, asNewCopy, forceOverwrite) => {
+          await handleSaveCurrentToCloud(title, asNewCopy, forceOverwrite, false);
+        }}
+        onOpenCloudProject={handleOpenCloudProject}
+        onRenameCloudProject={handleRenameCloudProject}
+        onDeleteCloudProject={handleDeleteCloudProject}
+        onResolveConflictLoadRemote={async () => {
+          if (cloudConflictInfo) {
+            await handleOpenCloudProject(cloudConflictInfo.projectId);
+          }
+        }}
+        onResolveConflictSaveAsCopy={async () => {
+          await handleSaveCurrentToCloud(
+            `${currentProject.title.slice(0, 108)} (Salinan)`,
+            true,
+            false,
+            false
+          );
+        }}
+        onResolveConflictOverwrite={async () => {
+          await handleSaveCurrentToCloud(currentProject.title, false, true, false);
+        }}
       />
 
       <OfflineIndicator />

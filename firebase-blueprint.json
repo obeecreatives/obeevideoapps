@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated per authenticated Google user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name shown in the obeeMotion header and cloud workspace."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified Google account email (private PII)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional Google avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Isolated obeeMotion video editing project document synced across devices per authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique project document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the project owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified email of the project owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable project name."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16", "1:1", "4:5"],
+          "maxLength": 8,
+          "description": "Canvas aspect ratio preset."
+        },
+        "duration": {
+          "type": "number",
+          "description": "Total timeline duration in seconds (0 to 86400)."
+        },
+        "projectTheme": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Selected visual theme pack preset."
+        },
+        "version": {
+          "type": "number",
+          "description": "Monotonic optimistic-concurrency version counter to detect multi-device edit conflicts."
+        },
+        "lastEditedByDevice": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Device/browser label that performed the latest save."
+        },
+        "clipsCount": {
+          "type": "number",
+          "description": "Number of V1 timeline clips in the project."
+        },
+        "captionsCount": {
+          "type": "number",
+          "description": "Number of subtitle/caption blocks."
+        },
+        "brollsCount": {
+          "type": "number",
+          "description": "Number of B-Roll overlays."
+        },
+        "hasLocalMedia": {
+          "type": "boolean",
+          "description": "Indicates whether the project references local imported media files."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map storing sanitized timeline clips, captions, B-Rolls, scripts, filters, and layout settings (without binary blobs)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was last saved."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerEmail",
+        "title",
+        "aspectRatio",
+        "duration",
+        "projectTheme",
+        "version",
+        "lastEditedByDevice",
+        "clipsCount",
+        "captionsCount",
+        "brollsCount",
+        "hasLocalMedia",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user account profiles keyed by Firebase Auth UID (owner-only read/write, PII isolated)."
+    },
+    "/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/CloudProject"
+      },
+      "description": "Isolated per-user video editing projects synced across devices with optimistic version locking."
+    }
+  }
+}

@@ -17,6 +17,8 @@ import {
   Loader2,
   FilePlus2,
   Trash2,
+  Cloud,
+  AlertTriangle,
 } from 'lucide-react';
 import { AspectRatio, SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
@@ -46,6 +48,10 @@ interface HeaderProps {
   onOpenExport: () => void;
   onOpenArchitecture: () => void;
   onOpenGuide: () => void;
+  cloudUser?: { displayName: string | null; email: string | null; photoURL: string | null } | null;
+  cloudSyncStatus?: 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
+  activeCloudProjectTitle?: string | null;
+  onOpenCloudProjects?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -69,6 +75,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenExport,
   onOpenArchitecture,
   onOpenGuide,
+  cloudUser = null,
+  cloudSyncStatus = 'idle',
+  activeCloudProjectTitle = null,
+  onOpenCloudProjects,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -249,6 +259,57 @@ export const Header: React.FC<HeaderProps> = ({
           </select>
 
           <PWAInstallButton variant="header" />
+
+          {onOpenCloudProjects && (
+            <button
+              type="button"
+              onClick={onOpenCloudProjects}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                cloudSyncStatus === 'conflict'
+                  ? 'bg-amber-950/50 hover:bg-amber-950/80 border-amber-500/60 text-amber-200'
+                  : cloudUser
+                  ? 'bg-[#181a1f] hover:bg-[#242832] border-cyan-500/40 text-zinc-100'
+                  : 'bg-[#181a1f] hover:bg-[#242832] border-zinc-800 text-zinc-300 hover:text-white'
+              }`}
+              title={
+                cloudUser
+                  ? cloudSyncStatus === 'conflict'
+                    ? `Konflik versi cloud terdeteksi · Klik untuk memilih versi terbaru`
+                    : activeCloudProjectTitle
+                    ? `Akun ${cloudUser.email} · Proyek Cloud: ${activeCloudProjectTitle}`
+                    : `Akun ${cloudUser.email} · Klik untuk kelola Proyek Cloud`
+                  : 'Masuk dengan Google untuk sinkronisasi proyek lintas perangkat'
+              }
+            >
+              {cloudUser?.photoURL ? (
+                <img
+                  src={cloudUser.photoURL}
+                  alt={cloudUser.displayName || 'Akun'}
+                  referrerPolicy="no-referrer"
+                  className="w-4 h-4 rounded-full object-cover shrink-0 border border-zinc-600"
+                />
+              ) : cloudSyncStatus === 'syncing' ? (
+                <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" />
+              ) : cloudSyncStatus === 'conflict' ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Cloud
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    cloudUser ? 'text-cyan-400' : 'text-zinc-400'
+                  }`}
+                />
+              )}
+              <span className="hidden sm:inline">
+                {cloudSyncStatus === 'conflict'
+                  ? 'Konflik'
+                  : cloudUser
+                  ? activeCloudProjectTitle
+                    ? 'Cloud ✓'
+                    : 'Cloud'
+                  : 'Masuk'}
+              </span>
+            </button>
+          )}
 
           {onResetNewProject && (
             <button
@@ -465,6 +526,31 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="text-[10px] text-zinc-400 font-normal">Panduan Tim</div>
                 </div>
               </button>
+
+              {onOpenCloudProjects && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    onOpenCloudProjects();
+                  }}
+                  className="col-span-2 flex items-center gap-2.5 p-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-cyan-500/35 text-xs text-cyan-200 font-semibold transition-colors cursor-pointer"
+                >
+                  <Cloud className="w-5 h-5 text-cyan-400 shrink-0" />
+                  <div className="text-left flex-1 min-w-0">
+                    <div className="truncate">
+                      {cloudUser
+                        ? `Proyek Cloud (${cloudUser.displayName || cloudUser.email})`
+                        : 'Masuk Google & Sinkronisasi Cloud'}
+                    </div>
+                    <div className="text-[10px] text-zinc-400 font-normal truncate">
+                      {activeCloudProjectTitle
+                        ? `Terhubung: ${activeCloudProjectTitle}`
+                        : 'Simpan & buka proyek terpisah di perangkat mana saja'}
+                    </div>
+                  </div>
+                </button>
+              )}
 
               <PWAInstallButton
                 variant="drawer"

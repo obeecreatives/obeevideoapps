@@ -1,0 +1,198 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Reusable Hardened Global Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAspectRatio(val) {
+      return val is string && val.size() <= 8 && val in ['16:9', '9:16', '1:1', '4:5'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap: called on create & update)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email == request.auth.token.email
+        && data.photoURL is string && data.photoURL.size() <= 512
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudProject(data, projectId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'ownerEmail',
+          'title',
+          'aspectRatio',
+          'duration',
+          'projectTheme',
+          'version',
+          'lastEditedByDevice',
+          'clipsCount',
+          'captionsCount',
+          'brollsCount',
+          'hasLocalMedia',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'ownerEmail',
+          'title',
+          'aspectRatio',
+          'duration',
+          'projectTheme',
+          'version',
+          'lastEditedByDevice',
+          'clipsCount',
+          'captionsCount',
+          'brollsCount',
+          'hasLocalMedia',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == projectId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+        && data.ownerEmail == request.auth.token.email
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && isValidAspectRatio(data.aspectRatio)
+        && data.duration is number && data.duration >= 0 && data.duration <= 86400
+        && data.projectTheme is string && data.projectTheme.size() >= 1 && data.projectTheme.size() <= 64
+        && data.version is int && data.version >= 1 && data.version <= 1000000
+        && data.lastEditedByDevice is string && data.lastEditedByDevice.size() >= 1 && data.lastEditedByDevice.size() <= 120
+        && data.clipsCount is int && data.clipsCount >= 0 && data.clipsCount <= 500
+        && data.captionsCount is int && data.captionsCount >= 0 && data.captionsCount <= 2000
+        && data.brollsCount is int && data.brollsCount >= 0 && data.brollsCount <= 500
+        && data.hasLocalMedia is bool
+        && data.payload is map && data.payload.keys().size() <= 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection 1: /users/{userId} (PII Isolated - Owner Only)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection 2: /projects/{projectId} (Isolated Per-User Multi-Project Sync)
+    // -------------------------------------------------------------------------
+    match /projects/{projectId} {
+      allow get: if isSignedIn()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(projectId)
+        && isValidCloudProject(incoming(), projectId)
+        && incoming().version == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(projectId)
+        && isValidCloudProject(incoming(), projectId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().version == existing().version + 1
+        && (
+          // Action 1: Save full project edits (timeline, clips, captions, B-Rolls, settings)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'aspectRatio',
+            'duration',
+            'projectTheme',
+            'version',
+            'lastEditedByDevice',
+            'clipsCount',
+            'captionsCount',
+            'brollsCount',
+            'hasLocalMedia',
+            'payload',
+            'updatedAt'
+          ]) ||
+          // Action 2: Rename project metadata only
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'version',
+            'lastEditedByDevice',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerified()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
