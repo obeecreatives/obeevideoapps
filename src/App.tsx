@@ -12,6 +12,7 @@ import { ExplainerGeneratorModal } from './components/ExplainerGeneratorModal';
 import { DocumentaryBrollModal } from './components/DocumentaryBrollModal';
 import { CaptionEditModal } from './components/CaptionEditModal';
 import { ScriptEditModal } from './components/ScriptEditModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import { getThemePackConfig } from './constants/themePacks';
 import { getTransitionMeta } from './constants/transitions';
@@ -2865,6 +2866,8 @@ export default function App() {
         onClose={() => setIsGuideOpen(false)}
         shareUrl="https://ais-pre-uywl2uudm2r3yigxejum7f-421277974915.asia-southeast1.run.app"
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

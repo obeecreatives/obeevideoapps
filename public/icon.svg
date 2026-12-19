@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141821" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="76" y="108" width="360" height="296" rx="44" fill="none" stroke="url(#accent)" stroke-width="24" />
+  <line x1="146" y1="108" x2="146" y2="404" stroke="#22d3ee" stroke-width="18" stroke-opacity="0.85" />
+  <line x1="366" y1="108" x2="366" y2="404" stroke="#22d3ee" stroke-width="18" stroke-opacity="0.85" />
+  <line x1="76" y1="184" x2="146" y2="184" stroke="#22d3ee" stroke-width="16" stroke-opacity="0.85" />
+  <line x1="76" y1="256" x2="146" y2="256" stroke="#22d3ee" stroke-width="16" stroke-opacity="0.85" />
+  <line x1="76" y1="328" x2="146" y2="328" stroke="#22d3ee" stroke-width="16" stroke-opacity="0.85" />
+  <line x1="366" y1="184" x2="436" y2="184" stroke="#22d3ee" stroke-width="16" stroke-opacity="0.85" />
+  <line x1="366" y1="256" x2="436" y2="256" stroke="#22d3ee" stroke-width="16" stroke-opacity="0.85" />
+  <line x1="366" y1="328" x2="436" y2="328" stroke="#22d3ee" stroke-width="16" stroke-opacity="0.85" />
+  <path d="M222 194 L318 256 L222 318 Z" fill="url(#accent)" />
+</svg>

@@ -1,14 +1,13 @@
 import {createRoot} from 'react-dom/client';
+import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+registerSW({
+  immediate: true,
+  onRegisterError(error) {
+    console.warn('PWA service worker registration error:', error);
+  },
+});
 
-// Register Service Worker for PWA
-if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.log('SW registration failed: ', err);
-    });
-  });
-}
+createRoot(document.getElementById('root')!).render(<App />);

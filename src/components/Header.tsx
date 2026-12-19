@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Film,
   Download,
@@ -6,7 +6,6 @@ import {
   Upload,
   Camera,
   Layers,
-  DownloadCloud,
   X,
   Menu,
   HelpCircle,
@@ -22,6 +21,7 @@ import {
 import { AspectRatio, SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
 import { getWorkspaceStorageSummary } from '../utils/projectStorage';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type WorkspaceLayoutMode = 'default' | 'vertical';
 
@@ -71,8 +71,6 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenGuide,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [showResetModal, setShowResetModal] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -103,27 +101,6 @@ export const Header: React.FC<HeaderProps> = ({
     if (!bytes || bytes <= 0) return '0 MB';
     const mb = bytes / (1024 * 1024);
     return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  };
-
-  useEffect(() => {
-    const handler = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
-
-  const handleInstallApp = async () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setDeferredPrompt(null);
-      }
-    } else {
-      setShowInstallGuide(true);
-    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -254,13 +231,6 @@ export const Header: React.FC<HeaderProps> = ({
             >
               Arsitektur
             </button>
-            <button
-              type="button"
-              onClick={handleInstallApp}
-              className="hidden 2xl:inline-block hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Install App
-            </button>
           </nav>
         </div>
 
@@ -277,6 +247,8 @@ export const Header: React.FC<HeaderProps> = ({
             <option value="1:1" className="bg-zinc-900 text-zinc-100">1:1</option>
             <option value="4:5" className="bg-zinc-900 text-zinc-100">4:5</option>
           </select>
+
+          <PWAInstallButton variant="header" />
 
           {onResetNewProject && (
             <button
@@ -494,20 +466,10 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMobileMenuOpen(false);
-                  handleInstallApp();
-                }}
-                className="flex items-center gap-2 p-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 font-semibold transition-colors cursor-pointer"
-              >
-                <DownloadCloud className="w-4 h-4 text-emerald-400 shrink-0" />
-                <div className="text-left">
-                  <div>Install PWA</div>
-                  <div className="text-[10px] text-zinc-400 font-normal">Pasang di HP</div>
-                </div>
-              </button>
+              <PWAInstallButton
+                variant="drawer"
+                onAction={() => setIsMobileMenuOpen(false)}
+              />
             </div>
 
             <div className="pt-1 space-y-2">
@@ -531,54 +493,6 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Lihat Blueprint Arsitektur Sistem</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* PWA Install Guide Modal */}
-      {showInstallGuide && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowInstallGuide(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-5 shadow-2xl relative text-zinc-100 space-y-4 z-50"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                  <DownloadCloud className="w-5 h-5" />
-                </div>
-                <h4 className="font-bold text-sm text-zinc-100">Instal Aplikasi (PWA)</h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowInstallGuide(false)}
-                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-zinc-300 leading-relaxed">
-              Untuk menginstal aplikasi ini di browser Anda:
-            </p>
-            <ol className="text-xs text-zinc-400 space-y-2 list-decimal list-inside bg-zinc-950 p-3 rounded-xl border border-zinc-800">
-              <li>Klik ikon <strong className="text-emerald-400">Install</strong> di ujung kanan bilah alamat browser.</li>
-              <li>Atau buka menu browser lalu pilih <strong className="text-zinc-200">"Install obeeMotion"</strong> / <strong className="text-zinc-200">"Tambahkan ke Layar Utama"</strong>.</li>
-              <li>Aplikasi akan terpasang di perangkat Anda untuk akses cepat.</li>
-            </ol>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowInstallGuide(false)}
-                className="px-4 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer"
-              >
-                Mengerti
               </button>
             </div>
           </div>
