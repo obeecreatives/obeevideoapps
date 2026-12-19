@@ -190,6 +190,13 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   brollsRef.current = brolls;
   const isMutedRef = useRef<boolean>(isMuted);
   isMutedRef.current = isMuted;
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const isExportingRef = useRef<boolean>(isExporting);
+  isExportingRef.current = isExporting;
+  const forceRafUntilRef = useRef<number>(0);
+  const wasHiddenRef = useRef<boolean>(false);
+  const offscreenVideosHostRef = useRef<HTMLDivElement>(null);
   const triggeredSfxKeysRef = useRef<Set<string>>(new Set());
   const lastSfxTimeRef = useRef<number>(currentTime);
 
@@ -290,14 +297,23 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         }
         v.playsInline = true;
         v.muted = isExporting ? false : isMuted;
-        v.preload = 'metadata';
+        v.preload = 'auto';
         v.src = url;
+        v.className = 'w-full h-full object-cover';
         v.addEventListener('loadeddata', triggerDraw);
         v.addEventListener('seeked', triggerDraw);
+        if (offscreenVideosHostRef.current) {
+          offscreenVideosHostRef.current.appendChild(v);
+        }
         clipVideosMap.current.set(url, v);
       } else {
         const v = clipVideosMap.current.get(url);
-        if (v) v.muted = isExporting ? false : isMuted;
+        if (v) {
+          v.muted = isExporting ? false : isMuted;
+          if (!v.isConnected && offscreenVideosHostRef.current) {
+            offscreenVideosHostRef.current.appendChild(v);
+          }
+        }
       }
     });
 
@@ -308,6 +324,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         vid.pause();
         vid.removeAttribute('src');
         vid.load();
+        vid.remove();
         clipVideosMap.current.delete(key);
       }
     });
@@ -403,9 +420,18 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           bv.loop = true;
           bv.preload = 'auto';
           bv.src = b.url;
+          bv.className = 'w-full h-full object-cover';
           bv.addEventListener('loadeddata', triggerDraw);
           bv.addEventListener('seeked', triggerDraw);
+          if (offscreenVideosHostRef.current) {
+            offscreenVideosHostRef.current.appendChild(bv);
+          }
           brollVideosMap.current.set(b.url, bv);
+        } else {
+          const existing = brollVideosMap.current.get(b.url);
+          if (existing && !existing.isConnected && offscreenVideosHostRef.current) {
+            offscreenVideosHostRef.current.appendChild(existing);
+          }
         }
       }
     });
@@ -415,6 +441,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         bv.pause();
         bv.removeAttribute('src');
         bv.load();
+        bv.remove();
         brollVideosMap.current.delete(url);
       }
     });
@@ -468,6 +495,168 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     });
   }, []);
 
+  // Wake up / re-prime a Chromium <video> hardware decoder after background tab suspension or frame freeze
+  const wakeUpVideoElement = useCallback(
+    (
+      vid: HTMLVideoElement | null,
+      targetLocalTime: number,
+      shouldPlay: boolean,
+      hardReload = false
+    ) => {
+      if (!vid || !vid.src) return;
+
+      const applySeekAndResume = () => {
+        const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+        const safeTarget =
+          dur > 0
+            ? Math.min(Math.max(0, targetLocalTime), Math.max(0, dur - 0.05))
+            : Math.max(0, targetLocalTime);
+
+        try {
+          // A tiny 1ms micro-seek nudges Chromium WebMediaPlayerImpl to re-attach the hardware video track & upload a fresh GPU frame
+          const nudged =
+            dur > 0.05
+              ? safeTarget + 0.001 < dur - 0.02
+                ? safeTarget + 0.001
+                : Math.max(0, safeTarget - 0.001)
+              : safeTarget;
+          vid.currentTime = nudged;
+        } catch {
+          // ignore before metadata
+        }
+
+        if (shouldPlay) {
+          vid.play().catch(() => {});
+        }
+        overlayClearedRef.current = false;
+        drawFrameRef.current();
+      };
+
+      const needsReload =
+        hardReload ||
+        Boolean(vid.error) ||
+        vid.networkState === HTMLMediaElement.NETWORK_EMPTY ||
+        (vid.readyState === 0 && vid.networkState !== HTMLMediaElement.NETWORK_LOADING);
+
+      if (needsReload) {
+        let handled = false;
+        const onReady = () => {
+          if (handled) return;
+          handled = true;
+          vid.removeEventListener('loadeddata', onReady);
+          vid.removeEventListener('canplay', onReady);
+          applySeekAndResume();
+        };
+        vid.addEventListener('loadeddata', onReady);
+        vid.addEventListener('canplay', onReady);
+        try {
+          vid.load();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (vid.readyState < 2) {
+        const onCanPlay = () => {
+          vid.removeEventListener('canplay', onCanPlay);
+          applySeekAndResume();
+        };
+        vid.addEventListener('canplay', onCanPlay);
+        if (shouldPlay) {
+          vid.play().catch(() => {});
+        }
+        return;
+      }
+
+      applySeekAndResume();
+    },
+    []
+  );
+
+  // Recover hardware video decoders immediately when user returns from another browser tab (fixes frozen-image playback!)
+  useEffect(() => {
+    const recoverOnForeground = () => {
+      if (isExportingRef.current) return;
+      const t = currentTimeRef.current;
+      const { clip } = findClipAtTime(t);
+      const activeVid = getVideoForClip(clip);
+      const secVid = getSecondaryVideo();
+      const speed = clip.speed || 1;
+      const targetLocal = Math.max(0, (t - clip.startSec) * speed + (clip.sourceStartSec || 0));
+
+      forceRafUntilRef.current = performance.now() + 1200;
+      overlayClearedRef.current = false;
+
+      if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
+        activeVid.playbackRate = speed;
+        wakeUpVideoElement(activeVid, targetLocal, isPlayingRef.current, false);
+      }
+
+      if (secVid && layoutSettings.type !== 'solo' && !isExplainerActive) {
+        const secTarget = (t * 1.05) % (secVid.duration || 15);
+        wakeUpVideoElement(secVid, secTarget, isPlayingRef.current, false);
+      }
+
+      // Also wake up any active custom Video B-Roll elements
+      for (const b of brollsRef.current) {
+        if (b.type !== 'video' || !b.url) continue;
+        if (t >= b.startSec && t <= b.startSec + b.duration) {
+          const bv = brollVideosMap.current.get(b.url);
+          if (bv) {
+            const localT = Math.max(0, t - b.startSec);
+            const bTarget =
+              Number.isFinite(bv.duration) && bv.duration > 0.1 ? localT % bv.duration : localT;
+            wakeUpVideoElement(bv, bTarget, isPlayingRef.current, false);
+          }
+        }
+      }
+
+      window.requestAnimationFrame(() => {
+        drawFrameRef.current();
+      });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHiddenRef.current = true;
+      } else if (document.visibilityState === 'visible') {
+        wasHiddenRef.current = false;
+        recoverOnForeground();
+      }
+    };
+
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted || wasHiddenRef.current) {
+        wasHiddenRef.current = false;
+        recoverOnForeground();
+      }
+    };
+
+    const handleWindowFocus = () => {
+      if (wasHiddenRef.current && document.visibilityState === 'visible') {
+        wasHiddenRef.current = false;
+        recoverOnForeground();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('focus', handleWindowFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('focus', handleWindowFocus);
+    };
+  }, [
+    findClipAtTime,
+    getVideoForClip,
+    getSecondaryVideo,
+    isExplainerActive,
+    layoutSettings.type,
+    wakeUpVideoElement,
+  ]);
+
   // Synchronize play/pause for videos and AI Explainer voiceover audio
   useEffect(() => {
     const { clip } = findClipAtTime(currentTimeRef.current);
@@ -495,19 +684,28 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             ? Math.min(targetLocalTime, Math.max(0, activeVid.duration - 0.05))
             : targetLocalTime;
 
-        if (activeVid.readyState >= 1 && Math.abs(activeVid.currentTime - clampedLocal) > 0.15) {
-          try {
-            activeVid.currentTime = clampedLocal;
-          } catch {
-            // ignore seek errors before metadata
-          }
-        }
         activeClipIdRef.current = clip.id;
-        activeVid.play().catch(() => {});
+        if (activeVid.error || activeVid.readyState < 2 || activeVid.ended) {
+          wakeUpVideoElement(activeVid, clampedLocal, true, Boolean(activeVid.error));
+        } else {
+          if (Math.abs(activeVid.currentTime - clampedLocal) > 0.15) {
+            try {
+              activeVid.currentTime = clampedLocal;
+            } catch {
+              // ignore seek errors before metadata
+            }
+          }
+          activeVid.play().catch(() => {});
+        }
       }
 
       if (secVid && layoutSettings.type !== 'solo' && !isExplainerActive) {
-        secVid.play().catch(() => {});
+        if (secVid.error || secVid.readyState < 2) {
+          const secTarget = (currentTimeRef.current * 1.05) % (secVid.duration || 15);
+          wakeUpVideoElement(secVid, secTarget, true, Boolean(secVid.error));
+        } else {
+          secVid.play().catch(() => {});
+        }
       }
 
       if (expAudio && isExplainerActive && explainerProject?.audioUrl) {
@@ -542,6 +740,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     getVideoForClip,
     getSecondaryVideo,
     syncBrollVideos,
+    wakeUpVideoElement,
     videoRef,
     audioRef,
   ]);
@@ -1619,7 +1818,11 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     let lastFrameTickAt = performance.now();
     let lastBrollDrawAt = 0;
     let lastPlayNudgeAt = 0;
-    let forceRafUntil = 0;
+    let forceRafUntil = forceRafUntilRef.current;
+    let lastTrackedVid: HTMLVideoElement | null = null;
+    let lastDecodedFrameCount = -1;
+    let lastDecodedFrameAdvanceAt = performance.now();
+    let frozenRecoveryStrikes = 0;
     let rafId: number | null = null;
     let rvfcId: number | null = null;
     let rvfcVideo: VideoWithRvfc | null = null;
@@ -1726,16 +1929,43 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             activeClipIdRef.current = nextClip.id;
           }
         } else if (vid && vid.ended) {
-          nextTime = currentTimeRef.current + deltaSec;
+          const expectedLocal = Math.max(
+            0,
+            (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
+          );
+          const vidDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+          if (vidDur > 0 && expectedLocal < vidDur - 0.15 && now - lastPlayNudgeAt > 350) {
+            lastPlayNudgeAt = now;
+            wakeUpVideoElement(vid, expectedLocal, true, false);
+          } else {
+            nextTime = currentTimeRef.current + deltaSec;
+          }
         } else if (vid && vid.paused && !vid.ended && currentTimeRef.current < duration - 0.1) {
-          // Recover automatically if Chromium/browser momentarily paused the decoder during an effect or seek
+          // Recover automatically if Chromium/browser momentarily paused the decoder during an effect, seek, or tab switch
           if (now - lastPlayNudgeAt > 350) {
             lastPlayNudgeAt = now;
-            vid.play().catch(() => {});
+            if (vid.readyState < 2 || vid.error) {
+              const expectedLocal = Math.max(
+                0,
+                (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
+              );
+              wakeUpVideoElement(vid, expectedLocal, true, Boolean(vid.error));
+            } else {
+              vid.play().catch(() => {});
+            }
           }
         } else {
-          // Video is still buffering; advance softly only if it has no valid source
-          if (!vid || !vid.src) {
+          // Video is still buffering; if decoder was evicted in background tab, reload cleanly
+          if (vid && vid.src && (vid.error || (vid.readyState === 0 && vid.networkState === HTMLMediaElement.NETWORK_EMPTY))) {
+            if (now - lastPlayNudgeAt > 500) {
+              lastPlayNudgeAt = now;
+              const expectedLocal = Math.max(
+                0,
+                (currentTimeRef.current - clip.startSec) * speed + (clip.sourceStartSec || 0)
+              );
+              wakeUpVideoElement(vid, expectedLocal, true, true);
+            }
+          } else if (!vid || !vid.src) {
             nextTime = currentTimeRef.current + deltaSec;
           }
         }
@@ -1852,7 +2082,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         !hasAnimatedBrollNow &&
         !hasActiveV1Transition &&
         !hasActiveV1CameraMotion &&
-        now >= forceRafUntil
+        now >= Math.max(forceRafUntil, forceRafUntilRef.current)
       ) {
         const activeVid = getVideoForClip(clipNow) as VideoWithRvfc | null;
         if (
@@ -1882,11 +2112,68 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       });
     };
 
-    // Robust Stall / Occlusion Watchdog:
-    // If Chromium silences rVFC (e.g., right after an overlay/fullscreen B-Roll) or pauses decoder, immediately recover to rAF & resume!
+    const getDecodedFrameCount = (vid: HTMLVideoElement): number | null => {
+      if (typeof vid.getVideoPlaybackQuality === 'function') {
+        const q = vid.getVideoPlaybackQuality();
+        if (q && typeof q.totalVideoFrames === 'number') {
+          return q.totalVideoFrames;
+        }
+      }
+      const legacy = (vid as HTMLVideoElement & { webkitDecodedFrameCount?: number })
+        .webkitDecodedFrameCount;
+      return typeof legacy === 'number' ? legacy : null;
+    };
+
+    // Robust Stall / Occlusion / Frozen-Decoder Watchdog:
+    // - Pauses cleanly while document.hidden === true so background tabs never corrupt rVFC/rAF.
+    // - Detects Chromium frozen video tracks (audio/clock advancing with 0 new decoded video frames) and auto-recovers!
     const watchdogId = window.setInterval(() => {
       if (cancelled) return;
+      if (document.hidden && !isExporting) {
+        lastTimestamp = performance.now();
+        lastFrameTickAt = lastTimestamp;
+        lastDecodedFrameAdvanceAt = lastTimestamp;
+        return;
+      }
       const now = performance.now();
+
+      // Hardware Frozen-Frame Detector (catches "moving like a still image" after tab switch or GPU eviction)
+      if (!(isExplainerActive && layoutSettings.type === 'solo') && currentTimeRef.current < duration - 0.15) {
+        const { clip: clipNow } = findClipAtTime(currentTimeRef.current);
+        const activeVid = getVideoForClip(clipNow);
+        if (activeVid && activeVid.src) {
+          if (activeVid !== lastTrackedVid) {
+            lastTrackedVid = activeVid;
+            lastDecodedFrameCount = getDecodedFrameCount(activeVid) ?? -1;
+            lastDecodedFrameAdvanceAt = now;
+            frozenRecoveryStrikes = 0;
+          } else if (!activeVid.paused && !activeVid.ended && activeVid.readyState >= 2) {
+            const count = getDecodedFrameCount(activeVid);
+            if (count !== null) {
+              if (count > lastDecodedFrameCount) {
+                lastDecodedFrameCount = count;
+                lastDecodedFrameAdvanceAt = now;
+                frozenRecoveryStrikes = 0;
+              } else if (now - lastDecodedFrameAdvanceAt > 950) {
+                frozenRecoveryStrikes += 1;
+                lastDecodedFrameAdvanceAt = now;
+                const speed = clipNow.speed || 1;
+                const expectedLocal = Math.max(
+                  0,
+                  (currentTimeRef.current - clipNow.startSec) * speed + (clipNow.sourceStartSec || 0)
+                );
+                const hardReload = frozenRecoveryStrikes >= 2;
+                forceRafUntil = now + 900;
+                forceRafUntilRef.current = forceRafUntil;
+                wakeUpVideoElement(activeVid, expectedLocal, true, hardReload);
+                if (hardReload) {
+                  frozenRecoveryStrikes = 0;
+                }
+              }
+            }
+          }
+        }
+      }
 
       if (rvfcId !== null && rvfcVideo) {
         const rvfcSilent = now - lastFrameTickAt > 200;
@@ -1934,6 +2221,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     findClipAtTime,
     getVideoForClip,
     syncBrollVideos,
+    wakeUpVideoElement,
     recordEmittedPlaybackTime,
     audioRef,
     onTimeUpdate,
@@ -2315,15 +2603,24 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           style={getFittedFrameStyle()}
           className="relative bg-black rounded-sm overflow-hidden shadow-2xl ring-1 ring-zinc-800/70 flex items-center justify-center"
         >
+          {/* Offscreen DOM host for multi-clip & Video B-Roll elements (non-zero opacity behind canvas prevents Chromium background-tab video-track suspension!) */}
+          <div
+            ref={offscreenVideosHostRef}
+            aria-hidden="true"
+            className="absolute bottom-0 right-0 w-8 h-8 opacity-[0.004] pointer-events-none overflow-hidden z-0"
+          />
+
           {/* Single Persistent Hardware Video Element inside GPU zoom wrapper:
               - Visible directly on GPU hardware plane during solo preview (zero-copy, silky smooth on phones & laptops!)
-              - Kept decoder-warm off-screen during Export / Split / PIP / Explainer so MediaRecorder & audio capture stay intact */}
+              - Kept DOM-visible at 0.4% opacity behind opaque z-[2] canvas during Export / Split / PIP / Rotation so Chromium NEVER disables its video track on tab switch */}
           <div
             ref={videoZoomWrapRef}
             className={
-              isDirectHardwarePreview && !isVideoTrackHidden
+              isVideoTrackHidden
+                ? 'absolute w-px h-px opacity-0 pointer-events-none'
+                : isDirectHardwarePreview
                 ? 'absolute inset-0 w-full h-full pointer-events-none will-change-transform'
-                : 'absolute w-px h-px opacity-0 pointer-events-none'
+                : 'absolute inset-0 w-full h-full opacity-[0.004] pointer-events-none z-0'
             }
           >
             <video
