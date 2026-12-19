@@ -29,6 +29,8 @@ import {
   EyeOff,
   Zap,
   Focus,
+  CheckSquare,
+  RotateCw,
 } from 'lucide-react';
 import {
   BgmTrack,
@@ -61,10 +63,12 @@ interface TimelineProps {
   trackVisibility?: TrackVisibility;
   onToggleTrackVisibility?: (track: keyof TrackVisibility) => void;
   selectedItem: TimelineSelection | null;
+  selectedItems?: TimelineSelection[];
   activeDragKind?: LibraryDragPayload['kind'] | null;
   canUndo: boolean;
   canRedo: boolean;
   onSelectItem: (item: TimelineSelection | null) => void;
+  onSelectItems?: (items: TimelineSelection[]) => void;
   onSeek: (time: number) => void;
   onTogglePlay: () => void;
   onUndo: () => void;
@@ -74,6 +78,7 @@ interface TimelineProps {
   onTrimToPlayhead: (side: 'left' | 'right', selection: TimelineSelection | null) => void;
   onDuplicateSelected: (selection: TimelineSelection | null) => void;
   onDeleteSelected: (selection: TimelineSelection | null) => void;
+  onDeleteSelectedItems?: (items: TimelineSelection[]) => void;
   onUpdateScripts: (scripts: ScriptItem[]) => void;
   onUpdateBrolls: (brolls: BrollItem[]) => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
@@ -119,10 +124,12 @@ export const Timeline: React.FC<TimelineProps> = ({
   trackVisibility = { script: true, caption: true, broll: true, video: true, audio: true },
   onToggleTrackVisibility,
   selectedItem,
+  selectedItems,
   activeDragKind = null,
   canUndo,
   canRedo,
   onSelectItem,
+  onSelectItems,
   onSeek,
   onTogglePlay,
   onUndo,
@@ -132,6 +139,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onTrimToPlayhead,
   onDuplicateSelected,
   onDeleteSelected,
+  onDeleteSelectedItems,
   onUpdateScripts,
   onUpdateBrolls,
   onUpdateCaptions,
@@ -153,6 +161,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onLibraryDragEnd,
 }) => {
   const bgmFileInputRef = useRef<HTMLInputElement>(null);
+  const timelineRootRef = useRef<HTMLDivElement>(null);
   const timelineViewportRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const trackContentRef = useRef<HTMLDivElement>(null);
@@ -171,10 +180,82 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [wheelHint, setWheelHint] = useState<string | null>(null);
   const [dropIndicatorSec, setDropIndicatorSec] = useState<number | null>(null);
 
+  // Marquee drag-box multi-selection state (client coordinates + live rendered box)
+  const marqueePendingRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    additive: boolean;
+    baseSelection: TimelineSelection[];
+    active: boolean;
+  } | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const effectiveSelectedItems: TimelineSelection[] =
+    selectedItems !== undefined ? selectedItems : selectedItem ? [selectedItem] : [];
+
+  const selectionKey = (item: TimelineSelection) => `${item.track}:${item.id}`;
+
+  const isItemSelected = (track: TimelineSelection['track'], id: string) =>
+    effectiveSelectedItems.some((item) => item.track === track && item.id === id);
+
+  const applySelectionList = useCallback(
+    (items: TimelineSelection[]) => {
+      // Deduplicate by track:id preserving order
+      const seen = new Set<string>();
+      const unique: TimelineSelection[] = [];
+      for (const item of items) {
+        const key = `${item.track}:${item.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          unique.push(item);
+        }
+      }
+      if (onSelectItems) {
+        onSelectItems(unique);
+      } else {
+        onSelectItem(unique.length > 0 ? unique[unique.length - 1] : null);
+      }
+    },
+    [onSelectItems, onSelectItem]
+  );
+
+  const toggleItemInSelection = useCallback(
+    (target: TimelineSelection) => {
+      const targetKey = `${target.track}:${target.id}`;
+      const exists = effectiveSelectedItems.some(
+        (item) => `${item.track}:${item.id}` === targetKey
+      );
+      if (exists) {
+        applySelectionList(
+          effectiveSelectedItems.filter(
+            (item) => `${item.track}:${item.id}` !== targetKey
+          )
+        );
+      } else {
+        applySelectionList([...effectiveSelectedItems, target]);
+      }
+    },
+    [effectiveSelectedItems, applySelectionList]
+  );
+
+  const allTimelineItems = useCallback((): TimelineSelection[] => {
+    const all: TimelineSelection[] = [];
+    scripts.forEach((s) => all.push({ track: 'script', id: s.id }));
+    captions.forEach((c) => all.push({ track: 'caption', id: c.id }));
+    brolls.forEach((b) => all.push({ track: 'broll', id: b.id }));
+    videoClips.forEach((v) => all.push({ track: 'video', id: v.id }));
+    return all;
+  }, [scripts, captions, brolls, videoClips]);
+
   const totalDuration = Math.max(5, duration || 15);
   const MIN_CLIP_DUR = 0.5;
   const MIN_ZOOM = 1;
-  const MAX_ZOOM = 8;
+  const MAX_ZOOM = 20;
 
   const showTransientHint = useCallback((msg: string) => {
     setWheelHint(msg);
@@ -248,15 +329,16 @@ export const Timeline: React.FC<TimelineProps> = ({
     [currentTime, totalDuration]
   );
 
-  // CapCut-standard Mouse Wheel Shortcuts (non-passive so browser zoom/scroll is prevented cleanly):
-  // - Ctrl/Cmd + Scroll (or trackpad pinch): Zoom In / Zoom Out timeline anchored at cursor
-  // - Shift + Scroll: Pan / Scroll timeline horizontally left & right
+  // CapCut-standard Mouse Wheel Shortcuts (attached on root timeline container in capture phase
+  // so browser zoom/scroll NEVER hijacks Ctrl+Scroll or Alt+Scroll):
+  // - Ctrl/Cmd + Scroll OR Alt + Scroll (or trackpad pinch): Horizontal Zoom In / Out anchored at cursor
+  // - Shift + Scroll: Horizontal Pan / Scroll timeline left & right
   useEffect(() => {
-    const viewport = timelineViewportRef.current;
-    if (!viewport) return;
+    const rootEl = timelineRootRef.current;
+    if (!rootEl) return;
 
     const normalizeDelta = (delta: number, deltaMode: number, pageSize: number) => {
-      if (deltaMode === 1) return delta * 20;
+      if (deltaMode === 1) return delta * 24;
       if (deltaMode === 2) return delta * pageSize;
       return delta;
     };
@@ -265,8 +347,8 @@ export const Timeline: React.FC<TimelineProps> = ({
       const scroller = scrollContainerRef.current;
       if (!scroller) return;
 
-      // 1. Ctrl/Cmd + Scroll (or trackpad pinch) -> Zoom Timeline In/Out
-      if (e.ctrlKey || e.metaKey) {
+      // 1. Ctrl/Cmd + Scroll OR Alt + Scroll (CapCut Desktop & trackpad pinch) -> Horizontal Zoom
+      if (e.ctrlKey || e.metaKey || e.altKey) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -274,8 +356,8 @@ export const Timeline: React.FC<TimelineProps> = ({
         const deltaPx = normalizeDelta(raw, e.deltaMode, scroller.clientHeight || 200);
         if (deltaPx === 0) return;
 
-        const clampedPx = Math.max(-240, Math.min(240, deltaPx));
-        const factor = Math.exp(-clampedPx * 0.0022);
+        const clampedPx = Math.max(-260, Math.min(260, deltaPx));
+        const factor = Math.exp(-clampedPx * 0.0026);
         const nextZoom = applyZoomAnchored(zoomLevelRef.current * factor, e.clientX);
         showTransientHint(`Zoom ${Math.round(nextZoom * 100)}%`);
         return;
@@ -293,10 +375,10 @@ export const Timeline: React.FC<TimelineProps> = ({
 
         const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
         if (maxScroll <= 0) {
-          showTransientHint('Perbesar timeline (Ctrl+Scroll) untuk geser');
+          showTransientHint('Perbesar timeline (Ctrl/Alt+Scroll) untuk geser');
           return;
         }
-        const nextScroll = Math.max(0, Math.min(maxScroll, scroller.scrollLeft + deltaPx * 1.15));
+        const nextScroll = Math.max(0, Math.min(maxScroll, scroller.scrollLeft + deltaPx * 1.2));
         scroller.scrollLeft = nextScroll;
         return;
       }
@@ -311,14 +393,15 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
     };
 
-    viewport.addEventListener('wheel', handleWheel, { passive: false });
-    return () => viewport.removeEventListener('wheel', handleWheel);
+    rootEl.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+    return () => rootEl.removeEventListener('wheel', handleWheel, { capture: true });
   }, [applyZoomAnchored, showTransientHint]);
 
-  // CapCut-standard Keyboard Zoom Shortcuts:
-  // - Ctrl/Cmd + '=' or '+' : Zoom In
-  // - Ctrl/Cmd + '-'        : Zoom Out
-  // - Shift + Z             : Zoom to Fit (100%)
+  // CapCut-standard Keyboard Zoom & Select-All Shortcuts:
+  // - Ctrl/Cmd + '=' or '+' (or bare '+' / '=') : Zoom In
+  // - Ctrl/Cmd + '-'        (or bare '-')      : Zoom Out
+  // - Shift + Z                                : Zoom to Fit (100%)
+  // - Ctrl/Cmd + A                             : Select All Timeline Items
   useEffect(() => {
     const handleZoomKeyDown = (e: KeyboardEvent) => {
       if (
@@ -331,13 +414,29 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
 
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')) {
+      if (mod && !e.altKey && e.key.toLowerCase() === 'a') {
+        const all = allTimelineItems();
+        if (all.length > 0) {
+          e.preventDefault();
+          applySelectionList(all);
+          showTransientHint(`${all.length} elemen dipilih · Tekan Del untuk hapus`);
+        }
+        return;
+      }
+
+      if (
+        (mod || (!e.altKey && !e.shiftKey)) &&
+        (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')
+      ) {
         e.preventDefault();
-        const next = applyZoomAnchored(zoomLevelRef.current * 1.25);
+        const next = applyZoomAnchored(zoomLevelRef.current * 1.28);
         showTransientHint(`Zoom ${Math.round(next * 100)}%`);
-      } else if (mod && (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract')) {
+      } else if (
+        (mod || (!e.altKey && !e.shiftKey)) &&
+        (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract')
+      ) {
         e.preventDefault();
-        const next = applyZoomAnchored(zoomLevelRef.current / 1.25);
+        const next = applyZoomAnchored(zoomLevelRef.current / 1.28);
         showTransientHint(`Zoom ${Math.round(next * 100)}%`);
       } else if (!mod && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -348,7 +447,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
     window.addEventListener('keydown', handleZoomKeyDown);
     return () => window.removeEventListener('keydown', handleZoomKeyDown);
-  }, [applyZoomAnchored, showTransientHint]);
+  }, [applyZoomAnchored, showTransientHint, allTimelineItems, applySelectionList]);
 
   const formatTime = (secs: number) => {
     const safe = Math.max(0, secs || 0);
@@ -459,14 +558,14 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
   };
 
-  // Start scrubbing playhead (clicking/touching ruler, playhead needle, or empty track background)
+  // Start scrubbing playhead (clicking/touching ruler or playhead needle)
   const startScrubAtPointer = (
     e: React.PointerEvent,
     options?: { keepSelection?: boolean }
   ) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (!options?.keepSelection) {
-      onSelectItem(null);
+      applySelectionList([]);
     }
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -477,15 +576,35 @@ export const Timeline: React.FC<TimelineProps> = ({
     onSeek(clientXToTime(e.clientX));
   };
 
+  // Dragging empty track background creates a CapCut-style marquee selection box to select multiple items;
+  // clicking without dragging clears selection and seeks the playhead.
+  const [isMarqueeTracking, setIsMarqueeTracking] = useState(false);
+
   const handleBackgroundPointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
     // On touch devices when zoomed in > 100%, allow horizontal pan on empty tracks;
     // ruler & playhead handle ALWAYS scrub directly.
     if (e.pointerType === 'touch' && zoomLevel > 1) {
-      onSelectItem(null);
+      applySelectionList([]);
       onSeek(clientXToTime(e.clientX));
       return;
     }
-    startScrubAtPointer(e);
+
+    if (e.pointerType === 'touch') {
+      startScrubAtPointer(e);
+      return;
+    }
+
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    marqueePendingRef.current = {
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      additive,
+      baseSelection: additive ? [...effectiveSelectedItems] : [],
+      active: false,
+    };
+    setIsMarqueeTracking(true);
   };
 
   const handlePlayheadPointerDown = (e: React.PointerEvent) => {
@@ -494,7 +613,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     startScrubAtPointer(e, { keepSelection: true });
   };
 
-  // Start moving or edge-trimming a clip (works with mouse, touch, and stylus)
+  // Start moving or edge-trimming a clip (works with mouse, touch, and stylus; Ctrl/Shift+Click toggles multi-select)
   const startClipDrag = (
     e: React.PointerEvent,
     track: 'script' | 'broll' | 'caption' | 'video',
@@ -508,13 +627,19 @@ export const Timeline: React.FC<TimelineProps> = ({
     e.stopPropagation();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
+
+    if (mode === 'move' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+      toggleItemInSelection({ track, id });
+      return;
+    }
+
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch {
       // ignore
     }
 
-    onSelectItem({ track, id });
+    applySelectionList([{ track, id }]);
     dragCommittedRef.current = false;
     setDragState({
       track,
@@ -770,6 +895,108 @@ export const Timeline: React.FC<TimelineProps> = ({
     onUpdateVideoClips,
   ]);
 
+  // Global pointermove / pointerup listeners for marquee drag-box multi-selection
+  useEffect(() => {
+    if (!isMarqueeTracking) return;
+
+    const handleMarqueeMove = (e: PointerEvent) => {
+      const pending = marqueePendingRef.current;
+      const container = trackContentRef.current;
+      if (!pending || !container) return;
+
+      const dx = e.clientX - pending.startClientX;
+      const dy = e.clientY - pending.startClientY;
+      if (!pending.active && Math.hypot(dx, dy) < 6) {
+        return;
+      }
+      pending.active = true;
+
+      // Edge auto-scroll horizontally while marquee-dragging across a zoomed timeline
+      const scroller = scrollContainerRef.current;
+      if (scroller) {
+        const sRect = scroller.getBoundingClientRect();
+        if (e.clientX > sRect.right - 24) {
+          scroller.scrollLeft += 14;
+        } else if (e.clientX < sRect.left + 24) {
+          scroller.scrollLeft -= 14;
+        }
+      }
+
+      const minX = Math.min(pending.startClientX, e.clientX);
+      const maxX = Math.max(pending.startClientX, e.clientX);
+      const minY = Math.min(pending.startClientY, e.clientY);
+      const maxY = Math.max(pending.startClientY, e.clientY);
+
+      const cRect = container.getBoundingClientRect();
+      setMarqueeRect({
+        left: Math.max(0, minX - cRect.left),
+        top: Math.max(0, minY - cRect.top),
+        width: Math.max(2, maxX - minX),
+        height: Math.max(2, maxY - minY),
+      });
+
+      const hits: TimelineSelection[] = [...pending.baseSelection];
+      const itemNodes = container.querySelectorAll<HTMLElement>('[data-timeline-item="true"]');
+      itemNodes.forEach((node) => {
+        const r = node.getBoundingClientRect();
+        const intersects =
+          r.right >= minX && r.left <= maxX && r.bottom >= minY && r.top <= maxY;
+        if (intersects) {
+          const track = node.dataset.track as TimelineSelection['track'] | undefined;
+          const id = node.dataset.id;
+          if (track && id) {
+            hits.push({ track, id });
+          }
+        }
+      });
+      applySelectionList(hits);
+    };
+
+    const handleMarqueeUp = (e: PointerEvent) => {
+      const pending = marqueePendingRef.current;
+      marqueePendingRef.current = null;
+      setIsMarqueeTracking(false);
+      setMarqueeRect(null);
+
+      if (pending && !pending.active) {
+        // Plain click on empty track background -> clear selection and seek playhead
+        if (!pending.additive) {
+          applySelectionList([]);
+        }
+        onSeek(clientXToTime(e.clientX));
+      } else if (pending && pending.active) {
+        const container = trackContentRef.current;
+        if (container) {
+          const minX = Math.min(pending.startClientX, e.clientX);
+          const maxX = Math.max(pending.startClientX, e.clientX);
+          const minY = Math.min(pending.startClientY, e.clientY);
+          const maxY = Math.max(pending.startClientY, e.clientY);
+          const seen = new Set<string>(pending.baseSelection.map((x) => `${x.track}:${x.id}`));
+          container.querySelectorAll<HTMLElement>('[data-timeline-item="true"]').forEach((node) => {
+            const r = node.getBoundingClientRect();
+            if (r.right >= minX && r.left <= maxX && r.bottom >= minY && r.top <= maxY) {
+              if (node.dataset.track && node.dataset.id) {
+                seen.add(`${node.dataset.track}:${node.dataset.id}`);
+              }
+            }
+          });
+          if (seen.size > 0) {
+            showTransientHint(`${seen.size} elemen dipilih · Tekan Del untuk hapus`);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', handleMarqueeMove);
+    window.addEventListener('pointerup', handleMarqueeUp);
+    window.addEventListener('pointercancel', handleMarqueeUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMarqueeMove);
+      window.removeEventListener('pointerup', handleMarqueeUp);
+      window.removeEventListener('pointercancel', handleMarqueeUp);
+    };
+  }, [isMarqueeTracking, applySelectionList, clientXToTime, onSeek, showTransientHint]);
+
   const playheadPercent = Math.min(100, Math.max(0, (currentTime / totalDuration) * 100));
 
   // Adaptive ruler ticks based on totalDuration & zoomLevel
@@ -789,8 +1016,11 @@ export const Timeline: React.FC<TimelineProps> = ({
     ticks.push(i);
   }
 
-  // Selected item summary for toolbar feedback
+  // Selected item(s) summary for toolbar feedback
   const selectedSummary = (() => {
+    if (effectiveSelectedItems.length > 1) {
+      return `${effectiveSelectedItems.length} elemen dipilih`;
+    }
     if (!selectedItem) return null;
     if (selectedItem.track === 'script') {
       const s = scripts.find((x) => x.id === selectedItem.id);
@@ -811,10 +1041,14 @@ export const Timeline: React.FC<TimelineProps> = ({
     return null;
   })();
 
-  const canDeleteCurrent = Boolean(
-    selectedItem &&
-      (selectedItem.track !== 'video' || videoClips.length > 1)
+  const hasDeletableSelection = effectiveSelectedItems.some(
+    (item) => item.track !== 'video' || videoClips.length > 1
   );
+  const canDeleteCurrent = hasDeletableSelection;
+  const totalSelectableCount =
+    scripts.length + captions.length + brolls.length + videoClips.length;
+  const isAllSelected =
+    totalSelectableCount > 0 && effectiveSelectedItems.length >= totalSelectableCount;
 
   const isDropActive = dropIndicatorSec !== null;
   const dropHighlightTrack: 'script' | 'caption' | 'broll' | 'video' | null = isDropActive
@@ -828,7 +1062,10 @@ export const Timeline: React.FC<TimelineProps> = ({
     : null;
 
   return (
-    <div className="w-full h-full bg-[#16181d] flex flex-col overflow-hidden select-none">
+    <div
+      ref={timelineRootRef}
+      className="w-full h-full bg-[#16181d] flex flex-col overflow-hidden select-none"
+    >
       {/* CapCut-style NLE Editing Toolbar */}
       <div className="h-9 px-2.5 sm:px-3 border-b border-zinc-800/80 bg-[#14161b] flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto no-scrollbar">
         {/* Left: Core NLE Editing Tools */}
@@ -926,15 +1163,66 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Copy className="w-3.5 h-3.5" />
           </button>
 
-          {/* Delete Selected */}
+          {/* Select All / Clear Selection Toggle (or drag-box on empty timeline) */}
           <button
             type="button"
-            onClick={() => onDeleteSelected(selectedItem)}
+            onClick={() => {
+              if (isAllSelected) {
+                applySelectionList([]);
+              } else {
+                const all = allTimelineItems();
+                applySelectionList(all);
+                if (all.length > 0) {
+                  showTransientHint(`${all.length} elemen dipilih · Tekan Del untuk hapus`);
+                }
+              }
+            }}
+            disabled={totalSelectableCount === 0}
+            className={`px-2 py-1 rounded border flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap ${
+              effectiveSelectedItems.length > 1
+                ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
+                : 'bg-[#1c1f26] hover:bg-zinc-700 border-zinc-800 text-zinc-300'
+            }`}
+            title="Pilih semua elemen timeline (Ctrl+A) atau seret kotak blok di area kosong timeline · Ctrl+Klik untuk pilih beberapa"
+          >
+            <CheckSquare className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="hidden xl:inline">
+              {isAllSelected
+                ? 'Batal Blok'
+                : effectiveSelectedItems.length > 1
+                ? `${effectiveSelectedItems.length} Dipilih`
+                : 'Blok Semua'}
+            </span>
+          </button>
+
+          {/* Delete Selected (supports single & multi-selected bulk delete) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (effectiveSelectedItems.length > 1 && onDeleteSelectedItems) {
+                onDeleteSelectedItems(effectiveSelectedItems);
+              } else {
+                onDeleteSelected(selectedItem);
+              }
+            }}
             disabled={!canDeleteCurrent}
-            className="p-1.5 rounded bg-[#1c1f26] hover:bg-rose-600/80 disabled:opacity-35 disabled:cursor-not-allowed text-zinc-200 hover:text-white border border-zinc-800 transition-colors cursor-pointer"
-            title="Hapus klip terpilih (Del / Backspace)"
+            className={`rounded border transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 whitespace-nowrap ${
+              effectiveSelectedItems.length > 1 && canDeleteCurrent
+                ? 'px-2 py-1 bg-rose-600 hover:bg-rose-500 border-rose-400/60 text-white font-semibold'
+                : 'p-1.5 bg-[#1c1f26] hover:bg-rose-600/80 border-zinc-800 text-zinc-200 hover:text-white'
+            }`}
+            title={
+              effectiveSelectedItems.length > 1
+                ? `Hapus ${effectiveSelectedItems.length} elemen terpilih sekaligus (Del / Backspace)`
+                : 'Hapus klip terpilih (Del / Backspace)'
+            }
           >
             <Trash2 className="w-3.5 h-3.5" />
+            {effectiveSelectedItems.length > 1 && (
+              <span className="text-[11px] font-mono tabular-nums">
+                Hapus ({effectiveSelectedItems.length})
+              </span>
+            )}
           </button>
         </div>
 
@@ -1022,13 +1310,16 @@ export const Timeline: React.FC<TimelineProps> = ({
 
           <div
             className="flex items-center gap-1.5 bg-[#1c1f26] px-2 py-0.5 rounded border border-zinc-800"
-            title="Shortcut CapCut: Ctrl+Scroll = Zoom Timeline · Shift+Scroll = Geser Kiri/Kanan · Shift+Z = Fit 100%"
+            title="Shortcut CapCut: Ctrl+Scroll atau Alt+Scroll = Zoom Timeline · Shift+Scroll = Geser Kiri/Kanan · +/- = Zoom · Shift+Z = Fit 100%"
           >
+            <span className="hidden 2xl:inline text-[9.5px] font-mono text-zinc-500 pr-0.5">
+              Ctrl/Alt+Scroll
+            </span>
             <button
               type="button"
-              onClick={() => applyZoomAnchored(zoomLevel / 1.25)}
+              onClick={() => applyZoomAnchored(zoomLevel / 1.28)}
               className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
-              title="Perkecil Timeline (Ctrl + Scroll Bawah / Ctrl + -)"
+              title="Perkecil Timeline (Ctrl/Alt + Scroll Bawah atau tombol -)"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -1040,22 +1331,22 @@ export const Timeline: React.FC<TimelineProps> = ({
               value={zoomLevel}
               onChange={(e) => applyZoomAnchored(parseFloat(e.target.value))}
               aria-label="Zoom Timeline"
-              title="Ctrl + Scroll untuk zoom, Shift + Scroll untuk geser kiri/kanan"
+              title="Ctrl+Scroll atau Alt+Scroll untuk zoom horizontal, Shift+Scroll untuk geser kiri/kanan"
               className="hidden sm:block w-16 md:w-20 accent-cyan-400 cursor-pointer h-1"
             />
             <button
               type="button"
               onClick={() => applyZoomAnchored(1)}
-              className="font-mono tabular-nums text-[10px] text-zinc-300 hover:text-cyan-400 w-9 text-center cursor-pointer"
+              className="font-mono tabular-nums text-[10px] text-zinc-300 hover:text-cyan-400 w-10 text-center cursor-pointer"
               title="Reset zoom ke 100% / Fit Timeline (Shift + Z)"
             >
               {Math.round(zoomLevel * 100)}%
             </button>
             <button
               type="button"
-              onClick={() => applyZoomAnchored(zoomLevel * 1.25)}
+              onClick={() => applyZoomAnchored(zoomLevel * 1.28)}
               className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
-              title="Perbesar Timeline (Ctrl + Scroll Atas / Ctrl + +)"
+              title="Perbesar Timeline (Ctrl/Alt + Scroll Atas atau tombol +)"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -1330,12 +1621,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                   const scDur = Math.max(MIN_CLIP_DUR, sc.endSec - sc.startSec);
                   const leftPercent = (sc.startSec / totalDuration) * 100;
                   const widthPercent = (scDur / totalDuration) * 100;
-                  const isSelected =
-                    selectedItem?.track === 'script' && selectedItem.id === sc.id;
+                  const isSelected = isItemSelected('script', sc.id);
 
                   return (
                     <div
                       key={sc.id}
+                      data-timeline-item="true"
+                      data-track="script"
+                      data-id={sc.id}
                       onPointerDown={(e) =>
                         startClipDrag(e, 'script', sc.id, 'move', sc.startSec, scDur)
                       }
@@ -1427,12 +1720,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                   const capDur = Math.max(MIN_CLIP_DUR, cap.endSec - cap.startSec);
                   const leftPercent = (cap.startSec / totalDuration) * 100;
                   const widthPercent = (capDur / totalDuration) * 100;
-                  const isSelected =
-                    selectedItem?.track === 'caption' && selectedItem.id === cap.id;
+                  const isSelected = isItemSelected('caption', cap.id);
 
                   return (
                     <div
                       key={cap.id}
+                      data-timeline-item="true"
+                      data-track="caption"
+                      data-id={cap.id}
                       onPointerDown={(e) =>
                         startClipDrag(e, 'caption', cap.id, 'move', cap.startSec, capDur)
                       }
@@ -1528,12 +1823,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                   const leftPercent = (b.startSec / totalDuration) * 100;
                   const widthPercent = (b.duration / totalDuration) * 100;
                   const isDoc = b.type === 'documentary';
-                  const isSelected =
-                    selectedItem?.track === 'broll' && selectedItem.id === b.id;
+                  const isSelected = isItemSelected('broll', b.id);
 
                   return (
                     <div
                       key={b.id}
+                      data-timeline-item="true"
+                      data-track="broll"
+                      data-id={b.id}
                       onPointerDown={(e) =>
                         startClipDrag(e, 'broll', b.id, 'move', b.startSec, b.duration)
                       }
@@ -1654,15 +1951,22 @@ export const Timeline: React.FC<TimelineProps> = ({
                   videoClips.map((clip, idx) => {
                     const leftPercent = (clip.startSec / totalDuration) * 100;
                     const widthPercent = (clip.duration / totalDuration) * 100;
-                    const isSelected =
-                      selectedItem?.track === 'video' && selectedItem.id === clip.id;
+                    const isSelected = isItemSelected('video', clip.id);
 
                     return (
                       <div
                         key={clip.id}
+                        data-timeline-item="true"
+                        data-track="video"
+                        data-id={clip.id}
                         onPointerDown={(e) => {
                           e.stopPropagation();
-                          onSelectItem({ track: 'video', id: clip.id });
+                          if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                            e.preventDefault();
+                            toggleItemInSelection({ track: 'video', id: clip.id });
+                            return;
+                          }
+                          applySelectionList([{ track: 'video', id: clip.id }]);
                           if (e.pointerType !== 'touch' || zoomLevel <= 1) {
                             startScrubAtPointer(e, { keepSelection: true });
                           } else {
@@ -1730,6 +2034,12 @@ export const Timeline: React.FC<TimelineProps> = ({
                               {clip.cameraMotion.type === 'custom-keyframes'
                                 ? `KF ${(clip.cameraMotion.keyframes || []).length}`
                                 : getCameraMotionMeta(clip.cameraMotion.type).shortLabel}
+                            </span>
+                          )}
+                          {Boolean(clip.rotation) && (
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/55 border border-cyan-400/50 text-[8px] font-bold text-cyan-200 shrink-0">
+                              <RotateCw className="w-2 h-2 text-cyan-300" />
+                              {clip.rotation}°
                             </span>
                           )}
                           <span className="font-mono text-[10px] text-cyan-300">#{idx + 1}</span>
@@ -1907,6 +2217,19 @@ export const Timeline: React.FC<TimelineProps> = ({
                     {formatTime(dropIndicatorSec)}
                   </div>
                 </div>
+              )}
+
+              {/* Marquee Multi-Selection Box Overlay */}
+              {marqueeRect && (
+                <div
+                  className="absolute z-40 pointer-events-none bg-cyan-400/15 border border-cyan-400/90 rounded-sm shadow-[0_0_12px_rgba(34,211,238,0.28)]"
+                  style={{
+                    left: `${marqueeRect.left}px`,
+                    top: `${marqueeRect.top}px`,
+                    width: `${marqueeRect.width}px`,
+                    height: `${marqueeRect.height}px`,
+                  }}
+                />
               )}
 
               {/* CapCut-style Draggable Vertical Playhead (Wide Touch Target for Mobile + Precision Line) */}

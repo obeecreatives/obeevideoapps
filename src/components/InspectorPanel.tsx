@@ -12,6 +12,7 @@ import {
   Layers,
   History,
   RotateCcw,
+  RotateCw,
   Info,
   Zap,
   Volume2,
@@ -109,6 +110,11 @@ interface InspectorPanelProps {
   onPreviewQualityChange: (quality: PreviewQuality) => void;
   onUpdateFilter: (settings: VideoFilterSettings) => void;
   onSelectAspectRatio?: (ratio: AspectRatio) => void;
+  onRotateVideo?: (
+    target: string | 'all',
+    deltaDeg: 90 | -90 | 180 | 0,
+    autoSwapAspectRatio: boolean
+  ) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -144,6 +150,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onPreviewQualityChange,
   onUpdateFilter,
   onSelectAspectRatio,
+  onRotateVideo,
 }) => {
   const [activeTab, setActiveTab] = useState<
     'ai' | 'color' | 'camera' | 'transition' | 'layout' | 'detail'
@@ -151,6 +158,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
   const [syncCaptionsAndBroll, setSyncCaptionsAndBroll] = useState<boolean>(true);
   const [syncVideoFilter, setSyncVideoFilter] = useState<boolean>(false);
+  const [autoSwapAspectOnRotate, setAutoSwapAspectOnRotate] = useState<boolean>(true);
 
   const activeThemePack = getThemePackConfig(projectTheme);
 
@@ -1643,6 +1651,97 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                     </div>
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* Rotasi Video (16:9 ⇄ 9:16 & Sudut 0°/90°/180°/270°) */}
+            {onRotateVideo && (
+              <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                    <RotateCw className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Rotasi Video</span>
+                  </div>
+                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-semibold tabular-nums">
+                    {resolvedCameraClip?.rotation || 0}°
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRotateVideo(
+                        resolvedCameraClip?.id || 'all',
+                        -90,
+                        autoSwapAspectOnRotate
+                      )
+                    }
+                    className="py-1.5 px-1.5 rounded-md border bg-[#1a1d24] hover:bg-zinc-800 border-zinc-800 hover:border-cyan-400/60 text-zinc-200 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                    title="Putar 90° berlawanan jarum jam"
+                  >
+                    <RotateCcw className="w-3 h-3 text-cyan-400" />
+                    <span>-90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRotateVideo(
+                        resolvedCameraClip?.id || 'all',
+                        90,
+                        autoSwapAspectOnRotate
+                      )
+                    }
+                    className="py-1.5 px-1.5 rounded-md border bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                    title="Putar 90° searah jarum jam (16:9 ⇄ 9:16)"
+                  >
+                    <RotateCw className="w-3 h-3 text-cyan-300" />
+                    <span>+90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRotateVideo(resolvedCameraClip?.id || 'all', 180, false)
+                    }
+                    className="py-1.5 px-1.5 rounded-md border bg-[#1a1d24] hover:bg-zinc-800 border-zinc-800 hover:border-zinc-600 text-zinc-300 text-[11px] font-medium cursor-pointer transition-colors"
+                    title="Putar terbalik 180°"
+                  >
+                    180°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRotateVideo(resolvedCameraClip?.id || 'all', 0, false)
+                    }
+                    className="py-1.5 px-1.5 rounded-md border bg-[#1a1d24] hover:bg-zinc-800 border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-zinc-200 text-[11px] font-medium cursor-pointer transition-colors"
+                    title="Kembalikan ke 0°"
+                  >
+                    0°
+                  </button>
+                </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoSwapAspectOnRotate}
+                    onChange={(e) => setAutoSwapAspectOnRotate(e.target.checked)}
+                    className="accent-cyan-400 rounded cursor-pointer"
+                  />
+                  <span>Otomatis tukar rasio 16:9 ⇄ 9:16 saat diputar 90°</span>
+                </label>
+
+                {videoClips.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onRotateVideo('all', 90, autoSwapAspectOnRotate)}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-[#1a1d24] hover:bg-cyan-500/15 border border-zinc-700 hover:border-cyan-400/60 text-zinc-200 hover:text-cyan-200 text-[11px] font-semibold transition-colors cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Putar +90° Semua Segmen V1</span>
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      {videoClips.length} klip
+                    </span>
+                  </button>
                 )}
               </div>
             )}

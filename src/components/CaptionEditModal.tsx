@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Subtitles, Trash2, Check, Sparkles } from 'lucide-react';
 import { CaptionItem } from '../types/editor';
 import { CAPTION_PRESET_CARDS } from '../constants/libraryPresets';
+import { computeHighlightedTokenIndices } from '../utils/captionHighlight';
 
 interface CaptionEditModalProps {
   isOpen: boolean;
@@ -61,6 +62,21 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
     return () => window.removeEventListener('keydown', handleEsc);
   }, [isOpen, onClose]);
 
+  const wordTokens = useMemo(
+    () => (text.trim() ? text.trim().split(/\s+/).filter(Boolean) : []),
+    [text]
+  );
+
+  const previewTokens = useMemo(
+    () => (wordTokens.length > 0 ? wordTokens : ['Preview', 'Teks', 'Subtitle']),
+    [wordTokens]
+  );
+
+  const highlightedTokenIndices = useMemo(
+    () => computeHighlightedTokenIndices(previewTokens, highlightWord),
+    [previewTokens, highlightWord]
+  );
+
   if (!isOpen || !caption) return null;
 
   const safeMaxDuration = Math.max(5, duration || 15);
@@ -69,6 +85,39 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
   const computedEnd = Number(
     Math.min(safeMaxDuration, Math.max(safeStartNum + 0.3, safeStartNum + safeDurNum)).toFixed(2)
   );
+
+  const handleToggleWordHighlight = (tokenIdx: number) => {
+    if (wordTokens.length === 0) return;
+    const nextSet = new Set(highlightedTokenIndices);
+    if (nextSet.has(tokenIdx)) {
+      nextSet.delete(tokenIdx);
+    } else {
+      nextSet.add(tokenIdx);
+    }
+    if (nextSet.size === 0) {
+      setHighlightWord('');
+      return;
+    }
+
+    // Group adjacent selected indices into multi-word phrases, separated by commas
+    const sorted = Array.from(nextSet).sort((a, b) => a - b);
+    const phrases: string[] = [];
+    let currentGroup: string[] = [];
+    let prevIdx = -2;
+    for (const idx of sorted) {
+      const cleanToken = wordTokens[idx]?.replace(/^[,;.|!?]+|[,;.|!?]+$/g, '') || wordTokens[idx];
+      if (!cleanToken) continue;
+      if (idx === prevIdx + 1) {
+        currentGroup.push(cleanToken);
+      } else {
+        if (currentGroup.length > 0) phrases.push(currentGroup.join(' '));
+        currentGroup = [cleanToken];
+      }
+      prevIdx = idx;
+    }
+    if (currentGroup.length > 0) phrases.push(currentGroup.join(' '));
+    setHighlightWord(phrases.join(', '));
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,31 +145,36 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
     onClose();
   };
 
-  // Render preview text with optional highlight word
+  // Render preview text matching multi-word & comma-separated Canvas highlights
   const renderPreviewText = () => {
-    const raw = (text.trim() || 'Preview Teks Subtitle') + (emoji.trim() ? ` ${emoji.trim()}` : '');
-    const hw = highlightWord.trim();
-    if (!hw) return <span>{raw}</span>;
-
-    const escaped = hw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const parts = raw.split(new RegExp(`(${escaped})`, 'gi'));
-    return parts.map((part, idx) =>
-      part.toLowerCase() === hw.toLowerCase() ? (
-        <span
-          key={idx}
-          style={{
-            color: style === 'alex-hormozi' ? color : '#090b0f',
-            backgroundColor: style === 'alex-hormozi' ? 'transparent' : color,
-            padding: style === 'alex-hormozi' ? '0' : '0 4px',
-            borderRadius: style === 'alex-hormozi' ? '0' : '4px',
-          }}
-          className="font-extrabold"
-        >
-          {part}
-        </span>
-      ) : (
-        <span key={idx}>{part}</span>
-      )
+    const useColorOnly = style === 'alex-hormozi' || style === 'neon-glow';
+    return (
+      <>
+        {previewTokens.map((tok, idx) => {
+          const isHighlighted = highlightedTokenIndices.has(idx);
+          return (
+            <React.Fragment key={`${idx}-${tok}`}>
+              {isHighlighted ? (
+                <span
+                  style={{
+                    color: useColorOnly ? color : '#090b0f',
+                    backgroundColor: useColorOnly ? 'transparent' : color,
+                    padding: useColorOnly ? '0' : '0 4px',
+                    borderRadius: useColorOnly ? '0' : '4px',
+                  }}
+                  className="font-extrabold"
+                >
+                  {tok}
+                </span>
+              ) : (
+                <span>{tok}</span>
+              )}
+              {idx < previewTokens.length - 1 ? ' ' : ''}
+            </React.Fragment>
+          );
+        })}
+        {emoji.trim() ? <span> {emoji.trim()}</span> : null}
+      </>
     );
   };
 
@@ -199,20 +253,55 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
             />
           </div>
 
-          {/* Highlight Word & Emoji */}
+          {/* Highlight Word (Multi-Word & Multi-Phrase) & Emoji */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-zinc-300 flex items-center gap-1">
-                <Sparkles className="w-3 h-3 text-amber-400" />
-                Kata Sorotan (Opsional)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-zinc-300 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-amber-400" />
+                  Kata / Frasa Sorotan (Bisa &gt;1 kata)
+                </label>
+                {highlightWord.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setHighlightWord('')}
+                    className="text-[10px] text-zinc-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 value={highlightWord}
                 onChange={(e) => setHighlightWord(e.target.value)}
-                placeholder="Contoh: RAHASIA"
+                placeholder="Contoh: rahasia besar, 100% gratis"
                 className="w-full bg-[#0d0f13] border border-zinc-800 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-zinc-100 outline-none"
               />
+              <p className="text-[10px] text-zinc-500">
+                Ketik beberapa kata sekaligus, pisahkan dengan koma untuk banyak sorotan, atau klik kata di bawah:
+              </p>
+              {wordTokens.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {wordTokens.map((tok, idx) => {
+                    const active = highlightedTokenIndices.has(idx);
+                    return (
+                      <button
+                        key={`${idx}-${tok}`}
+                        type="button"
+                        onClick={() => handleToggleWordHighlight(idx)}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-amber-400/20 border-amber-400 text-amber-200 font-bold'
+                            : 'bg-[#1a1d24] border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                        }`}
+                      >
+                        {tok}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-semibold text-zinc-300 block">

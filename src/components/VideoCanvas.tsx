@@ -26,6 +26,7 @@ import {
 } from '../utils/transitionRenderer';
 import { computeCameraMotionTransform } from '../utils/cameraMotionRenderer';
 import { playSfxLive } from '../utils/sfxSynthesizer';
+import { computeHighlightedTokenIndices } from '../utils/captionHighlight';
 import {
   Play,
   Pause,
@@ -48,6 +49,7 @@ import {
   Move,
   LayoutPanelTop,
   PanelRight,
+  RotateCw,
 } from 'lucide-react';
 import { WorkspaceLayoutMode } from './Header';
 
@@ -78,6 +80,7 @@ interface VideoCanvasProps {
   explainerProject?: ExplainerProject | null;
   onExplainerAudioDuration?: (dur: number) => void;
   onSelectAspectRatio?: (ratio: AspectRatio) => void;
+  onRotateActiveVideo?: () => void;
   onPreviewQualityChange: (quality: PreviewQuality) => void;
   onUpdateLayoutSettings: (settings: LayoutSettings) => void;
   onTimeUpdate: (time: number) => void;
@@ -115,6 +118,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   explainerProject,
   onExplainerAudioDuration,
   onSelectAspectRatio,
+  onRotateActiveVideo,
   onPreviewQualityChange,
   onUpdateLayoutSettings,
   onTimeUpdate,
@@ -712,7 +716,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
   }, [aspectRatio, effectiveQuality]);
 
-  // Reusable helper to draw a video covering a bounding rectangle
+  // Reusable helper to draw a video covering a bounding rectangle (supports 0°/90°/180°/270° rotation)
   const drawVideoCover = useCallback(
     (
       ctx: CanvasRenderingContext2D,
@@ -721,7 +725,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       dy: number,
       dWidth: number,
       dHeight: number,
-      roundedRadius = 0
+      roundedRadius = 0,
+      rotation: 0 | 90 | 180 | 270 = 0
     ) => {
       if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
         ctx.fillStyle = '#14161b';
@@ -737,14 +742,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
       const vWidth = video.videoWidth;
       const vHeight = video.videoHeight;
-      const hRatio = dWidth / vWidth;
-      const vRatio = dHeight / vHeight;
+      const isQuarterTurn = rotation === 90 || rotation === 270;
+      const effW = isQuarterTurn ? vHeight : vWidth;
+      const effH = isQuarterTurn ? vWidth : vHeight;
+      const hRatio = dWidth / effW;
+      const vRatio = dHeight / effH;
       const ratio = Math.max(hRatio, vRatio);
 
       const renderW = vWidth * ratio;
       const renderH = vHeight * ratio;
-      const shiftX = dx + (dWidth - renderW) / 2;
-      const shiftY = dy + (dHeight - renderH) / 2;
 
       ctx.save();
       ctx.beginPath();
@@ -763,7 +769,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           ctx.filter = 'none';
         }
       }
-      ctx.drawImage(video, shiftX, shiftY, renderW, renderH);
+      if (rotation !== 0) {
+        ctx.translate(dx + dWidth / 2, dy + dHeight / 2);
+        ctx.rotate((rotation * Math.PI) / 180);
+        ctx.drawImage(video, -renderW / 2, -renderH / 2, renderW, renderH);
+      } else {
+        const shiftX = dx + (dWidth - renderW) / 2;
+        const shiftY = dy + (dHeight - renderH) / 2;
+        ctx.drawImage(video, shiftX, shiftY, renderW, renderH);
+      }
       ctx.filter = 'none';
       ctx.restore();
     },
@@ -837,12 +851,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       (v1Camera.active ? v1Camera.ty : 0) +
       (v1Transition.active ? v1Transition.ty : 0);
 
+    const activeClipRotation: 0 | 90 | 180 | 270 = activeClipNow.rotation || 0;
+
     const useDirectHardwareLayer =
       !isExporting &&
       !isExplainerActive &&
       layoutSettings.type === 'solo' &&
       Boolean(videoUrl) &&
-      primaryVideo === videoRef.current;
+      primaryVideo === videoRef.current &&
+      activeClipRotation === 0;
 
     // Apply GPU zoom + per-segment Camera Motion + V1 entrance transition directly on dedicated wrapper
     if (videoZoomWrapRef.current) {
@@ -951,17 +968,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           ctx.restore();
           return;
         }
-        drawVideoCover(ctx, primaryVideo, dx, dy, dWidth, dHeight, roundedRadius);
+        drawVideoCover(ctx, primaryVideo, dx, dy, dWidth, dHeight, roundedRadius, activeClipRotation);
         return;
       }
+      const slotVideo = slotIndex === 1 ? vidSlot1 : vidSlot2;
       drawVideoCover(
         ctx,
-        slotIndex === 1 ? vidSlot1 : vidSlot2,
+        slotVideo,
         dx,
         dy,
         dWidth,
         dHeight,
-        roundedRadius
+        roundedRadius,
+        slotVideo === primaryVideo ? activeClipRotation : 0
       );
     };
 
@@ -1116,7 +1135,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       renderExplainerBoard(ctx, explainerProject, currTime, 0, 0, width, height);
       ctx.restore();
     } else if (!useDirectHardwareLayer) {
-      drawVideoCover(ctx, primaryVideo, 0, 0, width, height);
+      drawVideoCover(ctx, primaryVideo, 0, 0, width, height, 0, activeClipRotation);
     }
 
     // Safe translucent color-grading tints & vignette (only baked on canvas when NOT using GPU CSS overlay layer)
@@ -1427,23 +1446,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const capProgress = Math.max(0, Math.min(0.999, (currTime - activeCap.startSec) / capDur));
       const karaokeActiveIdx = Math.floor(capProgress * Math.max(1, rawTokens.length));
 
-      const normalizedHighlight = (activeCap.highlightWord || '')
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9\u00C0-\u024F]/g, '');
+      const highlightedIndices = computeHighlightedTokenIndices(
+        rawTokens,
+        activeCap.highlightWord
+      );
 
       const isWordHighlighted = (token: CapLineToken): boolean => {
         if (isKaraoke) {
           return token.globalIndex === karaokeActiveIdx;
         }
-        if (!normalizedHighlight) return false;
-        const cleanWord = token.word
-          .toLowerCase()
-          .replace(/[^a-z0-9\u00C0-\u024F]/g, '');
-        return (
-          cleanWord === normalizedHighlight ||
-          (cleanWord.length >= 3 && cleanWord.includes(normalizedHighlight))
-        );
+        return highlightedIndices.has(token.globalIndex);
       };
 
       const firstLineY = -((visibleLines.length - 1) * lineHeight) / 2;
@@ -2102,13 +2114,13 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     ? isExplainerActive && layoutSettings.type === 'solo' && Boolean(explainerProject?.audioUrl)
     : isMuted || (isExplainerActive && Boolean(explainerProject?.audioUrl));
 
-  // Hardware Direct Video Preview is active whenever solo primary video is previewing (never during Export/Split/PIP/Explainer)
+  // Hardware Direct Video Preview is active whenever solo primary video is previewing unrotated (never during Export/Split/PIP/Explainer/Rotation)
   const isDirectHardwarePreview =
     !isExporting &&
     !isExplainerActive &&
     layoutSettings.type === 'solo' &&
     Boolean(videoUrl) &&
-    (!activeClip || activeClip.sourceUrl === videoUrl);
+    (!activeClip || (activeClip.sourceUrl === videoUrl && (activeClip.rotation || 0) === 0));
 
   // GPU-composited color tint CSS color for Direct Hardware Preview (zero Canvas 2D draw calls!)
   const directPreviewTintBg =
@@ -2429,6 +2441,24 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           >
             {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
+
+          {onRotateActiveVideo && (
+            <button
+              type="button"
+              onClick={onRotateActiveVideo}
+              className={`px-2 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                activeClip?.rotation
+                  ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
+                  : 'bg-[#0e1014] hover:bg-zinc-800 border-zinc-700/80 text-zinc-300 hover:text-cyan-400'
+              }`}
+              title="Putar Video 90° (Otomatis tukar rasio 16:9 ⇄ 9:16)"
+            >
+              <RotateCw className="w-3 h-3" />
+              <span className="font-mono tabular-nums">
+                {activeClip?.rotation ? `${activeClip.rotation}°` : 'Putar'}
+              </span>
+            </button>
+          )}
 
           {onSelectAspectRatio && (
             <select

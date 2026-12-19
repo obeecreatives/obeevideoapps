@@ -85,6 +85,7 @@ export interface VideoClip {
   sfxAutoSync?: boolean;
   sfxVolume?: number; // 0 - 1, default 0.75
   cameraMotion?: CameraMotionConfig;
+  rotation?: 0 | 90 | 180 | 270;
 }
 
 export type DocumentaryBrollTemplate =

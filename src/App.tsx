@@ -53,9 +53,12 @@ import {
   getMediaBlob,
   pruneUnusedMediaBlobs,
   saveProjectSnapshot,
+  saveProjectShadowSync,
   loadProjectSnapshot,
   clearAllWorkspaceStorage,
   formatSavedTime,
+  requestPersistentStorage,
+  PersistedProjectData,
 } from './utils/projectStorage';
 import { extractVideoAudioWavBase64 } from './utils/audioExtractor';
 import { buildCaptionsFromRawTranscript } from './utils/captionBuilder';
@@ -175,10 +178,18 @@ export default function App() {
     videoClips: VideoClip[];
     duration: number;
   };
-  const [selectedTimelineItem, setSelectedTimelineItem] = useState<TimelineSelection | null>(null);
+  const [selectedTimelineItems, setSelectedTimelineItems] = useState<TimelineSelection[]>([]);
+  const selectedTimelineItem =
+    selectedTimelineItems.length > 0
+      ? selectedTimelineItems[selectedTimelineItems.length - 1]
+      : null;
+  const setSelectedTimelineItem = useCallback((item: TimelineSelection | null) => {
+    setSelectedTimelineItems(item ? [item] : []);
+  }, []);
   const [activeLibraryDragKind, setActiveLibraryDragKind] = useState<LibraryDragPayload['kind'] | null>(null);
   const [undoStack, setUndoStack] = useState<TimelineSnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<TimelineSnapshot[]>([]);
+  const latestPersistedDataRef = useRef<PersistedProjectData | null>(null);
 
 
   // AI Director Logs State
@@ -499,13 +510,18 @@ export default function App() {
       let cumulativeTime = 0;
       let detectedAspectRatio: AspectRatio | null = null;
 
+      let mediaSaveFailures = 0;
+
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const url = URL.createObjectURL(file);
         const mediaId = `media-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
 
-        // Save binary file into browser IndexedDB so it survives refresh / hard reload
-        await saveMediaBlob(mediaId, file, file.name);
+        // Save owned binary copy into browser IndexedDB so it survives hard refresh (Ctrl+Shift+R)
+        const savedMediaOk = await saveMediaBlob(mediaId, file, file.name);
+        if (!savedMediaOk) {
+          mediaSaveFailures += 1;
+        }
 
         // Calculate actual duration & natural aspect ratio via hidden video element
         const meta = await new Promise<{ dur: number; width: number; height: number }>((resolve) => {
@@ -589,8 +605,8 @@ export default function App() {
       };
       setCurrentProject(nextProject);
 
-      // Immediately commit snapshot to IndexedDB so even an instant refresh restores imported footage
-      const immediateSave = await saveProjectSnapshot({
+      // Immediately commit snapshot to IndexedDB + sync localStorage shadow so even instant hard refresh restores imported footage
+      const snapshotPayload: PersistedProjectData = {
         currentProject: nextProject,
         aspectRatio: nextRatio,
         duration: keepExplainerSplit ? duration : totalDuration,
@@ -608,10 +624,20 @@ export default function App() {
         bgmTrack,
         explainerProject: keepExplainerSplit ? explainerProject : null,
         explainerAudioMediaId: explainerAudioMediaIdRef.current,
-      });
+        rawTranscript,
+        transcriptSpan,
+        trackVisibility,
+      };
+      saveProjectShadowSync(snapshotPayload);
+      const immediateSave = await saveProjectSnapshot(snapshotPayload);
       if (immediateSave.ok) {
         setLastSavedAt(immediateSave.savedAt);
         setSaveStatus('saved');
+      }
+      if (mediaSaveFailures > 0) {
+        setStatusMessage(
+          `Peringatan: ${mediaSaveFailures} file video terlalu besar untuk cache browser, tapi tetap siap diedit di sesi ini.`
+        );
       }
 
       // Prune orphaned media blobs from previous projects so IndexedDB stays tidy
@@ -1030,7 +1056,7 @@ export default function App() {
     [commitTimelineHistory, selectedTimelineItem]
   );
 
-  // Delete Selected Timeline Item
+  // Delete Selected Timeline Item (single)
   const handleDeleteSelected = useCallback(
     (selection: TimelineSelection | null) => {
       if (!selection) return;
@@ -1046,8 +1072,120 @@ export default function App() {
         handleDeleteClip(selection.id);
       }
     },
-    [videoClips.length, commitTimelineHistory, handleDeleteScript]
+    [videoClips.length, commitTimelineHistory, handleDeleteScript, setSelectedTimelineItem]
   );
+
+  // Bulk Delete Multiple / All Selected Timeline Items at once (single Undo step)
+  const handleDeleteSelectedItems = useCallback(
+    (items: TimelineSelection[]) => {
+      if (!items || items.length === 0) return;
+
+      const scriptIds = new Set<string>();
+      const captionIds = new Set<string>();
+      const brollIds = new Set<string>();
+      const videoIds = new Set<string>();
+
+      items.forEach((it) => {
+        if (it.track === 'script') scriptIds.add(it.id);
+        else if (it.track === 'caption') captionIds.add(it.id);
+        else if (it.track === 'broll') brollIds.add(it.id);
+        else if (it.track === 'video') videoIds.add(it.id);
+      });
+
+      // Keep at least 1 base V1 clip if user selected all V1 clips
+      let keptBaseClip = false;
+      let removableVideoIds = new Set<string>(videoIds);
+      if (videoIds.size > 0 && videoClips.length > 0) {
+        const remainingVideos = videoClips.filter((v) => !videoIds.has(v.id));
+        if (remainingVideos.length === 0) {
+          keptBaseClip = true;
+          removableVideoIds = new Set(
+            videoClips.slice(1).map((v) => v.id).filter((id) => videoIds.has(id))
+          );
+        }
+      }
+
+      const deletedCount =
+        scriptIds.size + captionIds.size + brollIds.size + removableVideoIds.size;
+
+      if (deletedCount === 0) {
+        if (keptBaseClip) {
+          setStatusMessage('Minimal 1 klip video utama V1 harus tersisa di timeline.');
+          setTimeout(() => setStatusMessage(''), 3000);
+        }
+        return;
+      }
+
+      commitTimelineHistory();
+      if (scriptIds.size > 0) {
+        setScripts((prev) => prev.filter((s) => !scriptIds.has(s.id)));
+      }
+      if (captionIds.size > 0) {
+        setCaptions((prev) => prev.filter((c) => !captionIds.has(c.id)));
+      }
+      if (brollIds.size > 0) {
+        setBrolls((prev) => prev.filter((b) => !brollIds.has(b.id)));
+      }
+      if (removableVideoIds.size > 0) {
+        const nextVideos = videoClips.filter((v) => !removableVideoIds.has(v.id));
+        handleUpdateVideoClips(nextVideos);
+      }
+
+      setSelectedTimelineItems([]);
+      setStatusMessage(
+        keptBaseClip
+          ? `${deletedCount} elemen dihapus (1 klip utama V1 tetap dipertahankan · Ctrl+Z untuk batal).`
+          : `${deletedCount} elemen timeline berhasil dihapus (Ctrl+Z untuk batal).`
+      );
+      setTimeout(() => setStatusMessage(''), 3400);
+    },
+    [videoClips, commitTimelineHistory, handleUpdateVideoClips]
+  );
+
+  // Rotate Video (0°/90°/180°/270°) with optional automatic 16:9 ⇄ 9:16 aspect ratio swap
+  const handleRotateVideo = useCallback(
+    (
+      target: string | 'all',
+      deltaDeg: 90 | -90 | 180 | 0,
+      autoSwapAspectRatio = true
+    ) => {
+      if (videoClips.length === 0) return;
+      commitTimelineHistory();
+
+      let appliedAngle: 0 | 90 | 180 | 270 = 0;
+      setVideoClips((prev) =>
+        prev.map((clip, idx) => {
+          const shouldRotate =
+            target === 'all' || clip.id === target || (prev.length === 1 && idx === 0);
+          if (!shouldRotate) return clip;
+          const nextAngle = (
+            deltaDeg === 0 ? 0 : (((clip.rotation || 0) + deltaDeg) % 360 + 360) % 360
+          ) as 0 | 90 | 180 | 270;
+          appliedAngle = nextAngle;
+          return { ...clip, rotation: nextAngle };
+        })
+      );
+
+      let ratioNote = '';
+      if (autoSwapAspectRatio && (deltaDeg === 90 || deltaDeg === -90)) {
+        if (aspectRatio === '16:9') {
+          setAspectRatio('9:16');
+          ratioNote = ' · Rasio diubah ke 9:16';
+        } else if (aspectRatio === '9:16') {
+          setAspectRatio('16:9');
+          ratioNote = ' · Rasio diubah ke 16:9';
+        }
+      }
+
+      setStatusMessage(`Video diputar ke ${appliedAngle}°${ratioNote}`);
+      setTimeout(() => setStatusMessage(''), 3000);
+    },
+    [videoClips.length, aspectRatio, commitTimelineHistory]
+  );
+
+  const handleQuickRotateActiveVideo = useCallback(() => {
+    handleRotateVideo('all', 90, true);
+  }, [handleRotateVideo]);
 
   // Quick add subtitle at playhead from Timeline track '+' button
   const handleQuickAddCaption = useCallback(() => {
@@ -1571,20 +1709,28 @@ export default function App() {
     }
   };
 
-  // Hydrate previously saved workspace & local uploaded footage from IndexedDB on startup
+  // Hydrate previously saved workspace & local uploaded footage from IndexedDB + localStorage shadow on startup
   useEffect(() => {
     let cancelled = false;
+    requestPersistentStorage();
 
     const hydrateWorkspace = async () => {
+      let readFailed = false;
       try {
-        const snapshot = await loadProjectSnapshot();
-        if (cancelled || !snapshot?.data) {
-          hasHydratedRef.current = true;
+        const { snapshot, hadReadError } = await loadProjectSnapshot();
+        readFailed = hadReadError;
+        if (cancelled) return;
+
+        if (!snapshot?.data) {
+          if (!hadReadError) {
+            hasHydratedRef.current = true;
+          }
           return;
         }
 
         const saved = snapshot.data;
         const urlByMediaId = new Map<string, string>();
+        let missingLocalFootageCount = 0;
 
         // Reconstruct object URLs for each saved local video file in IndexedDB
         const restoredClips: VideoClip[] = [];
@@ -1600,6 +1746,8 @@ export default function App() {
             }
             if (restoredUrl) {
               restoredClips.push({ ...clip, sourceUrl: restoredUrl });
+            } else {
+              missingLocalFootageCount += 1;
             }
           } else if (clip.sourceUrl && !clip.sourceUrl.startsWith('blob:')) {
             restoredClips.push(clip);
@@ -1684,17 +1832,33 @@ export default function App() {
           if (Array.isArray(saved.scripts)) setScripts(saved.scripts);
           if (Array.isArray(saved.stickers)) setStickers(saved.stickers);
           if (Array.isArray(saved.zoomKeyframes)) setZoomKeyframes(saved.zoomKeyframes);
+          if (typeof saved.rawTranscript === 'string') setRawTranscript(saved.rawTranscript);
+          if (saved.transcriptSpan) setTranscriptSpan(saved.transcriptSpan);
+          if (saved.trackVisibility) setTrackVisibility(saved.trackVisibility);
           setAudioDucking(Boolean(saved.audioDucking));
           setBgmTrack(restoredBgm);
           setExplainerProject(restoredExplainer);
           setLastSavedAt(snapshot.savedAt);
           setSaveStatus('saved');
+
+          if (missingLocalFootageCount > 0) {
+            setStatusMessage(
+              `${missingLocalFootageCount} footage lokal sebelumnya terhapus oleh kuota browser. Edit timeline tetap dipulihkan.`
+            );
+            setTimeout(() => setStatusMessage(''), 4500);
+          }
         }
       } catch (err) {
+        readFailed = true;
         console.warn('[App] Could not hydrate workspace from IndexedDB:', err);
       } finally {
-        if (!cancelled) {
-          hasHydratedRef.current = true;
+        if (!cancelled && !readFailed) {
+          // Wait one animation frame so hydrated React state commits before enabling autosave
+          window.requestAnimationFrame(() => {
+            if (!cancelled) {
+              hasHydratedRef.current = true;
+            }
+          });
         }
       }
     };
@@ -1705,46 +1869,29 @@ export default function App() {
     };
   }, []);
 
-  // Core save routine (used by both debounced auto-save and manual Save button / Ctrl+S)
-  const persistWorkspaceNow = useCallback(
-    async (isManual = false) => {
-      if (!hasHydratedRef.current && !isManual) return;
-      setSaveStatus('saving');
-      const result = await saveProjectSnapshot({
-        currentProject,
-        aspectRatio,
-        duration,
-        previewQuality,
-        layoutSettings,
-        filterSettings,
-        projectTheme,
-        videoClips,
-        captions,
-        brolls,
-        scripts,
-        stickers,
-        zoomKeyframes,
-        audioDucking,
-        bgmTrack,
-        explainerProject,
-        explainerAudioMediaId: explainerAudioMediaIdRef.current,
-      });
-
-      if (result.ok) {
-        setLastSavedAt(result.savedAt);
-        setSaveStatus('saved');
-        if (isManual) {
-          setStatusMessage('Proyek & file footage berhasil disimpan di browser.');
-          setTimeout(() => setStatusMessage(''), 2800);
-        }
-      } else {
-        setSaveStatus('error');
-        if (isManual) {
-          setStatusMessage('Gagal menyimpan proyek ke penyimpanan browser.');
-          setTimeout(() => setStatusMessage(''), 3200);
-        }
-      }
-    },
+  const currentPersistedData: PersistedProjectData = useMemo(
+    () => ({
+      currentProject,
+      aspectRatio,
+      duration,
+      previewQuality,
+      layoutSettings,
+      filterSettings,
+      projectTheme,
+      videoClips,
+      captions,
+      brolls,
+      scripts,
+      stickers,
+      zoomKeyframes,
+      audioDucking,
+      bgmTrack,
+      explainerProject,
+      explainerAudioMediaId: explainerAudioMediaIdRef.current,
+      rawTranscript,
+      transcriptSpan,
+      trackVisibility,
+    }),
     [
       currentProject,
       aspectRatio,
@@ -1762,17 +1909,72 @@ export default function App() {
       audioDucking,
       bgmTrack,
       explainerProject,
+      rawTranscript,
+      transcriptSpan,
+      trackVisibility,
     ]
+  );
+
+  // Keep synchronous ref updated for instant flush on hard refresh / tab close
+  latestPersistedDataRef.current = currentPersistedData;
+
+  // Flush edits synchronously to localStorage shadow on pagehide / beforeunload / tab hide (survives Ctrl+Shift+R!)
+  useEffect(() => {
+    const flushShadowNow = () => {
+      if (!hasHydratedRef.current || !latestPersistedDataRef.current) return;
+      saveProjectShadowSync(latestPersistedDataRef.current);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushShadowNow();
+      }
+    };
+    window.addEventListener('pagehide', flushShadowNow);
+    window.addEventListener('beforeunload', flushShadowNow);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushShadowNow);
+      window.removeEventListener('beforeunload', flushShadowNow);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  // Core save routine (used by both debounced auto-save and manual Save button / Ctrl+S)
+  const persistWorkspaceNow = useCallback(
+    async (isManual = false) => {
+      if (!hasHydratedRef.current && !isManual) return;
+      setSaveStatus('saving');
+      saveProjectShadowSync(currentPersistedData);
+      const result = await saveProjectSnapshot(currentPersistedData);
+
+      if (result.ok) {
+        setLastSavedAt(result.savedAt);
+        setSaveStatus('saved');
+        if (isManual) {
+          setStatusMessage('Proyek & file footage berhasil disimpan di browser.');
+          setTimeout(() => setStatusMessage(''), 2800);
+        }
+      } else {
+        setSaveStatus('error');
+        if (isManual) {
+          setStatusMessage('Gagal menyimpan proyek ke penyimpanan browser.');
+          setTimeout(() => setStatusMessage(''), 3200);
+        }
+      }
+    },
+    [currentPersistedData]
   );
 
   // Automatic debounced auto-save whenever project edits or media clips change
   useEffect(() => {
     if (!hasHydratedRef.current) return;
+    // Immediately write synchronous shadow so even an instant Ctrl+Shift+R right after an edit keeps it
+    saveProjectShadowSync(currentPersistedData);
     const timer = window.setTimeout(() => {
       persistWorkspaceNow(false);
-    }, 800);
+    }, 350);
     return () => window.clearTimeout(timer);
-  }, [persistWorkspaceNow]);
+  }, [currentPersistedData, persistWorkspaceNow]);
 
   const handleManualSave = useCallback(() => {
     persistWorkspaceNow(true);
@@ -2262,11 +2464,14 @@ export default function App() {
       } else if ((mod && e.key.toLowerCase() === 'b') || (!mod && e.key.toLowerCase() === 's')) {
         e.preventDefault();
         handleSplitAtPlayhead(selectedTimelineItem);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedTimelineItem) {
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        selectedTimelineItems.length > 0
+      ) {
         e.preventDefault();
-        handleDeleteSelected(selectedTimelineItem);
+        handleDeleteSelectedItems(selectedTimelineItems);
       } else if (e.key === 'Escape') {
-        setSelectedTimelineItem(null);
+        setSelectedTimelineItems([]);
       } else if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
@@ -2287,8 +2492,9 @@ export default function App() {
     handleUndo,
     handleRedo,
     handleSplitAtPlayhead,
-    handleDeleteSelected,
+    handleDeleteSelectedItems,
     selectedTimelineItem,
+    selectedTimelineItems,
     duration,
   ]);
 
@@ -2443,6 +2649,7 @@ export default function App() {
             explainerProject={explainerProject}
             onExplainerAudioDuration={handleExplainerAudioDuration}
             onSelectAspectRatio={setAspectRatio}
+            onRotateActiveVideo={handleQuickRotateActiveVideo}
             onPreviewQualityChange={handlePreviewQualityChange}
             onUpdateLayoutSettings={setLayoutSettings}
             onTimeUpdate={setCurrentTime}
@@ -2523,6 +2730,7 @@ export default function App() {
             onPreviewQualityChange={handlePreviewQualityChange}
             onUpdateFilter={setFilterSettings}
             onSelectAspectRatio={setAspectRatio}
+            onRotateVideo={handleRotateVideo}
           />
         </aside>
 
@@ -2571,10 +2779,12 @@ export default function App() {
             trackVisibility={trackVisibility}
             onToggleTrackVisibility={handleToggleTrackVisibility}
             selectedItem={selectedTimelineItem}
+            selectedItems={selectedTimelineItems}
             activeDragKind={activeLibraryDragKind}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
             onSelectItem={setSelectedTimelineItem}
+            onSelectItems={setSelectedTimelineItems}
             onSeek={setCurrentTime}
             onTogglePlay={handleTogglePlay}
             onUndo={handleUndo}
@@ -2584,6 +2794,7 @@ export default function App() {
             onTrimToPlayhead={handleTrimToPlayhead}
             onDuplicateSelected={handleDuplicateSelected}
             onDeleteSelected={handleDeleteSelected}
+            onDeleteSelectedItems={handleDeleteSelectedItems}
             onUpdateScripts={setScripts}
             onUpdateBrolls={setBrolls}
             onUpdateCaptions={setCaptions}
@@ -2722,6 +2933,7 @@ export default function App() {
                 onPreviewQualityChange={handlePreviewQualityChange}
                 onUpdateFilter={setFilterSettings}
                 onSelectAspectRatio={setAspectRatio}
+                onRotateVideo={handleRotateVideo}
               />
             )}
 
@@ -2739,10 +2951,12 @@ export default function App() {
                 trackVisibility={trackVisibility}
                 onToggleTrackVisibility={handleToggleTrackVisibility}
                 selectedItem={selectedTimelineItem}
+                selectedItems={selectedTimelineItems}
                 activeDragKind={activeLibraryDragKind}
                 canUndo={undoStack.length > 0}
                 canRedo={redoStack.length > 0}
                 onSelectItem={setSelectedTimelineItem}
+                onSelectItems={setSelectedTimelineItems}
                 onSeek={setCurrentTime}
                 onTogglePlay={handleTogglePlay}
                 onUndo={handleUndo}
@@ -2752,6 +2966,7 @@ export default function App() {
                 onTrimToPlayhead={handleTrimToPlayhead}
                 onDuplicateSelected={handleDuplicateSelected}
                 onDeleteSelected={handleDeleteSelected}
+                onDeleteSelectedItems={handleDeleteSelectedItems}
                 onUpdateScripts={setScripts}
                 onUpdateBrolls={setBrolls}
                 onUpdateCaptions={setCaptions}
