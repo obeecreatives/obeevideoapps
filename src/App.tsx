@@ -64,7 +64,13 @@ import {
 import { extractVideoAudioWavBase64 } from './utils/audioExtractor';
 import { buildCaptionsFromRawTranscript } from './utils/captionBuilder';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  auth,
+  parseFirebaseAuthError,
+  signInWithGoogle,
+  signOutUser,
+  type ParsedAuthError,
+} from './firebase';
 import {
   CloudProjectRecord,
   createCloudProject,
@@ -271,6 +277,7 @@ export default function App() {
     'idle' | 'syncing' | 'synced' | 'conflict' | 'error'
   >('idle');
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [authErrorDetail, setAuthErrorDetail] = useState<ParsedAuthError | null>(null);
   const [cloudConflictInfo, setCloudConflictInfo] = useState<CloudConflictInfo | null>(null);
   const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
   const lastSyncedCloudFingerprintRef = useRef<string>('');
@@ -2082,18 +2089,22 @@ export default function App() {
 
   const handleGoogleSignIn = useCallback(async () => {
     setCloudError(null);
+    setAuthErrorDetail(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setCloudError('Gagal masuk dengan Google. Pastikan pop-up diizinkan di browser.');
+      console.error('[Auth] Google sign-in error:', err);
+      const parsed = parseFirebaseAuthError(err);
+      if (!parsed.ignored) {
+        setAuthErrorDetail(parsed);
+        setCloudError(parsed.message);
       }
     }
   }, []);
 
   const handleGoogleSignOut = useCallback(async () => {
     setCloudError(null);
+    setAuthErrorDetail(null);
     await signOutUser();
     setStatusMessage('Berhasil keluar dari akun Google. Edit lokal tetap tersimpan di perangkat ini.');
     setTimeout(() => setStatusMessage(''), 3200);
@@ -3601,6 +3612,7 @@ export default function App() {
         isLoadingProjects={isLoadingCloudProjects}
         isSyncing={cloudSyncStatus === 'syncing'}
         cloudError={cloudError}
+        authErrorDetail={authErrorDetail}
         conflictInfo={cloudConflictInfo}
         onSignIn={handleGoogleSignIn}
         onSignOut={handleGoogleSignOut}

@@ -21,9 +21,12 @@ import {
   Subtitles,
   Layers,
   HardDrive,
+  Copy,
+  ExternalLink,
 } from 'lucide-react';
 import type { CloudProjectRecord } from '../services/cloudProjects';
 import { MAX_TITLE_LENGTH } from '../services/cloudProjects';
+import type { ParsedAuthError } from '../firebase';
 
 export interface CloudConflictInfo {
   projectId: string;
@@ -44,6 +47,7 @@ interface CloudProjectsModalProps {
   isLoadingProjects: boolean;
   isSyncing: boolean;
   cloudError: string | null;
+  authErrorDetail?: ParsedAuthError | null;
   conflictInfo: CloudConflictInfo | null;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -89,6 +93,7 @@ export const CloudProjectsModal: React.FC<CloudProjectsModalProps> = ({
   isLoadingProjects,
   isSyncing,
   cloudError,
+  authErrorDetail = null,
   conflictInfo,
   onSignIn,
   onSignOut,
@@ -107,12 +112,14 @@ export const CloudProjectsModal: React.FC<CloudProjectsModalProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setTitleInput(currentProjectTitle);
       setRenamingId(null);
       setConfirmDeleteId(null);
+      setCopiedDomain(false);
     }
   }, [isOpen, currentProjectTitle]);
 
@@ -123,11 +130,22 @@ export const CloudProjectsModal: React.FC<CloudProjectsModalProps> = ({
     : null;
 
   const handleGoogleLogin = async () => {
+    if (isSigningIn) return;
     setIsSigningIn(true);
     try {
       await onSignIn();
     } finally {
       setIsSigningIn(false);
+    }
+  };
+
+  const handleCopyDomain = async (domain: string) => {
+    try {
+      await navigator.clipboard.writeText(domain);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2200);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -229,8 +247,63 @@ export const CloudProjectsModal: React.FC<CloudProjectsModalProps> = ({
               </div>
 
               {cloudError && (
-                <div className="max-w-md mx-auto p-3 rounded-xl bg-rose-950/40 border border-rose-800/50 text-xs text-rose-200">
-                  {cloudError}
+                <div className="max-w-lg mx-auto p-3.5 rounded-xl bg-rose-950/40 border border-rose-800/50 text-xs text-rose-200 text-left space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-semibold text-rose-100">{cloudError}</div>
+                      {authErrorDetail?.code && (
+                        <div className="text-[10px] font-mono text-rose-300/80">
+                          Kode: {authErrorDetail.code}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {authErrorDetail?.unauthorizedDomain && (
+                    <div className="p-2.5 rounded-lg bg-zinc-950/80 border border-zinc-800 space-y-2">
+                      <div className="text-[11px] text-zinc-300">
+                        Salin domain di bawah lalu tambahkan ke{' '}
+                        <span className="font-semibold text-white">
+                          Firebase Console → Authentication → Settings → Authorized domains
+                        </span>
+                        :
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-cyan-300 truncate">
+                          {authErrorDetail.unauthorizedDomain}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDomain(authErrorDetail.unauthorizedDomain!)}
+                          className="px-2.5 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedDomain ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>Tersalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Salin</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      {authErrorDetail.consoleAuthSettingsUrl && (
+                        <a
+                          href={authErrorDetail.consoleAuthSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-400 hover:text-cyan-300"
+                        >
+                          <span>Buka Pengaturan Authorized Domains di Firebase Console</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
