@@ -46,6 +46,7 @@ import {
   Globe,
 } from 'lucide-react';
 import {
+  AspectRatio,
   BgmTrack,
   BrollItem,
   CaptionItem,
@@ -63,6 +64,7 @@ import {
   SCRIPT_PRESET_CARDS,
 } from '../constants/libraryPresets';
 import { requestSmartCaptions, requestStoryboard } from '../services/aiDirector';
+import { StockBrollPanel, InsertedStockBrollPayload } from './StockBrollPanel';
 
 interface LeftLibraryPanelProps {
   videoClips: VideoClip[];
@@ -106,6 +108,8 @@ interface LeftLibraryPanelProps {
   onEditScript?: (item: ScriptItem) => void;
   onDeleteScript?: (id: string) => void;
   onDeleteClip: (id: string) => void;
+  aspectRatio?: AspectRatio;
+  onInsertStockBroll?: (payload: InsertedStockBrollPayload) => Promise<void> | void;
   onInsertLibraryItem: (payload: LibraryDragPayload, startSec?: number) => void;
   onLibraryDragStart?: (kind: LibraryDragPayload['kind']) => void;
   onLibraryDragEnd?: () => void;
@@ -198,12 +202,15 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onEditScript,
   onDeleteScript,
   onDeleteClip,
+  aspectRatio = '16:9',
+  onInsertStockBroll,
   onInsertLibraryItem,
   onLibraryDragStart,
   onLibraryDragEnd,
   onSeek,
 }) => {
   const [activeTab, setActiveTab] = useState<'media' | 'broll' | 'text' | 'script'>('media');
+  const [brollSubTab, setBrollSubTab] = useState<'stock' | 'motion'>('stock');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bgmInputRef = useRef<HTMLInputElement>(null);
 
@@ -702,77 +709,115 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
           </div>
         )}
 
-        {/* TAB 2: B-ROLL PRESET GRID (DIRECT VISUAL CARDS + DRAG & DROP) */}
+        {/* TAB 2: B-ROLL (STOK VIDEO/FOTO ONLINE + MOTION GRAPHIC PRESETS) */}
         {activeTab === 'broll' && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-zinc-200">Gaya Motion Graphic</span>
-              <span className="text-[10px] text-zinc-500">Seret ke timeline / +</span>
-            </div>
-
-            {/* 5 Ready-to-Use Draggable B-Roll Preset Cards */}
-            <div className="grid grid-cols-2 gap-2">
-              {BROLL_PRESET_CARDS.map((card) => {
-                const payload: LibraryDragPayload = {
-                  kind: 'broll',
-                  template: card.template,
-                };
-                return (
-                  <div
-                    key={card.template}
-                    draggable
-                    onDragStart={(e) => startLibraryDrag(e, payload)}
-                    onDragEnd={() => onLibraryDragEnd?.()}
-                    title={`Seret "${card.name}" ke timeline atau klik tombol + untuk sisipkan di ${currentTime.toFixed(1)}s`}
-                    className="relative p-2.5 rounded-xl bg-[#111318] hover:bg-[#191d26] border border-zinc-800/90 hover:border-cyan-400/70 transition-all cursor-grab active:cursor-grabbing group flex flex-col justify-between min-h-[96px]"
-                  >
-                    <div className="flex items-start justify-between gap-1 mb-1.5">
-                      <div className="w-7 h-7 rounded-lg bg-[#1a1d24] border border-zinc-800 flex items-center justify-center">
-                        {renderBrollIcon(card.template, card.accentColor)}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInsertLibraryItem(payload);
-                        }}
-                        className="w-6 h-6 rounded-md bg-zinc-800/90 hover:bg-cyan-400 text-zinc-300 hover:text-black flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                        title={`Tambah ${card.name} di ${currentTime.toFixed(1)}s`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-zinc-100 leading-tight mb-0.5">
-                        {card.name}
-                      </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2">
-                        {card.desc}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {/* 6th Grid Slot: Compact AI Auto-Generate Launcher */}
+            {/* Sub-tab Switcher: Stok B-Roll vs Motion Graphic */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0f1115] border border-zinc-800/90">
               <button
                 type="button"
-                onClick={onOpenDocumentaryBroll}
-                className="p-2.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-dashed border-amber-400/50 text-left transition-colors cursor-pointer flex flex-col justify-between min-h-[96px]"
+                onClick={() => setBrollSubTab('stock')}
+                className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  brollSubTab === 'stock'
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
               >
-                <div className="w-7 h-7 rounded-lg bg-amber-400/20 text-amber-300 flex items-center justify-center">
-                  <Wand2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-amber-300 leading-tight mb-0.5">
-                    Auto-Generate AI
-                  </div>
-                  <p className="text-[10px] text-amber-200/75 leading-snug line-clamp-2">
-                    Buat 3–5 klip otomatis dari naskah
-                  </p>
-                </div>
+                <Search className="w-3.5 h-3.5" />
+                <span>Stok B-Roll</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBrollSubTab('motion')}
+                className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  brollSubTab === 'motion'
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Motion Graphic</span>
               </button>
             </div>
+
+            {brollSubTab === 'stock' && onInsertStockBroll ? (
+              <StockBrollPanel
+                aspectRatio={aspectRatio}
+                currentTime={currentTime}
+                onInsertStockBroll={onInsertStockBroll}
+              />
+            ) : (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-200">Gaya Motion Graphic</span>
+                  <span className="text-[10px] text-zinc-500">Seret ke timeline / +</span>
+                </div>
+
+                {/* Ready-to-Use Draggable B-Roll Preset Cards */}
+                <div className="grid grid-cols-2 gap-2">
+                  {BROLL_PRESET_CARDS.map((card) => {
+                    const payload: LibraryDragPayload = {
+                      kind: 'broll',
+                      template: card.template,
+                    };
+                    return (
+                      <div
+                        key={card.template}
+                        draggable
+                        onDragStart={(e) => startLibraryDrag(e, payload)}
+                        onDragEnd={() => onLibraryDragEnd?.()}
+                        title={`Seret "${card.name}" ke timeline atau klik tombol + untuk sisipkan di ${currentTime.toFixed(1)}s`}
+                        className="relative p-2.5 rounded-xl bg-[#111318] hover:bg-[#191d26] border border-zinc-800/90 hover:border-cyan-400/70 transition-all cursor-grab active:cursor-grabbing group flex flex-col justify-between min-h-[96px]"
+                      >
+                        <div className="flex items-start justify-between gap-1 mb-1.5">
+                          <div className="w-7 h-7 rounded-lg bg-[#1a1d24] border border-zinc-800 flex items-center justify-center">
+                            {renderBrollIcon(card.template, card.accentColor)}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInsertLibraryItem(payload);
+                            }}
+                            className="w-6 h-6 rounded-md bg-zinc-800/90 hover:bg-cyan-400 text-zinc-300 hover:text-black flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                            title={`Tambah ${card.name} di ${currentTime.toFixed(1)}s`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div>
+                          <div className="text-xs font-bold text-zinc-100 leading-tight mb-0.5">
+                            {card.name}
+                          </div>
+                          <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2">
+                            {card.desc}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Compact AI Auto-Generate Launcher */}
+                  <button
+                    type="button"
+                    onClick={onOpenDocumentaryBroll}
+                    className="p-2.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-dashed border-amber-400/50 text-left transition-colors cursor-pointer flex flex-col justify-between min-h-[96px]"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-amber-400/20 text-amber-300 flex items-center justify-center">
+                      <Wand2 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-amber-300 leading-tight mb-0.5">
+                        Auto-Generate AI
+                      </div>
+                      <p className="text-[10px] text-amber-200/75 leading-snug line-clamp-2">
+                        Buat 3–5 klip otomatis dari naskah
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Active B-Roll List on Timeline */}
             <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">

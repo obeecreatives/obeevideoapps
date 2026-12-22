@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Header, WorkspaceLayoutMode } from './components/Header';
 import { VideoCanvas } from './components/VideoCanvas';
 import { LeftLibraryPanel } from './components/LeftLibraryPanel';
+import { InsertedStockBrollPayload } from './components/StockBrollPanel';
 import { Timeline, TimelineSelection } from './components/Timeline';
 import { InspectorPanel, TransitionPatch } from './components/InspectorPanel';
 import { ClipSpeedPatch } from './components/SpeedControlPanel';
@@ -1493,6 +1494,87 @@ export default function App() {
       }
     },
     [currentTime, duration, videoClips, projectTheme, commitTimelineHistory, handleUpdateVideoClips]
+  );
+
+  // Insert downloaded Stock B-Roll (Pexels / Pixabay / Wikimedia) directly onto the B-Roll timeline track
+  const handleInsertStockBroll = useCallback(
+    async ({ item, blob, fileName, placementMode }: InsertedStockBrollPayload) => {
+      const mediaId = `broll-stock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await saveMediaBlob(mediaId, blob, fileName);
+      const objectUrl = URL.createObjectURL(blob);
+
+      // Determine optimal clip duration (probe actual video length if available, capped cleanly to 2.5–6s)
+      let detectedVideoDur = item.durationSec || 0;
+      if (item.type === 'video' && (!detectedVideoDur || detectedVideoDur <= 0)) {
+        detectedVideoDur = await new Promise<number>((resolve) => {
+          const v = document.createElement('video');
+          v.preload = 'metadata';
+          v.muted = true;
+          v.src = objectUrl;
+          const done = (val: number) => {
+            v.onloadedmetadata = null;
+            v.onerror = null;
+            resolve(val);
+          };
+          v.onloadedmetadata = () =>
+            done(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 4.5);
+          v.onerror = () => done(4.5);
+          setTimeout(() => done(4.5), 2500);
+        });
+      }
+
+      const defaultDur = item.type === 'video' ? Math.max(2.2, Math.min(6, detectedVideoDur || 4.5)) : 4.0;
+      const safeStart = Number(
+        Math.max(0, Math.min(Math.max(0, duration - 1.5), currentTime)).toFixed(2)
+      );
+      const remainingDur = Math.max(1.5, duration - safeStart);
+      const clipDuration = Number(Math.max(1.5, Math.min(defaultDur, remainingDur)).toFixed(2));
+
+      const overlayLayout =
+        placementMode === 'overlay'
+          ? {
+              mode: 'overlay' as const,
+              position: 'top-right' as const,
+              scale: 0.54,
+              opacity: 1,
+            }
+          : {
+              mode: 'cutaway' as const,
+              position: 'center' as const,
+              scale: 0.72,
+              opacity: 1,
+            };
+
+      const newBroll: BrollItem = {
+        id: `stock-broll-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        mediaId,
+        mediaFileName: fileName,
+        title: (item.title || fileName).slice(0, 48),
+        type: item.type,
+        url: objectUrl,
+        startSec: safeStart,
+        duration: clipDuration,
+        category: item.source,
+        opacity: 1,
+        blendMode: 'source-over',
+        overlayLayout,
+        transitionIn: 'fade-flash',
+        transitionDuration: 0.36,
+      };
+
+      commitTimelineHistory();
+      setBrolls((prev) => [...prev, newBroll]);
+      setSelectedTimelineItem({ track: 'broll', id: newBroll.id });
+      const previewTime = Number(
+        Math.min(duration, safeStart + Math.min(0.8, clipDuration * 0.4)).toFixed(2)
+      );
+      setCurrentTime(previewTime);
+      setStatusMessage(
+        `Stok B-Roll "${newBroll.title}" (${placementMode === 'overlay' ? 'Overlay' : 'Penuh'}) dipasang di ${safeStart.toFixed(1)}s.`
+      );
+      setTimeout(() => setStatusMessage(''), 3800);
+    },
+    [currentTime, duration, commitTimelineHistory]
   );
 
   // Add Documentary B-Rolls (Raymond Chin-style motion graphics)
@@ -3607,6 +3689,8 @@ export default function App() {
             onEditScript={handleOpenEditScript}
             onDeleteScript={handleDeleteScript}
             onDeleteClip={handleDeleteClip}
+            aspectRatio={aspectRatio}
+            onInsertStockBroll={handleInsertStockBroll}
             onInsertLibraryItem={handleInsertLibraryItem}
             onLibraryDragStart={setActiveLibraryDragKind}
             onLibraryDragEnd={() => setActiveLibraryDragKind(null)}
@@ -3920,6 +4004,8 @@ export default function App() {
                 onEditScript={handleOpenEditScript}
                 onDeleteScript={handleDeleteScript}
                 onDeleteClip={handleDeleteClip}
+                aspectRatio={aspectRatio}
+                onInsertStockBroll={handleInsertStockBroll}
                 onInsertLibraryItem={handleInsertLibraryItem}
                 onLibraryDragStart={setActiveLibraryDragKind}
                 onLibraryDragEnd={() => setActiveLibraryDragKind(null)}

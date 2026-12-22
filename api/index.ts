@@ -1259,6 +1259,663 @@ Return ONLY valid JSON matching this exact shape:
   }
 });
 
+/* -------------------------------------------------------------------------- */
+/*  Stock B-Roll Search (Pexels, Pixabay, Wikimedia Commons) & Safe Proxy     */
+/* -------------------------------------------------------------------------- */
+
+interface StockMediaResult {
+  id: string;
+  source: 'pexels' | 'pixabay' | 'wikimedia';
+  type: 'video' | 'image';
+  title: string;
+  author: string;
+  authorUrl?: string;
+  pageUrl?: string;
+  previewImageUrl: string;
+  previewVideoUrl?: string;
+  downloadUrl: string;
+  width: number;
+  height: number;
+  durationSec?: number;
+  mimeType: string;
+}
+
+const ID_TO_EN_STOCK_DICTIONARY: Record<string, string> = {
+  kantor: 'office',
+  bisnis: 'business',
+  uang: 'money finance',
+  keuangan: 'finance',
+  saham: 'stock market chart',
+  kripto: 'cryptocurrency',
+  teknologi: 'technology',
+  komputer: 'computer',
+  laptop: 'laptop working',
+  ponsel: 'smartphone',
+  hp: 'smartphone',
+  kota: 'city skyline',
+  gedung: 'skyscraper building',
+  jalan: 'city street traffic',
+  mobil: 'car driving',
+  alam: 'nature landscape',
+  gunung: 'mountain',
+  pantai: 'beach ocean',
+  hutan: 'forest',
+  kopi: 'coffee cafe',
+  makanan: 'food cooking',
+  minuman: 'drink beverage',
+  orang: 'people',
+  tim: 'teamwork meeting',
+  rapat: 'business meeting',
+  kerja: 'working office',
+  bekerja: 'people working',
+  belajar: 'studying student',
+  sekolah: 'school classroom',
+  kesehatan: 'healthcare medical',
+  olahraga: 'fitness workout',
+  lari: 'running exercise',
+  musik: 'music studio',
+  kamera: 'camera filming',
+  pabrik: 'factory industry',
+  gudang: 'warehouse logistics',
+  pengiriman: 'delivery package',
+  belanja: 'shopping',
+  toko: 'retail store',
+  rumah: 'modern home interior',
+  dapur: 'kitchen cooking',
+  keluarga: 'happy family',
+  sukses: 'success celebration',
+  stres: 'stressed tired office',
+  waktu: 'clock timelapse',
+  malam: 'night city lights',
+  hujan: 'rain window',
+  awan: 'clouds sky',
+  api: 'fire flames',
+  air: 'water waves',
+  robot: 'robot ai futuristic',
+  data: 'data analytics screen',
+  grafik: 'business chart graph',
+};
+
+function translateIndonesianStockQuery(rawQuery: string): string {
+  const cleaned = rawQuery.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return 'business office';
+  const words = cleaned.toLowerCase().split(' ');
+  const mapped = words.map((w) => ID_TO_EN_STOCK_DICTIONARY[w] || w);
+  return mapped.join(' ');
+}
+
+const ALLOWED_STOCK_CDN_EXACT_HOSTS = new Set([
+  'images.pexels.com',
+  'videos.pexels.com',
+  'player.vimeo.com',
+  'vod-progressive.akamaized.net',
+  'pixabay.com',
+  'cdn.pixabay.com',
+  'upload.wikimedia.org',
+  'commons.wikimedia.org',
+]);
+
+const ALLOWED_STOCK_CDN_SUFFIXES = [
+  '.pexels.com',
+  '.pixabay.com',
+  '.wikimedia.org',
+  '.vimeocdn.com',
+];
+
+function isAllowedStockMediaUrl(rawUrl: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase();
+  // Block loopback, localhost, and raw IP addresses
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    host.includes(':')
+  ) {
+    return null;
+  }
+
+  if (ALLOWED_STOCK_CDN_EXACT_HOSTS.has(host)) {
+    return parsed;
+  }
+  if (ALLOWED_STOCK_CDN_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    return parsed;
+  }
+  return null;
+}
+
+function sanitizeDownloadFilename(rawName: string, fallbackExt: string): string {
+  const base = String(rawName || 'obee-broll')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, 64);
+  if (!base) return `obee-broll.${fallbackExt}`;
+  if (/\.(mp4|webm|mov|jpg|jpeg|png|webp)$/i.test(base)) return base;
+  return `${base}.${fallbackExt}`;
+}
+
+async function fetchPexelsStock(params: {
+  apiKey: string;
+  query: string;
+  type: 'all' | 'video' | 'image';
+  orientation: 'all' | 'landscape' | 'portrait' | 'square';
+  page: number;
+  perPage: number;
+}): Promise<StockMediaResult[]> {
+  const { apiKey, query, type, orientation, page, perPage } = params;
+  const results: StockMediaResult[] = [];
+  const headers = { Authorization: apiKey };
+  const orientParam = orientation !== 'all' ? `&orientation=${encodeURIComponent(orientation)}` : '';
+
+  const jobs: Promise<void>[] = [];
+
+  if (type === 'all' || type === 'video') {
+    jobs.push(
+      (async () => {
+        const count = type === 'all' ? Math.ceil(perPage / 2) : perPage;
+        const url = `https://api.pexels.com/videos/search?query=${encodeURIComponent(
+          query
+        )}&per_page=${count}&page=${page}${orientParam}`;
+        const resp = await fetch(url, { headers, signal: AbortSignal.timeout(9000) });
+        if (!resp.ok) return;
+        const json: any = await resp.json();
+        const videos = Array.isArray(json?.videos) ? json.videos : [];
+        for (const v of videos) {
+          const files: any[] = Array.isArray(v.video_files) ? v.video_files : [];
+          const mp4Files = files
+            .filter((f) => f?.link && String(f.file_type || '').includes('mp4'))
+            .sort((a, b) => (Number(a.width) || 0) - (Number(b.width) || 0));
+          // Pick optimal HD stream (720p-1080p, <=1920px wide) to keep download fast & browser memory light
+          const optimalHd =
+            mp4Files.find((f) => (Number(f.width) || 0) >= 960 && (Number(f.width) || 0) <= 1920) ||
+            mp4Files.find((f) => (Number(f.width) || 0) >= 640 && (Number(f.width) || 0) <= 1920) ||
+            mp4Files[mp4Files.length - 1] ||
+            files[0];
+          const previewStream =
+            mp4Files.find((f) => (Number(f.width) || 0) >= 480 && (Number(f.width) || 0) <= 960) ||
+            optimalHd;
+          if (!optimalHd?.link || !isAllowedStockMediaUrl(optimalHd.link)) continue;
+
+          const slugTitle = String(v.url || '')
+            .split('/video/')[1]
+            ?.replace(/-\d+\/?$/, '')
+            ?.replace(/-/g, ' ')
+            ?.trim();
+          results.push({
+            id: `pexels-vid-${v.id}`,
+            source: 'pexels',
+            type: 'video',
+            title: slugTitle ? slugTitle.slice(0, 42) : `${query} #${v.id}`,
+            author: v.user?.name || 'Pexels Creator',
+            authorUrl: v.user?.url,
+            pageUrl: v.url,
+            previewImageUrl: v.image || '',
+            previewVideoUrl: previewStream?.link || optimalHd.link,
+            downloadUrl: optimalHd.link,
+            width: Number(optimalHd.width) || Number(v.width) || 1280,
+            height: Number(optimalHd.height) || Number(v.height) || 720,
+            durationSec: Number(v.duration) || 6,
+            mimeType: 'video/mp4',
+          });
+        }
+      })()
+    );
+  }
+
+  if (type === 'all' || type === 'image') {
+    jobs.push(
+      (async () => {
+        const count = type === 'all' ? Math.floor(perPage / 2) : perPage;
+        const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(
+          query
+        )}&per_page=${count}&page=${page}${orientParam}`;
+        const resp = await fetch(url, { headers, signal: AbortSignal.timeout(9000) });
+        if (!resp.ok) return;
+        const json: any = await resp.json();
+        const photos = Array.isArray(json?.photos) ? json.photos : [];
+        for (const p of photos) {
+          const dl = p.src?.large2x || p.src?.large || p.src?.original;
+          if (!dl || !isAllowedStockMediaUrl(dl)) continue;
+          results.push({
+            id: `pexels-img-${p.id}`,
+            source: 'pexels',
+            type: 'image',
+            title: String(p.alt || `${query} #${p.id}`).slice(0, 46),
+            author: p.photographer || 'Pexels Photographer',
+            authorUrl: p.photographer_url,
+            pageUrl: p.url,
+            previewImageUrl: p.src?.medium || p.src?.large || dl,
+            downloadUrl: dl,
+            width: Number(p.width) || 1280,
+            height: Number(p.height) || 720,
+            mimeType: 'image/jpeg',
+          });
+        }
+      })()
+    );
+  }
+
+  await Promise.allSettled(jobs);
+  return results;
+}
+
+async function fetchPixabayStock(params: {
+  apiKey: string;
+  query: string;
+  type: 'all' | 'video' | 'image';
+  orientation: 'all' | 'landscape' | 'portrait' | 'square';
+  page: number;
+  perPage: number;
+}): Promise<StockMediaResult[]> {
+  const { apiKey, query, type, orientation, page, perPage } = params;
+  const results: StockMediaResult[] = [];
+  const jobs: Promise<void>[] = [];
+
+  if (type === 'all' || type === 'video') {
+    jobs.push(
+      (async () => {
+        const count = Math.max(3, type === 'all' ? Math.ceil(perPage / 2) : perPage);
+        const url = `https://pixabay.com/api/videos/?key=${encodeURIComponent(
+          apiKey
+        )}&q=${encodeURIComponent(query)}&per_page=${count}&page=${page}&safesearch=true`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(9000) });
+        if (!resp.ok) return;
+        const json: any = await resp.json();
+        const hits = Array.isArray(json?.hits) ? json.hits : [];
+        for (const h of hits) {
+          const med = h.videos?.medium;
+          const sm = h.videos?.small;
+          const lg = h.videos?.large;
+          const chosen = (med?.url ? med : null) || (lg?.url ? lg : null) || (sm?.url ? sm : null);
+          if (!chosen?.url || !isAllowedStockMediaUrl(chosen.url)) continue;
+          const thumb =
+            chosen.thumbnail ||
+            sm?.thumbnail ||
+            med?.thumbnail ||
+            `https://i.vimeocdn.com/video/${h.picture_id}_640x360.jpg`;
+          results.push({
+            id: `pixabay-vid-${h.id}`,
+            source: 'pixabay',
+            type: 'video',
+            title: String(h.tags || `${query} #${h.id}`).slice(0, 44),
+            author: h.user || 'Pixabay Creator',
+            pageUrl: h.pageURL,
+            previewImageUrl: thumb,
+            previewVideoUrl: sm?.url || chosen.url,
+            downloadUrl: chosen.url,
+            width: Number(chosen.width) || 1280,
+            height: Number(chosen.height) || 720,
+            durationSec: Number(h.duration) || 6,
+            mimeType: 'video/mp4',
+          });
+        }
+      })()
+    );
+  }
+
+  if (type === 'all' || type === 'image') {
+    jobs.push(
+      (async () => {
+        const count = Math.max(3, type === 'all' ? Math.floor(perPage / 2) : perPage);
+        const pbOrient =
+          orientation === 'landscape'
+            ? 'horizontal'
+            : orientation === 'portrait'
+            ? 'vertical'
+            : 'all';
+        const url = `https://pixabay.com/api/?key=${encodeURIComponent(
+          apiKey
+        )}&q=${encodeURIComponent(
+          query
+        )}&image_type=photo&orientation=${pbOrient}&per_page=${count}&page=${page}&safesearch=true`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(9000) });
+        if (!resp.ok) return;
+        const json: any = await resp.json();
+        const hits = Array.isArray(json?.hits) ? json.hits : [];
+        for (const h of hits) {
+          const dl = h.largeImageURL || h.webformatURL;
+          if (!dl || !isAllowedStockMediaUrl(dl)) continue;
+          results.push({
+            id: `pixabay-img-${h.id}`,
+            source: 'pixabay',
+            type: 'image',
+            title: String(h.tags || `${query} #${h.id}`).slice(0, 46),
+            author: h.user || 'Pixabay Artist',
+            pageUrl: h.pageURL,
+            previewImageUrl: h.webformatURL || dl,
+            downloadUrl: dl,
+            width: Number(h.imageWidth) || 1280,
+            height: Number(h.imageHeight) || 720,
+            mimeType: 'image/jpeg',
+          });
+        }
+      })()
+    );
+  }
+
+  await Promise.allSettled(jobs);
+  return results;
+}
+
+async function fetchWikimediaStock(params: {
+  query: string;
+  type: 'all' | 'video' | 'image';
+  orientation: 'all' | 'landscape' | 'portrait' | 'square';
+  page: number;
+  perPage: number;
+}): Promise<StockMediaResult[]> {
+  const { query, type, orientation, page, perPage } = params;
+  const offset = Math.max(0, (page - 1) * perPage);
+  const results: StockMediaResult[] = [];
+
+  const searchFileType =
+    type === 'video' ? `${query} filetype:video` : `${query} filetype:bitmap`;
+  const apiUrl =
+    `https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
+    `&gsrnamespace=6&gsrsearch=${encodeURIComponent(searchFileType)}` +
+    `&gsrlimit=${Math.min(20, perPage + 4)}&gsroffset=${offset}` +
+    `&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=960&format=json&origin=*`;
+
+  try {
+    const resp = await fetch(apiUrl, {
+      headers: { 'User-Agent': 'obeeMotion-Studio/1.0 (https://obeevideoapps.ai.studio)' },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!resp.ok) return [];
+    const json: any = await resp.json();
+    const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+
+    for (const pg of pages as any[]) {
+      const info = Array.isArray(pg?.imageinfo) ? pg.imageinfo[0] : null;
+      if (!info) continue;
+      const mime = String(info.mime || '').toLowerCase();
+      const isImg = mime.startsWith('image/') && !mime.includes('svg') && !mime.includes('tiff');
+      const isVid = mime === 'video/webm' || mime === 'video/mp4';
+
+      if (type === 'video' && !isVid) continue;
+      if (type === 'image' && !isImg) continue;
+      if (!isImg && !isVid) continue;
+
+      const width = Number(info.width) || 1280;
+      const height = Number(info.height) || 720;
+      if (orientation === 'landscape' && height > width) continue;
+      if (orientation === 'portrait' && width > height) continue;
+
+      const downloadUrl = isImg ? info.thumburl || info.url : info.url;
+      const previewImageUrl = info.thumburl || (isImg ? info.url : '');
+      if (!downloadUrl || !isAllowedStockMediaUrl(downloadUrl)) continue;
+
+      const rawTitle = String(pg.title || '')
+        .replace(/^File:/i, '')
+        .replace(/\.[^.]+$/, '')
+        .replace(/_/g, ' ')
+        .trim();
+      const rawAuthor = String(info.extmetadata?.Artist?.value || 'Wikimedia Commons')
+        .replace(/<[^>]+>/g, '')
+        .trim()
+        .slice(0, 36);
+
+      results.push({
+        id: `wikimedia-${pg.pageid}`,
+        source: 'wikimedia',
+        type: isVid ? 'video' : 'image',
+        title: (rawTitle || query).slice(0, 48),
+        author: rawAuthor || 'Wikimedia Commons',
+        pageUrl: info.descriptionurl,
+        previewImageUrl: previewImageUrl || downloadUrl,
+        previewVideoUrl: isVid ? downloadUrl : undefined,
+        downloadUrl,
+        width,
+        height,
+        durationSec: isVid ? 6 : undefined,
+        mimeType: mime,
+      });
+
+      if (results.length >= perPage) break;
+    }
+  } catch (err) {
+    console.warn('[stock/wikimedia] Search failed:', err);
+  }
+
+  return results;
+}
+
+app.get('/api/stock/search', async (req: Request, res: Response) => {
+  try {
+    const rawQuery = String(req.query.q || '').trim().slice(0, 120);
+    if (!rawQuery) {
+      return res.status(400).json({ error: 'Kata kunci pencarian tidak boleh kosong.' });
+    }
+
+    const typeRaw = String(req.query.type || 'all');
+    const type: 'all' | 'video' | 'image' =
+      typeRaw === 'video' || typeRaw === 'image' ? typeRaw : 'all';
+
+    const sourceRaw = String(req.query.source || 'all');
+    const source: 'all' | 'pexels' | 'pixabay' | 'wikimedia' =
+      sourceRaw === 'pexels' || sourceRaw === 'pixabay' || sourceRaw === 'wikimedia'
+        ? sourceRaw
+        : 'all';
+
+    const orientRaw = String(req.query.orientation || 'all');
+    const orientation: 'all' | 'landscape' | 'portrait' | 'square' =
+      orientRaw === 'landscape' || orientRaw === 'portrait' || orientRaw === 'square'
+        ? orientRaw
+        : 'all';
+
+    const page = Math.max(1, Math.min(20, parseInt(String(req.query.page || '1'), 10) || 1));
+    const perPage = Math.max(4, Math.min(24, parseInt(String(req.query.perPage || '12'), 10) || 12));
+
+    const pexelsKey = (process.env.PEXELS_API_KEY || '').trim();
+    const pixabayKey = (process.env.PIXABAY_API_KEY || '').trim();
+    const effectiveQuery = translateIndonesianStockQuery(rawQuery);
+
+    const providers = {
+      pexels: Boolean(pexelsKey),
+      pixabay: Boolean(pixabayKey),
+      wikimedia: true,
+    };
+
+    const tasks: Promise<StockMediaResult[]>[] = [];
+
+    if ((source === 'all' || source === 'pexels') && pexelsKey) {
+      tasks.push(
+        fetchPexelsStock({
+          apiKey: pexelsKey,
+          query: effectiveQuery,
+          type,
+          orientation,
+          page,
+          perPage: source === 'all' ? 8 : perPage,
+        })
+      );
+    }
+
+    if ((source === 'all' || source === 'pixabay') && pixabayKey) {
+      tasks.push(
+        fetchPixabayStock({
+          apiKey: pixabayKey,
+          query: effectiveQuery,
+          type,
+          orientation,
+          page,
+          perPage: source === 'all' ? 8 : perPage,
+        })
+      );
+    }
+
+    // Always include Wikimedia Commons when selected or as instant free zero-key fallback
+    if (source === 'wikimedia' || (source === 'all' && (!pexelsKey && !pixabayKey))) {
+      tasks.push(
+        fetchWikimediaStock({
+          query: effectiveQuery,
+          type,
+          orientation,
+          page,
+          perPage,
+        })
+      );
+    } else if (source === 'all') {
+      tasks.push(
+        fetchWikimediaStock({
+          query: effectiveQuery,
+          type,
+          orientation,
+          page,
+          perPage: 4,
+        })
+      );
+    }
+
+    const settled = await Promise.allSettled(tasks);
+    const merged: StockMediaResult[] = [];
+    for (const r of settled) {
+      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+        merged.push(...r.value);
+      }
+    }
+
+    // Deduplicate by id and interleave videos/images nicely
+    const seen = new Set<string>();
+    const items = merged.filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+
+    return res.json({
+      items,
+      query: rawQuery,
+      translatedQuery: effectiveQuery,
+      page,
+      providers,
+    });
+  } catch (err: any) {
+    console.error('Error in /api/stock/search:', err);
+    return res.status(500).json({
+      error: err?.message || 'Gagal mencari stok B-Roll saat ini.',
+    });
+  }
+});
+
+app.get('/api/stock/download', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const rawFilename = String(req.query.filename || 'obee-broll').trim();
+    const initialParsed = isAllowedStockMediaUrl(rawUrl);
+
+    if (!initialParsed) {
+      return res.status(400).json({
+        error: 'URL media tidak valid atau bukan dari sumber stok resmi yang diizinkan.',
+      });
+    }
+
+    // Manually validate every redirect hop against the strict HTTPS + CDN allowlist
+    let currentUrl = initialParsed.toString();
+    let upstreamResp: globalThis.Response | null = null;
+    for (let hop = 0; hop < 4; hop++) {
+      const resp = await fetch(currentUrl, {
+        redirect: 'manual',
+        headers: { 'User-Agent': 'obeeMotion-Studio/1.0' },
+        signal: AbortSignal.timeout(25_000),
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        if (!location) {
+          return res.status(502).json({ error: 'Redirect media tidak valid.' });
+        }
+        const resolvedNext = new URL(location, currentUrl).toString();
+        const checkedNext = isAllowedStockMediaUrl(resolvedNext);
+        if (!checkedNext) {
+          return res.status(403).json({
+            error: 'Redirect menuju domain eksternal di luar daftar stok resmi diblokir.',
+          });
+        }
+        currentUrl = checkedNext.toString();
+        continue;
+      }
+
+      upstreamResp = resp;
+      break;
+    }
+
+    if (!upstreamResp || !upstreamResp.ok || !upstreamResp.body) {
+      return res.status(502).json({
+        error: `Gagal mengunduh file media dari server stok (HTTP ${upstreamResp?.status || 502}).`,
+      });
+    }
+
+    const contentType = (upstreamResp.headers.get('content-type') || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (!contentType.startsWith('video/') && !contentType.startsWith('image/')) {
+      return res.status(415).json({
+        error: 'Tipe file dari sumber stok bukan video atau gambar yang didukung.',
+      });
+    }
+
+    const MAX_STOCK_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+    const declaredLen = parseInt(upstreamResp.headers.get('content-length') || '0', 10);
+    if (declaredLen > MAX_STOCK_BYTES) {
+      return res.status(413).json({
+        error: 'Ukuran file stok melebihi batas 50 MB. Pilih klip yang lebih ringkas.',
+      });
+    }
+
+    const reader = upstreamResp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_STOCK_BYTES) {
+          await reader.cancel().catch(() => {});
+          return res.status(413).json({
+            error: 'Ukuran file stok melebihi batas 50 MB.',
+          });
+        }
+        chunks.push(value);
+      }
+    }
+
+    const ext = contentType.includes('mp4')
+      ? 'mp4'
+      : contentType.includes('webm')
+      ? 'webm'
+      : contentType.includes('png')
+      ? 'png'
+      : contentType.includes('webp')
+      ? 'webp'
+      : 'jpg';
+    const safeFilename = sanitizeDownloadFilename(rawFilename, ext);
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(totalBytes));
+    res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.send(Buffer.concat(chunks.map((c) => Buffer.from(c))));
+  } catch (err: any) {
+    console.error('Error in /api/stock/download:', err);
+    return res.status(500).json({
+      error: err?.message || 'Gagal mengunduh media B-Roll.',
+    });
+  }
+});
+
 // Helper for intelligent fallback actions based on user commands
 function generateFallbackActions(command: string, duration: number) {
   const lower = command.toLowerCase();
