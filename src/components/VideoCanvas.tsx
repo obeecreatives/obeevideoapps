@@ -50,8 +50,10 @@ import {
   LayoutPanelTop,
   PanelRight,
   RotateCw,
+  Shield,
 } from 'lucide-react';
 import { WorkspaceLayoutMode } from './Header';
+import { MARKETEAM_SAFE_ZONE_9_16 } from '../lib/marketeamBridge';
 import {
   clipSourceToTimelineTime,
   getClipInstantSpeedAt,
@@ -118,6 +120,8 @@ interface VideoCanvasProps {
   canvasRefOut?: React.RefObject<HTMLCanvasElement | null>;
   videoRefOut?: React.RefObject<HTMLVideoElement | null>;
   audioRefOut?: React.RefObject<HTMLAudioElement | null>;
+  showSafeZone916?: boolean;
+  onToggleSafeZone916?: () => void;
 }
 
 export const VideoCanvas: React.FC<VideoCanvasProps> = ({
@@ -156,6 +160,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   canvasRefOut,
   videoRefOut,
   audioRefOut,
+  showSafeZone916,
+  onToggleSafeZone916,
 }) => {
   const localCanvasRef = useRef<HTMLCanvasElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -163,6 +169,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const bgmAudioRef = useRef<HTMLAudioElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [localSafeZone916, setLocalSafeZone916] = useState(false);
+  const isSafeZone916Active =
+    typeof showSafeZone916 === 'boolean' ? showSafeZone916 : localSafeZone916;
+  const handleToggleSafeZone = () => {
+    if (onToggleSafeZone916) {
+      onToggleSafeZone916();
+    } else {
+      setLocalSafeZone916((prev) => !prev);
+    }
+  };
 
   const canvasRef = canvasRefOut || localCanvasRef;
   const videoRef = videoRefOut || localVideoRef;
@@ -2880,6 +2896,63 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             onClick={onTogglePlay}
           />
 
+          {/* Optional MARKETEAM 9:16 Safe-Zone Guide Overlay (pointer-events-none, default OFF, never exported) */}
+          {isSafeZone916Active && !isExporting && aspectRatio === '9:16' && (
+            <div
+              className="absolute inset-0 pointer-events-none z-[5] select-none overflow-hidden"
+              aria-hidden="true"
+            >
+              {/* Top Hazard Zone (13.5%) */}
+              <div
+                className="absolute left-0 right-0 top-0 bg-rose-500/12 border-b border-dashed border-rose-400/65 flex items-end justify-center pb-0.5"
+                style={{ height: `${MARKETEAM_SAFE_ZONE_9_16.topHazardPct}%` }}
+              >
+                <span className="text-[8px] font-mono font-semibold tracking-wide text-rose-200/90 bg-black/55 px-1 rounded">
+                  ATAS {MARKETEAM_SAFE_ZONE_9_16.topHazardPct}%
+                </span>
+              </div>
+
+              {/* Bottom Hazard Zone (24.0%) */}
+              <div
+                className="absolute left-0 right-0 bottom-0 bg-rose-500/14 border-t border-dashed border-rose-400/65 flex items-start justify-center pt-0.5"
+                style={{ height: `${MARKETEAM_SAFE_ZONE_9_16.bottomHazardPct}%` }}
+              >
+                <span className="text-[8px] font-mono font-semibold tracking-wide text-rose-200/90 bg-black/55 px-1 rounded">
+                  CAPTION &amp; UI BAWAH {MARKETEAM_SAFE_ZONE_9_16.bottomHazardPct}%
+                </span>
+              </div>
+
+              {/* Right Hazard Zone (16.5%) */}
+              <div
+                className="absolute right-0 bg-amber-500/12 border-l border-dashed border-amber-400/65 flex items-center justify-center"
+                style={{
+                  width: `${MARKETEAM_SAFE_ZONE_9_16.rightHazardPct}%`,
+                  top: `${MARKETEAM_SAFE_ZONE_9_16.topHazardPct}%`,
+                  bottom: `${MARKETEAM_SAFE_ZONE_9_16.bottomHazardPct}%`,
+                }}
+              >
+                <span className="text-[8px] font-mono font-semibold text-amber-200/90 bg-black/55 px-1 rounded -rotate-90 whitespace-nowrap">
+                  IKON {MARKETEAM_SAFE_ZONE_9_16.rightHazardPct}%
+                </span>
+              </div>
+
+              {/* Safe Text Box (top 22.0%, bottom 25.5%, left 8.0%, right 16.5%) */}
+              <div
+                className="absolute border border-dashed border-emerald-400/80 bg-emerald-400/[0.04] rounded-sm"
+                style={{
+                  top: `${MARKETEAM_SAFE_ZONE_9_16.safeBox.topPct}%`,
+                  bottom: `${MARKETEAM_SAFE_ZONE_9_16.safeBox.bottomPct}%`,
+                  left: `${MARKETEAM_SAFE_ZONE_9_16.safeBox.leftPct}%`,
+                  right: `${MARKETEAM_SAFE_ZONE_9_16.safeBox.rightPct}%`,
+                }}
+              >
+                <span className="absolute top-1 left-1 text-[8px] font-mono font-bold tracking-wide text-emerald-300 bg-black/65 px-1 py-0.5 rounded">
+                  SAFE-ZONE TEKS
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Discreet Center Play Overlay only when paused */}
           {!isPlaying && (
             <button
@@ -2970,6 +3043,27 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               </span>
             </button>
           )}
+
+          {/* Lightweight 9:16 Safe-Zone Guide Toggle (default OFF) */}
+          <button
+            type="button"
+            onClick={handleToggleSafeZone}
+            className={`px-1.5 py-1 rounded-md border text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+              isSafeZone916Active
+                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                : 'bg-[#0e1014] hover:bg-zinc-800 border-zinc-700/80 text-zinc-400 hover:text-zinc-200'
+            }`}
+            title={
+              aspectRatio === '9:16'
+                ? isSafeZone916Active
+                  ? 'Matikan panduan Safe-Zone 9:16 MARKETEAM'
+                  : 'Tampilkan panduan Safe-Zone 9:16 Reels/TikTok (tidak ikut terekspor)'
+                : 'Panduan Safe-Zone 9:16 (aktif terlihat saat rasio 9:16 dipilih)'
+            }
+          >
+            <Shield className="w-3 h-3 shrink-0" />
+            <span className="hidden sm:inline">Safe-Zone 9:16</span>
+          </button>
 
           {onSelectAspectRatio && (
             <select

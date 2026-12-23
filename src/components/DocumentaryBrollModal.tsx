@@ -92,6 +92,7 @@ interface DocumentaryBrollModalProps {
   projectTheme?: ProjectThemePreset;
   editingBroll?: BrollItem | null;
   initialTranscript?: string;
+  initialAccentColor?: string;
   onAddBrolls: (items: BrollItem[], replaceExisting: boolean, summary?: string) => void;
   onUpdateBroll?: (updated: BrollItem) => void;
 }
@@ -358,6 +359,7 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
   projectTheme = 'viral-retention',
   editingBroll = null,
   initialTranscript = '',
+  initialAccentColor = '',
   onAddBrolls,
   onUpdateBroll,
 }) => {
@@ -761,8 +763,11 @@ export const DocumentaryBrollModal: React.FC<DocumentaryBrollModalProps> = ({
         setTopicOrScript(initialTranscript.trim());
         setActiveTab('ai');
       }
+      if (initialAccentColor && /^#[0-9a-fA-F]{6}$/.test(initialAccentColor.trim())) {
+        setAccentColor(initialAccentColor.trim());
+      }
     }
-  }, [isOpen, editingBroll, currentTime, initialTranscript]);
+  }, [isOpen, editingBroll, currentTime, initialTranscript, initialAccentColor]);
 
   // Load image element for documentary live preview canvas
   useEffect(() => {

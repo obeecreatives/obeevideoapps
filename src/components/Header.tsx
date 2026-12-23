@@ -20,6 +20,7 @@ import {
   Cloud,
   AlertTriangle,
   FolderOpen,
+  FileJson,
 } from 'lucide-react';
 import { AspectRatio, SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
@@ -55,6 +56,7 @@ interface HeaderProps {
   cloudSyncStatus?: 'idle' | 'syncing' | 'synced' | 'conflict' | 'error';
   activeCloudProjectTitle?: string | null;
   onOpenCloudProjects?: () => void;
+  onImportMarketeamJson?: (file: File) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -85,8 +87,10 @@ export const Header: React.FC<HeaderProps> = ({
   cloudSyncStatus = 'idle',
   activeCloudProjectTitle = null,
   onOpenCloudProjects,
+  onImportMarketeamJson,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const marketeamInputRef = useRef<HTMLInputElement>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
 
@@ -167,13 +171,27 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* Hidden file input for mobile menu */}
+        {/* Hidden file inputs */}
         <input
           ref={fileInputRef}
           type="file"
           accept="video/*"
           multiple
           onChange={handleFileChange}
+          className="hidden"
+        />
+        <input
+          ref={marketeamInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file && onImportMarketeamJson) {
+              setIsMobileMenuOpen(false);
+              onImportMarketeamJson(file);
+            }
+          }}
           className="hidden"
         />
 
@@ -230,6 +248,17 @@ export const Header: React.FC<HeaderProps> = ({
             >
               B-Roll Pro
             </button>
+            {onImportMarketeamJson && (
+              <button
+                type="button"
+                onClick={() => marketeamInputRef.current?.click()}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/35 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Impor file antrean naskah MARKETEAM (.json) tanpa menimpa proyek aktif"
+              >
+                <FileJson className="w-3 h-3 shrink-0" />
+                <span>MARKETEAM (.json)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenGuide}
@@ -489,6 +518,22 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </div>
               </button>
+
+              {onImportMarketeamJson && (
+                <button
+                  type="button"
+                  onClick={() => marketeamInputRef.current?.click()}
+                  className="col-span-2 flex items-center gap-2.5 p-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-cyan-500/40 text-xs text-cyan-200 font-semibold transition-colors cursor-pointer"
+                >
+                  <FileJson className="w-5 h-5 text-cyan-400 shrink-0" />
+                  <div className="text-left flex-1">
+                    <div>Impor MARKETEAM (.json)</div>
+                    <div className="text-[10px] text-zinc-400 font-normal">
+                      Muat paket naskah &amp; antrean konten dari MARKETEAM
+                    </div>
+                  </div>
+                </button>
+              )}
 
               <button
                 type="button"

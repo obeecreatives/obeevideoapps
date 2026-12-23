@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Sparkles,
@@ -30,6 +30,8 @@ interface ExplainerGeneratorModalProps {
   onClose: () => void;
   currentAspectRatio: AspectRatio;
   activeExplainer: ExplainerProject | null;
+  initialPrompt?: string;
+  initialAspectRatio?: AspectRatio;
   onApplyExplainer: (
     explainer: ExplainerProject,
     options: {
@@ -105,6 +107,8 @@ export const ExplainerGeneratorModal: React.FC<ExplainerGeneratorModalProps> = (
   onClose,
   currentAspectRatio,
   activeExplainer,
+  initialPrompt,
+  initialAspectRatio,
   onApplyExplainer,
   onUpdateExplainer,
 }) => {
@@ -125,6 +129,18 @@ export const ExplainerGeneratorModal: React.FC<ExplainerGeneratorModalProps> = (
   const [progressStage, setProgressStage] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isRegeneratingVoice, setIsRegeneratingVoice] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialPrompt && initialPrompt.trim().length > 0) {
+      setPrompt(initialPrompt.trim());
+      setModeTab('create');
+      setErrorMsg(null);
+    }
+    if (initialAspectRatio) {
+      setAspectRatio(initialAspectRatio);
+    }
+  }, [isOpen, initialPrompt, initialAspectRatio]);
 
   if (!isOpen) return null;
 

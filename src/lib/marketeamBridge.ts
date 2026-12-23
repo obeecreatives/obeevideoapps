@@ -1,0 +1,531 @@
+import { AspectRatio, CaptionItem, ScriptItem, ScriptPhase } from '../types/editor';
+
+export interface MarketeamPayload {
+  id?: string;
+  brand: string;
+  title: string;
+  script: string;
+  tagline?: string;
+  cta?: string;
+  channel?: string;
+  contentType?: string;
+  status?: string;
+  scheduledFor?: string;
+  scheduledTime?: string;
+  brandColor?: string;
+  sourceMode?: 'deeplink' | 'json';
+}
+
+export interface MarketeamSessionState {
+  items: MarketeamPayload[];
+  activeIndex: number;
+}
+
+/**
+ * Exact 9:16 Reels/TikTok Safe-Zone metrics synchronized with MARKETEAM.
+ */
+export const MARKETEAM_SAFE_ZONE_9_16 = {
+  topHazardPct: 13.5,
+  bottomHazardPct: 24.0,
+  rightHazardPct: 16.5,
+  safeBox: {
+    topPct: 22.0,
+    bottomPct: 25.5,
+    leftPct: 8.0,
+    rightPct: 16.5,
+  },
+} as const;
+
+const SESSION_STORAGE_KEY = 'obeemotion_marketeam_bridge_v1';
+const MAX_JSON_FILE_BYTES = 5 * 1024 * 1024; // 5 MB safety cap
+
+function sanitizeText(raw: unknown, maxLen: number, preserveNewlines = false): string {
+  if (raw === null || raw === undefined) return '';
+  const str = String(raw);
+  const cleaned = preserveNewlines
+    ? str.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    : str.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ');
+  return cleaned.trim().slice(0, maxLen);
+}
+
+export function sanitizeHexColor(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(withHash)) {
+    return withHash.toUpperCase();
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(withHash)) {
+    const [, r, g, b] = withHash;
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return undefined;
+}
+
+function getOwnString(obj: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined && obj[key] !== null) {
+      return obj[key];
+    }
+  }
+  return undefined;
+}
+
+export function normalizeMarketeamRecord(
+  raw: unknown,
+  sourceMode: 'deeplink' | 'json'
+): MarketeamPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+
+  const brand = sanitizeText(getOwnString(rec, ['brand', 'brandName', 'brand_name']), 120);
+  const title = sanitizeText(getOwnString(rec, ['title', 'judul', 'headline', 'topic']), 220);
+  const script = sanitizeText(
+    getOwnString(rec, ['script', 'naskah', 'caption', 'body', 'content']),
+    12_000,
+    true
+  );
+  const tagline = sanitizeText(getOwnString(rec, ['tagline', 'usp']), 240);
+  const cta = sanitizeText(getOwnString(rec, ['cta', 'callToAction', 'call_to_action']), 320);
+  const channel = sanitizeText(getOwnString(rec, ['channel', 'platform']), 80);
+  const contentType = sanitizeText(
+    getOwnString(rec, ['contentType', 'content_type', 'format', 'type']),
+    80
+  );
+  const status = sanitizeText(getOwnString(rec, ['status']), 60);
+  const scheduledFor = sanitizeText(
+    getOwnString(rec, ['scheduledFor', 'scheduled_for', 'date']),
+    60
+  );
+  const scheduledTime = sanitizeText(
+    getOwnString(rec, ['scheduledTime', 'scheduled_time', 'time']),
+    40
+  );
+  const brandColor = sanitizeHexColor(
+    getOwnString(rec, ['brandColor', 'brand_color', 'accentColor', 'accent_color'])
+  );
+  const id = sanitizeText(getOwnString(rec, ['id']), 120) || undefined;
+
+  if (!title && !script && !brand) {
+    return null;
+  }
+
+  return {
+    id,
+    brand: brand || 'MARKETEAM',
+    title: title || 'Konten Tanpa Judul',
+    script,
+    tagline: tagline || undefined,
+    cta: cta || undefined,
+    channel: channel || undefined,
+    contentType: contentType || undefined,
+    status: status || undefined,
+    scheduledFor: scheduledFor || undefined,
+    scheduledTime: scheduledTime || undefined,
+    brandColor,
+    sourceMode,
+  };
+}
+
+/**
+ * Parse `?source=marketeam` (or MARKETEAM script/title params) from window.location.search.
+ */
+export function parseMarketeamDeepLink(search: string): MarketeamPayload | null {
+  if (!search || search.length <= 1) return null;
+  try {
+    const params = new URLSearchParams(search);
+    const source = (params.get('source') || '').trim().toLowerCase();
+    const rawScript = params.get('script') || '';
+    const rawTitle = params.get('title') || '';
+    const rawBrand = params.get('brand') || '';
+    const rawTagline = params.get('tagline') || '';
+    const rawCta = params.get('cta') || '';
+    const rawChannel = params.get('channel') || '';
+    const rawContentType = params.get('contentType') || params.get('content_type') || '';
+    const rawBrandColor = params.get('brandColor') || params.get('brand_color') || '';
+
+    const isMarketeamSource = source === 'marketeam';
+    const hasMarketeamFields = Boolean(rawScript.trim() || rawTitle.trim());
+
+    if (!isMarketeamSource && !hasMarketeamFields) {
+      return null;
+    }
+
+    return normalizeMarketeamRecord(
+      {
+        brand: rawBrand,
+        title: rawTitle,
+        script: rawScript,
+        tagline: rawTagline,
+        cta: rawCta,
+        channel: rawChannel,
+        contentType: rawContentType,
+        brandColor: rawBrandColor,
+      },
+      'deeplink'
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function clearMarketeamUrlQuery(): void {
+  try {
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  } catch {
+    // Ignore history API restrictions in embedded frames
+  }
+}
+
+export function saveMarketeamSession(state: MarketeamSessionState | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (!state || state.items.length === 0) {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function loadMarketeamSession(): MarketeamSessionState | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return null;
+    const items = parsed.items
+      .map((entry: unknown) => normalizeMarketeamRecord(entry, 'json'))
+      .filter((item: MarketeamPayload | null): item is MarketeamPayload => Boolean(item));
+    if (items.length === 0) return null;
+    const activeIndex =
+      typeof parsed.activeIndex === 'number' &&
+      parsed.activeIndex >= 0 &&
+      parsed.activeIndex < items.length
+        ? parsed.activeIndex
+        : 0;
+    return { items, activeIndex };
+  } catch {
+    return null;
+  }
+}
+
+export function clearMarketeamSession(): void {
+  saveMarketeamSession(null);
+}
+
+/**
+ * Parse uploaded `marketeam-video-studio-queue-*.json` (supports Array, Single Object, or `{ items/queue/data: [...] }`).
+ */
+export async function parseMarketeamJsonFile(
+  file: File
+): Promise<{ items: MarketeamPayload[]; error?: string }> {
+  if (!file) {
+    return { items: [], error: 'File tidak ditemukan.' };
+  }
+  if (file.size > MAX_JSON_FILE_BYTES) {
+    return { items: [], error: 'Ukuran file JSON terlalu besar (maksimal 5 MB).' };
+  }
+
+  let parsed: unknown;
+  try {
+    const text = await file.text();
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      items: [],
+      error: 'Format JSON tidak valid. Pastikan memilih file ekspor .json dari MARKETEAM.',
+    };
+  }
+
+  let rawList: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.items)) {
+      rawList = obj.items;
+    } else if (Array.isArray(obj.queue)) {
+      rawList = obj.queue;
+    } else if (Array.isArray(obj.data)) {
+      rawList = obj.data;
+    } else {
+      rawList = [obj];
+    }
+  }
+
+  const normalized = rawList
+    .slice(0, 100)
+    .map((entry) => normalizeMarketeamRecord(entry, 'json'))
+    .filter((item): item is MarketeamPayload => Boolean(item));
+
+  if (normalized.length === 0) {
+    return {
+      items: [],
+      error:
+        'Tidak ditemukan item naskah valid di file JSON ini. Pastikan terdapat minimal field title, script, atau brand.',
+    };
+  }
+
+  return { items: normalized };
+}
+
+export function buildMarketeamProjectTitle(item: MarketeamPayload): string {
+  const brand = item.brand.trim();
+  const title = item.title.trim();
+  if (brand && title && title.toLowerCase() !== 'konten tanpa judul') {
+    return `${brand} - ${title}`.slice(0, 100);
+  }
+  return (title || brand || 'Proyek MARKETEAM').slice(0, 100);
+}
+
+export function inferAspectRatioFromMarketeam(item: MarketeamPayload): AspectRatio {
+  const combined = `${item.channel || ''} ${item.contentType || ''}`.toLowerCase();
+  if (
+    combined.includes('reels') ||
+    combined.includes('tiktok') ||
+    combined.includes('shorts') ||
+    combined.includes('story') ||
+    combined.includes('stories') ||
+    combined.includes('9:16') ||
+    combined.includes('vertikal') ||
+    combined.includes('vertical')
+  ) {
+    return '9:16';
+  }
+  if (combined.includes('carousel') || combined.includes('4:5')) {
+    return '4:5';
+  }
+  if (combined.includes('1:1') || combined.includes('square')) {
+    return '1:1';
+  }
+  if (combined.includes('instagram')) {
+    return '9:16';
+  }
+  return '16:9';
+}
+
+export function buildMarketeamExplainerPrompt(item: MarketeamPayload): string {
+  const lines: string[] = [];
+  if (item.brand) lines.push(`Brand: ${item.brand}`);
+  if (item.tagline) lines.push(`Tagline / USP: ${item.tagline}`);
+  if (item.channel || item.contentType) {
+    lines.push(
+      `Format: ${[item.channel, item.contentType].filter(Boolean).join(' · ')}`
+    );
+  }
+  if (item.title) lines.push(`Judul Konten: ${item.title}`);
+  if (item.script) {
+    lines.push('');
+    lines.push('Naskah Video:');
+    lines.push(item.script);
+  }
+  if (item.cta) {
+    lines.push('');
+    lines.push(`Call to Action (CTA): ${item.cta}`);
+  }
+  return lines.join('\n').trim();
+}
+
+export function buildMarketeamBrollInput(item: MarketeamPayload): string {
+  const parts: string[] = [];
+  if (item.title) {
+    parts.push(item.brand ? `[${item.brand}] ${item.title}` : item.title);
+  }
+  if (item.script) {
+    parts.push(item.script);
+  }
+  if (item.cta) {
+    parts.push(`CTA: ${item.cta}`);
+  }
+  return parts.join('\n\n').trim();
+}
+
+interface ParsedSegment {
+  label: string;
+  phase: ScriptPhase;
+  text: string;
+  color: string;
+  visualCue: string;
+  audioCue: string;
+}
+
+function estimateSegmentDuration(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  // ~2.5 words/sec for crisp Reels/TikTok pacing, bounded between 2.6s and 8.5s
+  return Number(Math.max(2.6, Math.min(8.5, words / 2.5 + 0.8)).toFixed(2));
+}
+
+function pickHighlightWord(text: string): string | undefined {
+  const words = text
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4);
+  if (words.length === 0) return undefined;
+  return words.sort((a, b) => b.length - a.length)[0];
+}
+
+/**
+ * Splits MARKETEAM `script` and `cta` into sequential HOOK / BODY / CTA timeline clips.
+ */
+export function buildMarketeamTimelineClips(item: MarketeamPayload): {
+  scripts: ScriptItem[];
+  captions: CaptionItem[];
+  totalDuration: number;
+} {
+  const brandAccent = item.brandColor || '#FACC15';
+  const rawScript = (item.script || '').trim();
+  const rawCta = (item.cta || '').trim();
+
+  // Split by non-empty paragraphs first; if single paragraph, split by sentences
+  let chunks = rawScript
+    .split(/\n{2,}|\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (chunks.length <= 1 && rawScript.length > 0) {
+    const sentences = rawScript
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sentences.length >= 2) {
+      chunks = sentences;
+    }
+  }
+
+  const segments: ParsedSegment[] = [];
+
+  if (chunks.length === 0) {
+    segments.push({
+      label: '[Script: HOOK]',
+      phase: 'hook',
+      text: item.title || 'Hook Pembuka',
+      color: '#F59E0B',
+      visualCue: 'Opening hook close-up & judul besar di area aman 9:16',
+      audioCue: 'Riser + Whoosh pembuka',
+    });
+  } else if (chunks.length === 1) {
+    segments.push({
+      label: '[Script: HOOK]',
+      phase: 'hook',
+      text: chunks[0],
+      color: '#F59E0B',
+      visualCue: 'Opening hook kuat 3 detik pertama',
+      audioCue: 'Whoosh / Pop penegas',
+    });
+  } else {
+    const cleanLead = (s: string) =>
+      s.replace(/^(hook|pembuka|intro|body|isi|poin\s*\d*|cta|penutup)\s*[:\-–]\s*/i, '').trim() ||
+      s;
+
+    // First chunk = HOOK
+    segments.push({
+      label: '[Script: HOOK]',
+      phase: 'hook',
+      text: cleanLead(chunks[0]),
+      color: '#F59E0B',
+      visualCue: 'Visual hook dinamis di 3 detik pertama',
+      audioCue: 'Whoosh pembuka + beat masuk',
+    });
+
+    // Determine if last chunk is already a CTA when item.cta is absent
+    let bodyChunks = chunks.slice(1);
+    let inlineCta: string | null = null;
+    if (!rawCta && bodyChunks.length >= 2) {
+      const last = bodyChunks[bodyChunks.length - 1];
+      if (/^(cta|penutup|ajakan)\s*[:\-–]/i.test(last) || /komen|follow|klik|link|dm|simpan|share/i.test(last)) {
+        inlineCta = cleanLead(last);
+        bodyChunks = bodyChunks.slice(0, -1);
+      }
+    }
+
+    // Group very long lists into max 4 readable BODY segments so timeline stays crisp
+    const groupedBody: string[] = [];
+    if (bodyChunks.length <= 4) {
+      bodyChunks.forEach((c) => groupedBody.push(cleanLead(c)));
+    } else {
+      const groupSize = Math.ceil(bodyChunks.length / 4);
+      for (let i = 0; i < bodyChunks.length; i += groupSize) {
+        groupedBody.push(bodyChunks.slice(i, i + groupSize).map(cleanLead).join(' '));
+      }
+    }
+
+    groupedBody.forEach((bodyText, idx) => {
+      segments.push({
+        label: groupedBody.length > 1 ? `[Script: BODY ${idx + 1}]` : '[Script: BODY]',
+        phase: idx === 0 ? 'problem' : 'data',
+        text: bodyText,
+        color: '#38BDF8',
+        visualCue: 'B-Roll pendukung / motion graphic di area aman',
+        audioCue: 'Narasi jelas + BGM ducking',
+      });
+    });
+
+    if (inlineCta) {
+      segments.push({
+        label: '[Script: CTA]',
+        phase: 'cta',
+        text: inlineCta,
+        color: '#22C55E',
+        visualCue: 'Tampilkan tombol / ajakan CTA mencolok',
+        audioCue: 'Pop / Bell CTA',
+      });
+    }
+  }
+
+  // Always append explicit CTA clip if item.cta is provided
+  if (rawCta) {
+    segments.push({
+      label: '[Script: CTA]',
+      phase: 'cta',
+      text: rawCta,
+      color: '#22C55E',
+      visualCue: `Tampilkan CTA "${rawCta.slice(0, 42)}" + identitas ${item.brand}`,
+      audioCue: 'Pop / Ding penutup',
+    });
+  }
+
+  const stamp = Date.now();
+  let cursor = 0;
+  const scripts: ScriptItem[] = [];
+  const captions: CaptionItem[] = [];
+
+  segments.forEach((seg, idx) => {
+    const dur = estimateSegmentDuration(seg.text);
+    const startSec = Number(cursor.toFixed(2));
+    const endSec = Number((cursor + dur).toFixed(2));
+    cursor = endSec;
+
+    scripts.push({
+      id: `mt-script-${stamp}-${idx}`,
+      title: seg.label,
+      phase: seg.phase,
+      narration: seg.text,
+      visualCue: seg.visualCue,
+      audioCue: seg.audioCue,
+      startSec,
+      endSec,
+      color: seg.color,
+    });
+
+    captions.push({
+      id: `mt-cap-${stamp}-${idx}`,
+      text: `${seg.label} ${seg.text}`.slice(0, 140),
+      startSec,
+      endSec,
+      style: seg.phase === 'cta' ? 'neon-glow' : 'alex-hormozi',
+      color: seg.phase === 'hook' ? '#FACC15' : seg.phase === 'cta' ? '#4ADE80' : brandAccent,
+      highlightWord: pickHighlightWord(seg.text),
+    });
+  });
+
+  const totalDuration = Number(Math.max(15, Math.ceil(cursor + 1)).toFixed(2));
+
+  return { scripts, captions, totalDuration };
+}

@@ -17,6 +17,7 @@ import {
   HardDrive,
   AlertTriangle,
   Sparkles,
+  FileJson,
 } from 'lucide-react';
 import { SampleProject } from '../types/editor';
 import { SAMPLE_PROJECTS } from '../constants/presets';
@@ -43,6 +44,7 @@ interface ProjectsHubModalProps {
   onPermanentDelete: (projectId: string) => Promise<void> | void;
   onEmptyTrash: () => Promise<void> | void;
   onOpenCloudModal?: () => void;
+  onImportMarketeamJson?: (file: File) => void;
 }
 
 function formatRelativeDate(timestamp: number): string {
@@ -81,8 +83,10 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
   onPermanentDelete,
   onEmptyTrash,
   onOpenCloudModal,
+  onImportMarketeamJson,
 }) => {
   const videoUploadInputRef = useRef<HTMLInputElement>(null);
+  const marketeamJsonInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [showTrash, setShowTrash] = useState(false);
@@ -237,6 +241,35 @@ export const ProjectsHubModal: React.FC<ProjectsHubModalProps> = ({
                 <List className="w-3.5 h-3.5" />
               </button>
             </div>
+
+            {/* Optional MARKETEAM (.json) Queue Importer */}
+            {onImportMarketeamJson && (
+              <>
+                <input
+                  ref={marketeamJsonInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      onImportMarketeamJson(file);
+                      onClose();
+                    }
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => marketeamJsonInputRef.current?.click()}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/40 text-xs font-semibold text-cyan-200 cursor-pointer transition-colors"
+                  title="Impor file ekspor MARKETEAM (.json) ke banner penerima"
+                >
+                  <FileJson className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">Impor MARKETEAM (.json)</span>
+                </button>
+              </>
+            )}
 
             {/* Trash Toggle Button */}
             <button

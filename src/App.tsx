@@ -17,6 +17,21 @@ import { ScriptEditModal } from './components/ScriptEditModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { CloudProjectsModal, CloudConflictInfo } from './components/CloudProjectsModal';
 import { ProjectsHubModal } from './components/ProjectsHubModal';
+import { MarketeamImportBanner } from './components/MarketeamImportBanner';
+import {
+  MarketeamPayload,
+  parseMarketeamDeepLink,
+  clearMarketeamUrlQuery,
+  loadMarketeamSession,
+  saveMarketeamSession,
+  clearMarketeamSession,
+  parseMarketeamJsonFile,
+  buildMarketeamExplainerPrompt,
+  buildMarketeamBrollInput,
+  buildMarketeamProjectTitle,
+  inferAspectRatioFromMarketeam,
+  buildMarketeamTimelineClips,
+} from './lib/marketeamBridge';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import { getThemePackConfig } from './constants/themePacks';
 import { getTransitionMeta } from './constants/transitions';
@@ -287,6 +302,14 @@ export default function App() {
   const [isExplainerOpen, setIsExplainerOpen] = useState(false);
   const [isDocBrollOpen, setIsDocBrollOpen] = useState(false);
   const [brollModalInitialScript, setBrollModalInitialScript] = useState<string>('');
+  const [brollModalInitialAccent, setBrollModalInitialAccent] = useState<string>('');
+  const [explainerInitialPrompt, setExplainerInitialPrompt] = useState<string>('');
+  const [explainerInitialRatio, setExplainerInitialRatio] = useState<AspectRatio | undefined>(
+    undefined
+  );
+  const [marketeamItems, setMarketeamItems] = useState<MarketeamPayload[]>([]);
+  const [marketeamActiveIndex, setMarketeamActiveIndex] = useState<number>(0);
+  const [showSafeZone916, setShowSafeZone916] = useState<boolean>(false);
   const [editingBroll, setEditingBroll] = useState<BrollItem | null>(null);
   const [editingCaption, setEditingCaption] = useState<CaptionItem | null>(null);
   const [editingScript, setEditingScript] = useState<ScriptItem | null>(null);
@@ -3352,6 +3375,216 @@ export default function App() {
     ]
   );
 
+  // MARKETEAM Bridge: Receive URL Deep-Link (`?source=marketeam`) on first mount without overwriting active project
+  useEffect(() => {
+    const deepLinked = parseMarketeamDeepLink(window.location.search);
+    if (deepLinked) {
+      const nextState = { items: [deepLinked], activeIndex: 0 };
+      setMarketeamItems(nextState.items);
+      setMarketeamActiveIndex(0);
+      saveMarketeamSession(nextState);
+      clearMarketeamUrlQuery();
+      setStatusMessage(
+        `Paket naskah MARKETEAM "${deepLinked.title}" dimuat (proyek aktif tetap aman).`
+      );
+      setTimeout(() => setStatusMessage(''), 4200);
+      return;
+    }
+
+    const restored = loadMarketeamSession();
+    if (restored && restored.items.length > 0) {
+      setMarketeamItems(restored.items);
+      setMarketeamActiveIndex(restored.activeIndex);
+    }
+  }, []);
+
+  const handleImportMarketeamJson = useCallback(async (file: File) => {
+    const { items, error } = await parseMarketeamJsonFile(file);
+    if (error || items.length === 0) {
+      setStatusMessage(error || 'Gagal membaca file MARKETEAM (.json).');
+      setTimeout(() => setStatusMessage(''), 4500);
+      return;
+    }
+    const nextState = { items, activeIndex: 0 };
+    setMarketeamItems(items);
+    setMarketeamActiveIndex(0);
+    saveMarketeamSession(nextState);
+    setStatusMessage(
+      items.length > 1
+        ? `${items.length} naskah MARKETEAM dimuat di banner atas. Pilih 1 konten untuk dikerjakan!`
+        : `Naskah MARKETEAM "${items[0].title}" dimuat di banner atas (proyek aktif tetap aman).`
+    );
+    setTimeout(() => setStatusMessage(''), 4200);
+  }, []);
+
+  const handleSelectMarketeamIndex = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(Math.max(0, marketeamItems.length - 1), index));
+      setMarketeamActiveIndex(clamped);
+      saveMarketeamSession({ items: marketeamItems, activeIndex: clamped });
+    },
+    [marketeamItems]
+  );
+
+  const handleDismissMarketeam = useCallback(() => {
+    setMarketeamItems([]);
+    setMarketeamActiveIndex(0);
+    clearMarketeamSession();
+  }, []);
+
+  const handleUseMarketeamInExplainer = useCallback((item: MarketeamPayload) => {
+    setExplainerInitialPrompt(buildMarketeamExplainerPrompt(item));
+    setExplainerInitialRatio(inferAspectRatioFromMarketeam(item));
+    setIsExplainerOpen(true);
+  }, []);
+
+  const handleUseMarketeamInBrollStudio = useCallback((item: MarketeamPayload) => {
+    setEditingBroll(null);
+    setBrollModalInitialScript(buildMarketeamBrollInput(item));
+    setBrollModalInitialAccent(item.brandColor || '');
+    setIsDocBrollOpen(true);
+  }, []);
+
+  // Safe 1-click MARKETEAM Action C: Saves current project first, creates a SEPARATE new project with HOOK/BODY/CTA clips
+  const handleCreateProjectFromMarketeam = useCallback(
+    async (item: MarketeamPayload) => {
+      setIsPlaying(false);
+      if (hasHydratedRef.current) {
+        await persistWorkspaceNow(false, true);
+      }
+      hasHydratedRef.current = false;
+
+      const starter = SAMPLE_PROJECTS[0];
+      const nextTitle = buildMarketeamProjectTitle(item);
+      const nextRatio = inferAspectRatioFromMarketeam(item);
+      const { scripts: mtScripts, captions: mtCaptions, totalDuration } =
+        buildMarketeamTimelineClips(item);
+      const freshLocalId = createLocalProjectId();
+      setActiveLocalProject(freshLocalId);
+
+      // Detach Cloud link so edits never overwrite previous cloud project
+      setActiveCloudProjectId(null);
+      setActiveCloudProjectVersion(1);
+      setCloudConflictInfo(null);
+      setCloudSyncStatus('idle');
+      lastSyncedCloudFingerprintRef.current = '';
+      if (cloudUser) {
+        rememberActiveCloudLink(cloudUser.uid, null, 1);
+      }
+
+      const freshProject: SampleProject = {
+        ...starter,
+        id: `proj-mt-${Date.now()}`,
+        title: nextTitle,
+        aspectRatio: nextRatio,
+        duration: totalDuration,
+      };
+      const freshClip: VideoClip = {
+        id: `clip-mt-${Date.now()}`,
+        sourceUrl: starter.videoUrl,
+        title: nextTitle,
+        startSec: 0,
+        duration: totalDuration,
+        sourceStartSec: 0,
+        sourceDuration: starter.duration || 15,
+        speed: 1,
+        volume: 1,
+        muted: false,
+      };
+
+      const combinedTranscript = [item.script, item.cta].filter(Boolean).join('\n\n').trim();
+
+      explainerAudioMediaIdRef.current = undefined;
+      setCurrentProject(freshProject);
+      setVideoUrl(starter.videoUrl);
+      setAspectRatio(nextRatio);
+      setDuration(totalDuration);
+      setCurrentTime(0);
+      setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
+      setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
+      setVideoClips([freshClip]);
+      setCaptions(mtCaptions);
+      setBrolls([]);
+      setScripts(mtScripts);
+      setStickers([]);
+      setZoomKeyframes([]);
+      setAudioDucking(false);
+      setBgmTrack(null);
+      setExplainerProject(null);
+      setRawTranscript(combinedTranscript);
+      setTranscriptSpan(null);
+      setBrollModalInitialScript(buildMarketeamBrollInput(item));
+      setBrollModalInitialAccent(item.brandColor || '');
+      setTrackVisibility({
+        script: true,
+        caption: true,
+        broll: true,
+        video: true,
+        audio: true,
+      });
+      setSelectedTimelineItem(
+        mtScripts[0] ? { track: 'script', id: mtScripts[0].id } : null
+      );
+      setUndoStack([]);
+      setRedoStack([]);
+
+      const initialPayload: PersistedProjectData = {
+        currentProject: freshProject,
+        aspectRatio: nextRatio,
+        duration: totalDuration,
+        previewQuality,
+        layoutSettings: DEFAULT_LAYOUT_SETTINGS,
+        filterSettings: starter.defaultFilter || FILTER_PRESETS['cinematic-teal'],
+        projectTheme,
+        videoClips: [freshClip],
+        captions: mtCaptions,
+        brolls: [],
+        scripts: mtScripts,
+        stickers: [],
+        zoomKeyframes: [],
+        audioDucking: false,
+        bgmTrack: null,
+        explainerProject: null,
+        rawTranscript: combinedTranscript,
+        transcriptSpan: null,
+        trackVisibility: {
+          script: true,
+          caption: true,
+          broll: true,
+          video: true,
+          audio: true,
+        },
+      };
+
+      const savedNew = await saveLocalProject(freshLocalId, initialPayload, {
+        title: nextTitle,
+        cloudProjectId: null,
+      });
+      if (savedNew.ok) {
+        setLastSavedAt(savedNew.savedAt);
+        setSaveStatus('saved');
+      }
+      await refreshLocalProjectsList();
+      setStatusMessage(
+        `Proyek baru "${nextTitle}" dibuat (${mtScripts.length} blok HOOK/BODY/CTA). Proyek lama tetap aman di Projects Hub.`
+      );
+      setTimeout(() => setStatusMessage(''), 4400);
+
+      window.requestAnimationFrame(() => {
+        hasHydratedRef.current = true;
+      });
+    },
+    [
+      persistWorkspaceNow,
+      setActiveLocalProject,
+      cloudUser,
+      rememberActiveCloudLink,
+      previewQuality,
+      projectTheme,
+      refreshLocalProjectsList,
+    ]
+  );
+
   // Create a brand-new project directly from uploaded video files without touching any existing project
   const handleCreateNewProjectFromVideos = useCallback(
     async (files: File[]) => {
@@ -3647,6 +3880,22 @@ export default function App() {
         cloudSyncStatus={cloudSyncStatus}
         activeCloudProjectTitle={activeCloudProjectTitle}
         onOpenCloudProjects={() => setIsCloudModalOpen(true)}
+        onImportMarketeamJson={handleImportMarketeamJson}
+      />
+
+      {/* Non-intrusive MARKETEAM Bridge Banner (hidden unless deep-link or JSON queue is loaded) */}
+      <MarketeamImportBanner
+        items={marketeamItems}
+        activeIndex={marketeamActiveIndex}
+        onSelectIndex={handleSelectMarketeamIndex}
+        onUseInExplainer={handleUseMarketeamInExplainer}
+        onUseInBrollStudio={handleUseMarketeamInBrollStudio}
+        onCreateNewProjectWithScript={handleCreateProjectFromMarketeam}
+        onEnableSafeZone={() => {
+          setAspectRatio('9:16');
+          setShowSafeZone916(true);
+        }}
+        onDismiss={handleDismissMarketeam}
       />
 
       {/* 2. CapCut Floating-Card Resizable Workspace Grid (Default & Vertical share one unified VideoCanvas) */}
@@ -3768,6 +4017,8 @@ export default function App() {
             canvasRefOut={canvasRef}
             videoRefOut={videoRef}
             audioRefOut={audioRef}
+            showSafeZone916={showSafeZone916}
+            onToggleSafeZone916={() => setShowSafeZone916((prev) => !prev)}
           />
         </main>
 
@@ -4137,9 +4388,15 @@ export default function App() {
 
       <ExplainerGeneratorModal
         isOpen={isExplainerOpen}
-        onClose={() => setIsExplainerOpen(false)}
+        onClose={() => {
+          setIsExplainerOpen(false);
+          setExplainerInitialPrompt('');
+          setExplainerInitialRatio(undefined);
+        }}
         currentAspectRatio={aspectRatio}
         activeExplainer={explainerProject}
+        initialPrompt={explainerInitialPrompt}
+        initialAspectRatio={explainerInitialRatio}
         onApplyExplainer={handleApplyExplainer}
         onUpdateExplainer={handleUpdateExplainer}
       />
@@ -4150,6 +4407,7 @@ export default function App() {
           setIsDocBrollOpen(false);
           setEditingBroll(null);
           setBrollModalInitialScript('');
+          setBrollModalInitialAccent('');
         }}
         duration={duration}
         currentTime={currentTime}
@@ -4157,6 +4415,7 @@ export default function App() {
         projectTheme={projectTheme}
         editingBroll={editingBroll}
         initialTranscript={brollModalInitialScript}
+        initialAccentColor={brollModalInitialAccent}
         onAddBrolls={handleAddDocumentaryBrolls}
         onUpdateBroll={handleUpdateSingleBroll}
       />
@@ -4258,6 +4517,7 @@ export default function App() {
         onPermanentDelete={handlePermanentDeleteLocalProject}
         onEmptyTrash={handleEmptyLocalTrash}
         onOpenCloudModal={() => setIsCloudModalOpen(true)}
+        onImportMarketeamJson={handleImportMarketeamJson}
       />
 
       <OfflineIndicator />
