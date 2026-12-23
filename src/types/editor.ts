@@ -258,6 +258,8 @@ export interface BrollItem {
   sfxVolume?: number; // 0 - 1, default 0.75
 }
 
+export type CaptionTextCase = 'as-typed' | 'uppercase' | 'sentence' | 'capitalize';
+
 export interface CaptionItem {
   id: string;
   text: string;
@@ -267,6 +269,7 @@ export interface CaptionItem {
   color: string;
   highlightWord?: string;
   emoji?: string;
+  textCase?: CaptionTextCase;
 }
 
 export type ScriptPhase = 'hook' | 'problem' | 'data' | 'cta' | 'custom';
@@ -455,6 +458,23 @@ export interface BgmTrack {
   volume: number; // 0 - 1 (default 0.35)
   muted: boolean;
   loop: boolean;
+}
+
+export type NarratorVoiceId = 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+
+export interface NarratorTrack {
+  id: string;
+  mediaId?: string;
+  url: string;
+  title: string;
+  voiceId: NarratorVoiceId;
+  voiceLabel: string;
+  startSec: number;
+  duration: number;
+  volume: number; // 0 - 1.5 (0% - 150%, default 1.0)
+  muted: boolean;
+  sourceText: string;
+  mode: 'all' | 'single';
 }
 
 export interface TrackVisibility {

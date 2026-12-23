@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Subtitles, Trash2, Check, Sparkles } from 'lucide-react';
-import { CaptionItem } from '../types/editor';
+import { X, Subtitles, Trash2, Check, Sparkles, Mic, Loader2 } from 'lucide-react';
+import { CaptionItem, CaptionTextCase, NarratorVoiceId } from '../types/editor';
 import { CAPTION_PRESET_CARDS } from '../constants/libraryPresets';
+import {
+  CAPTION_TEXT_CASE_OPTIONS,
+  NARRATOR_PERSONAS,
+  applyCaptionTextCase,
+} from '../constants/narratorVoices';
 import { computeHighlightedTokenIndices } from '../utils/captionHighlight';
 
 interface CaptionEditModalProps {
@@ -9,6 +14,12 @@ interface CaptionEditModalProps {
   caption: CaptionItem | null;
   duration: number;
   totalCaptionsCount?: number;
+  narratorVoiceId?: NarratorVoiceId;
+  isGeneratingNarrator?: boolean;
+  onSpeakSingleCaption?: (options: {
+    voiceId: NarratorVoiceId;
+    caption: CaptionItem;
+  }) => Promise<void>;
   onClose: () => void;
   onSave: (updated: CaptionItem, applyStyleToAll?: boolean) => void;
   onDelete: (id: string) => void;
@@ -28,6 +39,9 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
   caption,
   duration,
   totalCaptionsCount = 1,
+  narratorVoiceId = 'nadia',
+  isGeneratingNarrator = false,
+  onSpeakSingleCaption,
   onClose,
   onSave,
   onDelete,
@@ -37,9 +51,15 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
   const [emoji, setEmoji] = useState('');
   const [style, setStyle] = useState<CaptionItem['style']>('alex-hormozi');
   const [color, setColor] = useState('#FACC15');
+  const [textCase, setTextCase] = useState<CaptionTextCase | undefined>(undefined);
   const [startSec, setStartSec] = useState(0);
   const [clipDuration, setClipDuration] = useState(2.5);
   const [applyStyleToAll, setApplyStyleToAll] = useState(false);
+  const [localVoiceId, setLocalVoiceId] = useState<NarratorVoiceId>(narratorVoiceId);
+
+  useEffect(() => {
+    setLocalVoiceId(narratorVoiceId);
+  }, [narratorVoiceId]);
 
   useEffect(() => {
     if (!isOpen || !caption) return;
@@ -48,6 +68,7 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
     setEmoji(caption.emoji || '');
     setStyle(caption.style || 'alex-hormozi');
     setColor(caption.color || '#FACC15');
+    setTextCase(caption.textCase);
     setStartSec(Number(Math.max(0, caption.startSec).toFixed(2)));
     setClipDuration(Number(Math.max(0.3, caption.endSec - caption.startSec).toFixed(2)));
     setApplyStyleToAll(false);
@@ -137,6 +158,7 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
         emoji: emoji.trim() || undefined,
         style,
         color,
+        textCase,
         startSec: clampedStart,
         endSec: clampedEnd,
       },
@@ -145,12 +167,17 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
     onClose();
   };
 
-  // Render preview text matching multi-word & comma-separated Canvas highlights
+  const effectiveCase: CaptionTextCase =
+    textCase ?? (style === 'alex-hormozi' ? 'uppercase' : 'as-typed');
+
+  // Render preview text matching multi-word & comma-separated Canvas highlights + textCase
   const renderPreviewText = () => {
     const useColorOnly = style === 'alex-hormozi' || style === 'neon-glow';
+    const formattedFull = applyCaptionTextCase(previewTokens.join(' '), style, textCase);
+    const displayTokens = formattedFull.split(/\s+/).filter(Boolean);
     return (
       <>
-        {previewTokens.map((tok, idx) => {
+        {displayTokens.map((tok, idx) => {
           const isHighlighted = highlightedTokenIndices.has(idx);
           return (
             <React.Fragment key={`${idx}-${tok}`}>
@@ -169,7 +196,7 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
               ) : (
                 <span>{tok}</span>
               )}
-              {idx < previewTokens.length - 1 ? ' ' : ''}
+              {idx < displayTokens.length - 1 ? ' ' : ''}
             </React.Fragment>
           );
         })}
@@ -219,7 +246,7 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
             <div
               className={`text-center max-w-[92%] leading-snug transition-all ${
                 style === 'alex-hormozi'
-                  ? 'text-lg sm:text-xl font-black uppercase tracking-tight text-white drop-shadow-[0_3px_0_rgba(0,0,0,0.95)]'
+                  ? 'text-lg sm:text-xl font-black tracking-tight text-white drop-shadow-[0_3px_0_rgba(0,0,0,0.95)]'
                   : style === 'neon-glow'
                   ? 'text-base sm:text-lg font-extrabold tracking-wide text-white'
                   : style === 'clean-minimal'
@@ -251,6 +278,82 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
               className="w-full bg-[#0d0f13] border border-zinc-800 focus:border-cyan-400 rounded-lg px-3 py-2 text-sm text-zinc-100 outline-none resize-none"
               autoFocus
             />
+          </div>
+
+          {/* Quick Narator AI (TTS) for this single caption block */}
+          {onSpeakSingleCaption && (
+            <div className="p-2.5 rounded-lg bg-indigo-950/40 border border-indigo-500/30 flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-200 shrink-0">
+                <Mic className="w-3.5 h-3.5 text-indigo-300" />
+                <span>Narator AI:</span>
+              </div>
+              <select
+                value={localVoiceId}
+                onChange={(e) => setLocalVoiceId(e.target.value as NarratorVoiceId)}
+                disabled={isGeneratingNarrator}
+                className="flex-1 min-w-[150px] px-2 py-1 rounded-md bg-[#0d0f13] border border-zinc-700 text-[11px] text-zinc-100 outline-none focus:border-indigo-400"
+              >
+                {NARRATOR_PERSONAS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={isGeneratingNarrator || !text.trim()}
+                onClick={() =>
+                  onSpeakSingleCaption({
+                    voiceId: localVoiceId,
+                    caption: {
+                      ...caption,
+                      text: text.trim() || caption.text,
+                      startSec: safeStartNum,
+                      endSec: computedEnd,
+                    },
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                {isGeneratingNarrator ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Merender...
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3 h-3" />
+                    Bacakan Blok Ini
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Caption Text Casing */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-semibold text-zinc-300 block">
+              Kapitalisasi Huruf
+            </label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {CAPTION_TEXT_CASE_OPTIONS.map((opt) => {
+                const isSelected = effectiveCase === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTextCase(opt.id)}
+                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                        : 'bg-[#0d0f13] border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Highlight Word (Multi-Word & Multi-Phrase) & Emoji */}

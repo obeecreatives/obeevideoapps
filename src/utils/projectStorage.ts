@@ -5,6 +5,7 @@ import {
   CaptionItem,
   ExplainerProject,
   LayoutSettings,
+  NarratorTrack,
   PreviewQuality,
   ProjectThemePreset,
   SampleProject,
@@ -50,6 +51,7 @@ export interface PersistedProjectData {
   zoomKeyframes: ZoomKeyframe[];
   audioDucking: boolean;
   bgmTrack?: BgmTrack | null;
+  narratorTrack?: NarratorTrack | null;
   explainerProject: ExplainerProject | null;
   explainerAudioMediaId?: string;
   rawTranscript?: string;
@@ -288,6 +290,13 @@ function sanitizeProjectData(data: PersistedProjectData): PersistedProjectData {
       }
     : null;
 
+  const sanitizedNarrator = data.narratorTrack
+    ? {
+        ...data.narratorTrack,
+        url: data.narratorTrack.url.startsWith('blob:') ? '' : data.narratorTrack.url,
+      }
+    : null;
+
   const sanitizedBrolls: BrollItem[] = (data.brolls || []).map((b) => ({
     ...b,
     url: b.url && b.url.startsWith('blob:') ? '' : b.url,
@@ -299,6 +308,7 @@ function sanitizeProjectData(data: PersistedProjectData): PersistedProjectData {
     videoClips: sanitizedClips,
     brolls: sanitizedBrolls,
     bgmTrack: sanitizedBgm,
+    narratorTrack: sanitizedNarrator,
     explainerProject: sanitizedExplainer,
   };
 }
@@ -632,6 +642,9 @@ export function collectProjectMediaIds(data: PersistedProjectData | undefined | 
   });
   if (data.bgmTrack?.mediaId) {
     ids.add(data.bgmTrack.mediaId);
+  }
+  if (data.narratorTrack?.mediaId) {
+    ids.add(data.narratorTrack.mediaId);
   }
   if (data.explainerAudioMediaId) {
     ids.add(data.explainerAudioMediaId);

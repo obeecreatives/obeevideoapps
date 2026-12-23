@@ -50,8 +50,11 @@ import {
   BgmTrack,
   BrollItem,
   CaptionItem,
+  CaptionTextCase,
   DocumentaryBrollTemplate,
   LibraryDragPayload,
+  NarratorTrack,
+  NarratorVoiceId,
   ScriptItem,
   ScriptPhase,
   StoryboardScene,
@@ -63,8 +66,10 @@ import {
   LIBRARY_DRAG_MIME,
   SCRIPT_PRESET_CARDS,
 } from '../constants/libraryPresets';
+import { CAPTION_TEXT_CASE_OPTIONS } from '../constants/narratorVoices';
 import { requestSmartCaptions, requestStoryboard } from '../services/aiDirector';
 import { StockBrollPanel, InsertedStockBrollPayload } from './StockBrollPanel';
+import { CaptionNarratorCard } from './CaptionNarratorCard';
 
 interface LeftLibraryPanelProps {
   videoClips: VideoClip[];
@@ -100,7 +105,26 @@ interface LeftLibraryPanelProps {
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
-  onApplyCaptionStyleToAll?: (patch: { style?: CaptionItem['style']; color?: string }) => void;
+  onApplyCaptionStyleToAll?: (patch: {
+    style?: CaptionItem['style'];
+    color?: string;
+    textCase?: CaptionTextCase;
+  }) => void;
+  narratorTrack?: NarratorTrack | null;
+  narratorVoiceId?: NarratorVoiceId;
+  isGeneratingNarrator?: boolean;
+  narratorError?: string | null;
+  onChangeNarratorVoiceId?: (voiceId: NarratorVoiceId) => void;
+  onGenerateAllNarrator?: (options: {
+    voiceId: NarratorVoiceId;
+    alignTiming: boolean;
+  }) => Promise<void>;
+  onGenerateSingleNarrator?: (options: {
+    voiceId: NarratorVoiceId;
+    caption: CaptionItem;
+  }) => Promise<void>;
+  onUpdateNarratorTrack?: (updates: Partial<NarratorTrack>) => void;
+  onRemoveNarratorTrack?: () => void;
   onEditCaption?: (item: CaptionItem) => void;
   onDeleteCaption: (id: string) => void;
   onEditBroll?: (item: BrollItem) => void;
@@ -207,10 +231,20 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onInsertLibraryItem,
   onLibraryDragStart,
   onLibraryDragEnd,
+  narratorTrack,
+  narratorVoiceId = 'nadia',
+  isGeneratingNarrator = false,
+  narratorError = null,
+  onChangeNarratorVoiceId,
+  onGenerateAllNarrator,
+  onGenerateSingleNarrator,
+  onUpdateNarratorTrack,
+  onRemoveNarratorTrack,
   onSeek,
 }) => {
   const [activeTab, setActiveTab] = useState<'media' | 'broll' | 'text' | 'script'>('media');
   const [brollSubTab, setBrollSubTab] = useState<'stock' | 'motion'>('stock');
+  const [selectedCaptionId, setSelectedCaptionId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bgmInputRef = useRef<HTMLInputElement>(null);
 
@@ -1305,8 +1339,54 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                       })}
                     </div>
                   </div>
+
+                  {/* Caption Casing Selector (KineticFlow style) */}
+                  <div className="pt-1 border-t border-zinc-800/70 space-y-1">
+                    <span className="block text-[9.5px] text-zinc-400">Kapitalisasi Huruf:</span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {CAPTION_TEXT_CASE_OPTIONS.map((opt) => {
+                        const allCaseMatch =
+                          captions.length > 0 &&
+                          captions.every((c) => (c.textCase || (c.style === 'alex-hormozi' ? 'uppercase' : 'as-typed')) === opt.id);
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onApplyCaptionStyleToAll({ textCase: opt.id })}
+                            title={`Ubah kapitalisasi semua subtitle menjadi ${opt.label}`}
+                            className={`px-1.5 py-1 rounded text-[9.5px] font-semibold border transition cursor-pointer ${
+                              allCaseMatch
+                                ? 'bg-indigo-500/20 border-indigo-400/60 text-indigo-200'
+                                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               </div>
+            )}
+
+            {/* Suara Narator AI (TTS) Card */}
+            {onGenerateAllNarrator && onGenerateSingleNarrator && onChangeNarratorVoiceId && (
+              <CaptionNarratorCard
+                captions={captions}
+                currentTime={currentTime}
+                selectedCaptionId={selectedCaptionId}
+                narratorTrack={narratorTrack}
+                hasBgm={Boolean(bgmTrack && !bgmTrack.muted)}
+                isGenerating={isGeneratingNarrator}
+                errorMessage={narratorError}
+                selectedVoiceId={narratorVoiceId}
+                onChangeVoiceId={onChangeNarratorVoiceId}
+                onGenerateAll={onGenerateAllNarrator}
+                onGenerateSelected={onGenerateSingleNarrator}
+                onUpdateNarratorTrack={onUpdateNarratorTrack}
+                onRemoveNarratorTrack={onRemoveNarratorTrack}
+              />
             )}
 
             {/* Active Captions List on Timeline */}
@@ -1331,16 +1411,25 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                       : cap.style === 'karaoke'
                       ? 'Karaoke'
                       : 'Minimal';
+                  const isSelectedCap = selectedCaptionId === cap.id;
                   return (
                     <div
                       key={cap.id}
-                      onClick={() => onSeek(cap.startSec)}
+                      onClick={() => {
+                        setSelectedCaptionId(cap.id);
+                        onSeek(cap.startSec);
+                      }}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
+                        setSelectedCaptionId(cap.id);
                         onEditCaption?.(cap);
                       }}
-                      title="Klik untuk preview · Double-klik atau klik pensil untuk edit detail"
-                      className="p-2 rounded-lg bg-[#1a1d24] hover:bg-[#222630] border border-zinc-800/80 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                      title="Klik untuk preview & pilih · Double-klik atau klik pensil untuk edit detail"
+                      className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        isSelectedCap
+                          ? 'bg-indigo-500/15 border-indigo-400/60'
+                          : 'bg-[#1a1d24] hover:bg-[#222630] border-zinc-800/80'
+                      }`}
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-zinc-200 truncate">{cap.text}</div>

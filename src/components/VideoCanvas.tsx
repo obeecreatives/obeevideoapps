@@ -12,8 +12,10 @@ import {
   PipPosition,
   ExplainerProject,
   BgmTrack,
+  NarratorTrack,
   ProjectThemePreset,
 } from '../types/editor';
+import { applyCaptionTextCase } from '../constants/narratorVoices';
 import { getThemePackConfig } from '../constants/themePacks';
 import { renderExplainerBoard } from '../utils/explainerRenderer';
 import {
@@ -101,6 +103,7 @@ interface VideoCanvasProps {
   zoomKeyframes: ZoomKeyframe[];
   audioDucking: boolean;
   bgmTrack?: BgmTrack | null;
+  narratorTrack?: NarratorTrack | null;
   layoutSettings: LayoutSettings;
   previewQuality: PreviewQuality;
   exportQualityOverride?: PreviewQuality | null;
@@ -141,6 +144,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   zoomKeyframes,
   audioDucking,
   bgmTrack = null,
+  narratorTrack = null,
   layoutSettings,
   previewQuality,
   exportQualityOverride = null,
@@ -167,6 +171,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const localAudioRef = useRef<HTMLAudioElement>(null);
   const bgmAudioRef = useRef<HTMLAudioElement>(null);
+  const narratorAudioRef = useRef<HTMLAudioElement>(null);
+  const narratorGainNodeRef = useRef<GainNode | null>(null);
+  const narratorAudioCtxRef = useRef<AudioContext | null>(null);
+  const narratorSourceBoundElRef = useRef<HTMLAudioElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [localSafeZone916, setLocalSafeZone916] = useState(false);
@@ -1772,7 +1780,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const fullRawText =
         (activeCap.text || '').trim() +
         (activeCap.emoji?.trim() ? ` ${activeCap.emoji.trim()}` : '');
-      const displayText = isHormozi ? fullRawText.toUpperCase() : fullRawText;
+      const displayText = applyCaptionTextCase(fullRawText, capStyle, activeCap.textCase);
       const rawTokens = displayText.split(/\s+/).filter(Boolean);
       const spaceW = ctx.measureText(' ').width;
       const isVerticalSafeZoneMode = aspectRatio === '9:16' && !isExplainerActive;
@@ -2488,15 +2496,27 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     video.volume = bgmTrack ? 1.0 : audioDucking ? 0.35 : 1.0;
   }, [audioDucking, bgmTrack, videoRef]);
 
-  // Handle Real BGM Volume, Mute, and Audio Ducking (muted during export since ExportModal mixes BGM directly into WebAudio)
+  // Determine whether the AI Narrator is actively speaking at current playhead for -10 dB BGM Auto-Ducking
+  const isNarratorAudibleAtPlayhead = Boolean(
+    narratorTrack?.url &&
+      !narratorTrack.muted &&
+      narratorTrack.volume > 0 &&
+      currentTime >= Math.max(0, narratorTrack.startSec - 0.05) &&
+      currentTime <= narratorTrack.startSec + Math.max(0.2, narratorTrack.duration) + 0.05
+  );
+
+  // Handle Real BGM Volume, Mute, and Automatic -10 dB Auto-Ducking when Narrator is active
+  // (muted during export since ExportModal mixes BGM + Narrator directly into WebAudio)
   useEffect(() => {
     const bgmEl = bgmAudioRef.current;
     if (!bgmEl || !bgmTrack) return;
-    const duckMultiplier = audioDucking ? 0.35 : 1.0;
+    const manualDuck = audioDucking ? 0.35 : 1.0;
+    const narratorAutoDuck = isNarratorAudibleAtPlayhead ? 0.316 : 1.0; // -10 dB ≈ 0.3162 linear gain
+    const duckMultiplier = Math.min(manualDuck, narratorAutoDuck);
     bgmEl.volume = Math.max(0, Math.min(1, bgmTrack.volume * duckMultiplier));
     bgmEl.muted = isExporting || isMuted || bgmTrack.muted;
     bgmEl.loop = Boolean(bgmTrack.loop);
-  }, [bgmTrack, audioDucking, isMuted, isExporting]);
+  }, [bgmTrack, audioDucking, isNarratorAudibleAtPlayhead, isMuted, isExporting]);
 
   // Sync Real BGM Play/Pause with Timeline Playback
   useEffect(() => {
@@ -2554,6 +2574,98 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     }
   }, [currentTime, isPlaying, bgmTrack?.url, bgmTrack?.loop, bgmTrack?.duration]);
+
+  // Handle Timeline Caption Narrator AI Volume (0 - 150% via WebAudio GainNode when > 100%) & Mute
+  useEffect(() => {
+    const narEl = narratorAudioRef.current;
+    if (!narEl || !narratorTrack) return;
+    const targetGain = Math.max(0, Math.min(1.5, narratorTrack.volume));
+    narEl.muted = isExporting || isMuted || narratorTrack.muted;
+
+    if (targetGain > 1.0 && !narEl.muted) {
+      try {
+        if (!narratorGainNodeRef.current || narratorSourceBoundElRef.current !== narEl) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = narratorAudioCtxRef.current || new AudioCtx();
+            narratorAudioCtxRef.current = ctx;
+            const src = ctx.createMediaElementSource(narEl);
+            const gain = ctx.createGain();
+            src.connect(gain);
+            gain.connect(ctx.destination);
+            narratorGainNodeRef.current = gain;
+            narratorSourceBoundElRef.current = narEl;
+          }
+        }
+        if (narratorGainNodeRef.current) {
+          if (narratorAudioCtxRef.current?.state === 'suspended') {
+            narratorAudioCtxRef.current.resume().catch(() => {});
+          }
+          narEl.volume = 1.0;
+          narratorGainNodeRef.current.gain.value = targetGain;
+          return;
+        }
+      } catch {
+        // Fallback to standard HTMLAudioElement volume capped at 1.0
+      }
+    }
+
+    if (narratorGainNodeRef.current) {
+      narratorGainNodeRef.current.gain.value = targetGain;
+      narEl.volume = 1.0;
+    } else {
+      narEl.volume = Math.max(0, Math.min(1, targetGain));
+    }
+  }, [narratorTrack, isMuted, isExporting]);
+
+  // Sync Timeline Caption Narrator AI Play/Pause & Window Entry/Exit (works even when V1 video is empty)
+  useEffect(() => {
+    const narEl = narratorAudioRef.current;
+    if (!narEl || !narratorTrack?.url) return;
+
+    const narStart = Math.max(0, narratorTrack.startSec || 0);
+    const narDur =
+      narEl.duration && Number.isFinite(narEl.duration) && narEl.duration > 0
+        ? narEl.duration
+        : Math.max(0.2, narratorTrack.duration || 1);
+    const localPos = currentTime - narStart;
+    const withinWindow = localPos >= -0.05 && localPos < narDur - 0.02;
+
+    if (!isPlaying || isExporting || !withinWindow) {
+      if (!narEl.paused) narEl.pause();
+      if (!isPlaying && withinWindow) {
+        const clamped = Math.max(0, Math.min(narDur, localPos));
+        if (Math.abs(narEl.currentTime - clamped) > 0.18) {
+          try {
+            narEl.currentTime = clamped;
+          } catch {
+            // ignore before metadata loaded
+          }
+        }
+      }
+      return;
+    }
+
+    const clamped = Math.max(0, Math.min(narDur, localPos));
+    const isScrubbed =
+      !emittedPlaybackTimesRef.current.has(currentTime) &&
+      Math.abs(currentTime - lastEmittedTimeRef.current) >= 0.5;
+    if (narEl.paused || isScrubbed || Math.abs(narEl.currentTime - clamped) > 0.35) {
+      try {
+        narEl.currentTime = clamped;
+      } catch {
+        // ignore before metadata loaded
+      }
+    }
+    if (narratorAudioCtxRef.current?.state === 'suspended') {
+      narratorAudioCtxRef.current.resume().catch(() => {});
+    }
+    if (narEl.paused) {
+      narEl.play().catch(() => {});
+    }
+  }, [currentTime, isPlaying, isExporting, narratorTrack?.url, narratorTrack?.startSec, narratorTrack?.duration]);
 
   // Handle swapping slots
   const handleSwapSlots = () => {
@@ -2699,6 +2811,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           ref={bgmAudioRef}
           src={bgmTrack.url}
           loop={bgmTrack.loop}
+          preload="auto"
+          className="hidden"
+        />
+      )}
+
+      {/* Hidden Timeline Caption AI Narrator Audio Element */}
+      {narratorTrack?.url && (
+        <audio
+          ref={narratorAudioRef}
+          src={narratorTrack.url}
           preload="auto"
           className="hidden"
         />

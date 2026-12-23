@@ -50,6 +50,7 @@ import {
   AspectRatio,
   VideoFilterSettings,
   CaptionItem,
+  CaptionTextCase,
   BrollItem,
   ScriptItem,
   LibraryDragPayload,
@@ -63,8 +64,17 @@ import {
   ProjectThemePreset,
   ExplainerProject,
   BgmTrack,
+  NarratorTrack,
+  NarratorVoiceId,
   TrackVisibility,
 } from './types/editor';
+import {
+  alignCaptionsToNarratorDuration,
+  buildCleanNarrationFromCaptions,
+  cleanCaptionForSpeech,
+  getNarratorPersona,
+} from './constants/narratorVoices';
+import { requestCaptionVoiceover } from './services/captionVoiceover';
 import { sendCommandToDirector, requestAutoCaptionFromAudio } from './services/aiDirector';
 import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
 import {
@@ -197,6 +207,10 @@ export default function App() {
   const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
   const [audioDucking, setAudioDucking] = useState<boolean>(false);
   const [bgmTrack, setBgmTrack] = useState<BgmTrack | null>(null);
+  const [narratorTrack, setNarratorTrack] = useState<NarratorTrack | null>(null);
+  const [narratorVoiceId, setNarratorVoiceId] = useState<NarratorVoiceId>('nadia');
+  const [isGeneratingNarrator, setIsGeneratingNarrator] = useState<boolean>(false);
+  const [narratorError, setNarratorError] = useState<string | null>(null);
   const [trackVisibility, setTrackVisibility] = useState<TrackVisibility>({
     script: true,
     caption: true,
@@ -228,6 +242,15 @@ export default function App() {
           : { ...bgmTrack, muted: true }
         : null,
     [bgmTrack, trackVisibility.audio]
+  );
+  const effectiveNarratorTrack = useMemo(
+    () =>
+      narratorTrack
+        ? trackVisibility.audio
+          ? narratorTrack
+          : { ...narratorTrack, muted: true }
+        : null,
+    [narratorTrack, trackVisibility.audio]
   );
 
   // NLE Timeline Selection & Undo/Redo History
@@ -757,6 +780,7 @@ export default function App() {
         zoomKeyframes: [],
         audioDucking: options?.freshProject ? false : audioDucking,
         bgmTrack: options?.freshProject ? null : bgmTrack,
+        narratorTrack: options?.freshProject ? null : narratorTrack,
         explainerProject: keepExplainerSplit ? explainerProject : null,
         explainerAudioMediaId: explainerAudioMediaIdRef.current,
         rawTranscript: options?.freshProject ? '' : rawTranscript,
@@ -1706,6 +1730,7 @@ export default function App() {
               ...c,
               style: updated.style,
               color: updated.color,
+              ...(updated.textCase ? { textCase: updated.textCase } : {}),
             };
           }
           return c;
@@ -1724,7 +1749,11 @@ export default function App() {
   );
 
   const handleApplyCaptionStyleToAll = useCallback(
-    (patch: { style?: CaptionItem['style']; color?: string }) => {
+    (patch: {
+      style?: CaptionItem['style'];
+      color?: string;
+      textCase?: CaptionTextCase;
+    }) => {
       if (captions.length === 0) return;
       commitTimelineHistory();
       setCaptions((prev) =>
@@ -1732,6 +1761,7 @@ export default function App() {
           ...c,
           ...(patch.style ? { style: patch.style } : {}),
           ...(patch.color ? { color: patch.color } : {}),
+          ...(patch.textCase ? { textCase: patch.textCase } : {}),
         }))
       );
       const styleNames: Record<CaptionItem['style'], string> = {
@@ -1740,14 +1770,198 @@ export default function App() {
         'clean-minimal': 'Clean Minimal',
         karaoke: 'Karaoke Pop',
       };
+      const caseNames: Record<CaptionTextCase, string> = {
+        'as-typed': 'Sesuai ketikan',
+        uppercase: 'UPPERCASE',
+        sentence: 'Sentence case',
+        capitalize: 'Capitalize',
+      };
       const label = patch.style
         ? `Gaya "${styleNames[patch.style]}"`
+        : patch.textCase
+        ? `Kapitalisasi "${caseNames[patch.textCase]}"`
         : 'Warna aksen';
       setStatusMessage(`${label} diterapkan ke semua ${captions.length} subtitle!`);
       setTimeout(() => setStatusMessage(''), 3000);
     },
     [captions.length, commitTimelineHistory]
   );
+
+  // Timeline Caption -> AI Narrator TTS (Gemini 2.5 Flash TTS)
+  const handleGenerateAllCaptionNarrator = useCallback(
+    async (options: { voiceId: NarratorVoiceId; alignTiming: boolean }) => {
+      if (isGeneratingNarrator) return;
+      const scriptText = buildCleanNarrationFromCaptions(captions);
+      if (!scriptText) {
+        setNarratorError('Belum ada teks caption yang bisa dibacakan di timeline.');
+        return;
+      }
+
+      setNarratorVoiceId(options.voiceId);
+      setIsGeneratingNarrator(true);
+      setNarratorError(null);
+      const persona = getNarratorPersona(options.voiceId);
+      setStatusMessage(`Membuat suara narator ${persona.shortName} untuk ${captions.length} caption...`);
+
+      try {
+        const res = await requestCaptionVoiceover({
+          text: scriptText,
+          voiceId: options.voiceId,
+          styleHint: persona.styleHint,
+        });
+
+        if (!res.ok || !res.audioUrl || !res.blob) {
+          const errMsg = res.error || 'Gagal menghasilkan suara narator AI.';
+          setNarratorError(errMsg);
+          setStatusMessage('');
+          return;
+        }
+
+        const audioDur = Number(Math.max(0.5, res.durationSec || 3).toFixed(2));
+        const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}.wav`);
+
+        // Revoke old object URL safely
+        if (narratorTrack?.url && narratorTrack.url.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(narratorTrack.url);
+          } catch {
+            // ignore
+          }
+        }
+
+        const nextTrack: NarratorTrack = {
+          id: `narrator-track-${Date.now()}`,
+          mediaId,
+          url: res.audioUrl,
+          title: `Narator AI (${persona.shortName})`,
+          voiceId: persona.id,
+          voiceLabel: persona.label,
+          startSec: 0,
+          duration: audioDur,
+          volume: narratorTrack?.volume ?? 1.0,
+          muted: false,
+          sourceText: scriptText,
+          mode: 'all',
+        };
+        setNarratorTrack(nextTrack);
+
+        if (options.alignTiming && captions.length > 0) {
+          commitTimelineHistory();
+          const alignedCaptions = alignCaptionsToNarratorDuration(captions, audioDur);
+          setCaptions(alignedCaptions);
+          if (audioDur > duration) {
+            setDuration(Number(Math.ceil(audioDur + 0.5).toFixed(2)));
+          }
+        } else if (audioDur > duration) {
+          setDuration(Number(Math.ceil(audioDur + 0.5).toFixed(2)));
+        }
+
+        setCurrentTime(0);
+        setStatusMessage(
+          options.alignTiming
+            ? `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap & timing ${captions.length} caption otomatis diselaraskan!`
+            : `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap diputar & di-export!`
+        );
+        setTimeout(() => setStatusMessage(''), 4200);
+      } finally {
+        setIsGeneratingNarrator(false);
+      }
+    },
+    [captions, duration, isGeneratingNarrator, narratorTrack, commitTimelineHistory]
+  );
+
+  const handleGenerateSingleCaptionNarrator = useCallback(
+    async (options: { voiceId: NarratorVoiceId; caption: CaptionItem }) => {
+      if (isGeneratingNarrator) return;
+      const cleaned = cleanCaptionForSpeech(options.caption.text);
+      if (!cleaned) {
+        setNarratorError('Teks blok caption terpilih masih kosong.');
+        return;
+      }
+
+      setNarratorVoiceId(options.voiceId);
+      setIsGeneratingNarrator(true);
+      setNarratorError(null);
+      const persona = getNarratorPersona(options.voiceId);
+      setStatusMessage(`Membuat suara narator ${persona.shortName} untuk blok terpilih...`);
+
+      try {
+        const res = await requestCaptionVoiceover({
+          text: cleaned,
+          voiceId: options.voiceId,
+          styleHint: persona.styleHint,
+        });
+
+        if (!res.ok || !res.audioUrl || !res.blob) {
+          const errMsg = res.error || 'Gagal menghasilkan suara narator AI.';
+          setNarratorError(errMsg);
+          setStatusMessage('');
+          return;
+        }
+
+        const audioDur = Number(Math.max(0.4, res.durationSec || 2).toFixed(2));
+        const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}-single.wav`);
+
+        if (narratorTrack?.url && narratorTrack.url.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(narratorTrack.url);
+          } catch {
+            // ignore
+          }
+        }
+
+        const startAt = Number(Math.max(0, options.caption.startSec || 0).toFixed(2));
+        const nextTrack: NarratorTrack = {
+          id: `narrator-track-${Date.now()}`,
+          mediaId,
+          url: res.audioUrl,
+          title: `Narator ${persona.shortName} (1 Blok)`,
+          voiceId: persona.id,
+          voiceLabel: persona.label,
+          startSec: startAt,
+          duration: audioDur,
+          volume: narratorTrack?.volume ?? 1.0,
+          muted: false,
+          sourceText: cleaned,
+          mode: 'single',
+        };
+        setNarratorTrack(nextTrack);
+        if (startAt + audioDur > duration) {
+          setDuration(Number(Math.ceil(startAt + audioDur + 0.5).toFixed(2)));
+        }
+        setCurrentTime(startAt);
+        setStatusMessage(
+          `Suara blok terpilih oleh ${persona.shortName} (${audioDur.toFixed(1)}d) siap di ${startAt.toFixed(1)}d!`
+        );
+        setTimeout(() => setStatusMessage(''), 3800);
+      } finally {
+        setIsGeneratingNarrator(false);
+      }
+    },
+    [duration, isGeneratingNarrator, narratorTrack]
+  );
+
+  const handleUpdateNarratorTrack = useCallback((updates: Partial<NarratorTrack>) => {
+    setNarratorTrack((prev) => (prev ? { ...prev, ...updates } : prev));
+  }, []);
+
+  const handleRemoveNarratorTrack = useCallback(() => {
+    setNarratorTrack((prev) => {
+      if (prev?.url && prev.url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(prev.url);
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    });
+    setNarratorError(null);
+    setStatusMessage('Track audio narator AI dihapus.');
+    setTimeout(() => setStatusMessage(''), 2500);
+  }, []);
 
   const handleApplyThemePack = useCallback(
     (
@@ -2094,6 +2308,21 @@ export default function App() {
         }
       }
 
+      let restoredNarrator: NarratorTrack | null = null;
+      if (saved.narratorTrack) {
+        if (saved.narratorTrack.mediaId) {
+          const narRecord = await getMediaBlob(saved.narratorTrack.mediaId);
+          if (narRecord?.blob) {
+            restoredNarrator = {
+              ...saved.narratorTrack,
+              url: URL.createObjectURL(narRecord.blob),
+            };
+          }
+        } else if (saved.narratorTrack.url && !saved.narratorTrack.url.startsWith('blob:')) {
+          restoredNarrator = saved.narratorTrack;
+        }
+      }
+
       const restoredBrolls: BrollItem[] = [];
       for (const b of saved.brolls || []) {
         if (b.mediaId) {
@@ -2166,6 +2395,7 @@ export default function App() {
       );
       setAudioDucking(Boolean(saved.audioDucking));
       setBgmTrack(restoredBgm);
+      setNarratorTrack(restoredNarrator);
       setExplainerProject(restoredExplainer);
       setSelectedTimelineItem(null);
       setUndoStack([]);
@@ -2251,6 +2481,7 @@ export default function App() {
       zoomKeyframes,
       audioDucking,
       bgmTrack,
+      narratorTrack,
       explainerProject,
       explainerAudioMediaId: explainerAudioMediaIdRef.current,
       rawTranscript,
@@ -2273,6 +2504,7 @@ export default function App() {
       zoomKeyframes,
       audioDucking,
       bgmTrack,
+      narratorTrack,
       explainerProject,
       rawTranscript,
       transcriptSpan,
@@ -2658,6 +2890,21 @@ export default function App() {
           }
         }
 
+        let restoredNarrator: NarratorTrack | null = null;
+        if (saved.narratorTrack) {
+          if (saved.narratorTrack.mediaId) {
+            const narRecord = await getMediaBlob(saved.narratorTrack.mediaId);
+            if (narRecord?.blob) {
+              restoredNarrator = {
+                ...saved.narratorTrack,
+                url: URL.createObjectURL(narRecord.blob),
+              };
+            }
+          } else if (saved.narratorTrack.url && !saved.narratorTrack.url.startsWith('blob:')) {
+            restoredNarrator = saved.narratorTrack;
+          }
+        }
+
         const restoredBrolls: BrollItem[] = [];
         for (const b of saved.brolls || []) {
           if (b.mediaId) {
@@ -2722,6 +2969,7 @@ export default function App() {
         if (saved.trackVisibility) setTrackVisibility(saved.trackVisibility);
         setAudioDucking(Boolean(saved.audioDucking));
         setBgmTrack(restoredBgm);
+        setNarratorTrack(restoredNarrator);
         setExplainerProject(restoredExplainer);
         setSelectedTimelineItem(null);
         setUndoStack([]);
@@ -3303,6 +3551,8 @@ export default function App() {
       setZoomKeyframes([]);
       setAudioDucking(false);
       setBgmTrack(null);
+      setNarratorTrack(null);
+      setNarratorError(null);
       setExplainerProject(null);
       setRawTranscript('');
       setTranscriptSpan(null);
@@ -3334,6 +3584,7 @@ export default function App() {
         zoomKeyframes: [],
         audioDucking: false,
         bgmTrack: null,
+        narratorTrack: null,
         explainerProject: null,
         rawTranscript: '',
         transcriptSpan: null,
@@ -3499,6 +3750,8 @@ export default function App() {
       setZoomKeyframes([]);
       setAudioDucking(false);
       setBgmTrack(null);
+      setNarratorTrack(null);
+      setNarratorError(null);
       setExplainerProject(null);
       setRawTranscript(combinedTranscript);
       setTranscriptSpan(null);
@@ -3533,6 +3786,7 @@ export default function App() {
         zoomKeyframes: [],
         audioDucking: false,
         bgmTrack: null,
+        narratorTrack: null,
         explainerProject: null,
         rawTranscript: combinedTranscript,
         transcriptSpan: null,
@@ -3920,6 +4174,15 @@ export default function App() {
             onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
             onUpdateCaptions={setCaptions}
             onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
+            narratorTrack={narratorTrack}
+            narratorVoiceId={narratorVoiceId}
+            isGeneratingNarrator={isGeneratingNarrator}
+            narratorError={narratorError}
+            onChangeNarratorVoiceId={setNarratorVoiceId}
+            onGenerateAllNarrator={handleGenerateAllCaptionNarrator}
+            onGenerateSingleNarrator={handleGenerateSingleCaptionNarrator}
+            onUpdateNarratorTrack={handleUpdateNarratorTrack}
+            onRemoveNarratorTrack={handleRemoveNarratorTrack}
             onEditCaption={handleOpenEditCaption}
             onDeleteCaption={handleDeleteCaption}
             onEditBroll={handleOpenEditBroll}
@@ -3987,6 +4250,7 @@ export default function App() {
             zoomKeyframes={zoomKeyframes}
             audioDucking={audioDucking}
             bgmTrack={effectiveBgmTrack}
+            narratorTrack={effectiveNarratorTrack}
             layoutSettings={layoutSettings}
             previewQuality={previewQuality}
             exportQualityOverride={exportQualityOverride}
@@ -4237,6 +4501,15 @@ export default function App() {
                 onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
                 onUpdateCaptions={setCaptions}
                 onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
+                narratorTrack={narratorTrack}
+                narratorVoiceId={narratorVoiceId}
+                isGeneratingNarrator={isGeneratingNarrator}
+                narratorError={narratorError}
+                onChangeNarratorVoiceId={setNarratorVoiceId}
+                onGenerateAllNarrator={handleGenerateAllCaptionNarrator}
+                onGenerateSingleNarrator={handleGenerateSingleCaptionNarrator}
+                onUpdateNarratorTrack={handleUpdateNarratorTrack}
+                onRemoveNarratorTrack={handleRemoveNarratorTrack}
                 onEditCaption={handleOpenEditCaption}
                 onDeleteCaption={handleDeleteCaption}
                 onEditBroll={handleOpenEditBroll}
@@ -4366,6 +4639,7 @@ export default function App() {
         captions={visibleCaptions}
         scripts={trackVisibility.script ? scripts : []}
         bgmTrack={effectiveBgmTrack}
+        narratorTrack={effectiveNarratorTrack}
         audioDucking={audioDucking}
         explainerProject={explainerProject}
         exportEndedSignal={exportEndedSignal}
@@ -4414,6 +4688,9 @@ export default function App() {
         caption={editingCaption}
         duration={duration}
         totalCaptionsCount={captions.length}
+        narratorVoiceId={narratorVoiceId}
+        isGeneratingNarrator={isGeneratingNarrator}
+        onSpeakSingleCaption={handleGenerateSingleCaptionNarrator}
         onClose={() => setEditingCaption(null)}
         onSave={handleUpdateSingleCaption}
         onDelete={handleDeleteCaption}

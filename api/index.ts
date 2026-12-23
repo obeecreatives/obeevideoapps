@@ -642,6 +642,202 @@ app.post('/api/ai/explainer-voiceover', async (req: Request, res: Response) => {
   }
 });
 
+// 6 Natural Indonesian Narrator Personas for Timeline Caption TTS (Gemini 2.5 Flash TTS)
+const CAPTION_NARRATOR_PERSONAS: Record<
+  string,
+  { voiceName: string; defaultStyle: string; label: string }
+> = {
+  arya: {
+    voiceName: 'Puck',
+    defaultStyle: 'Energetic, friendly, upbeat Indonesian commercial narrator',
+    label: 'Arya — Energik & Ramah',
+  },
+  nadia: {
+    voiceName: 'Kore',
+    defaultStyle: 'Clear, articulate, warm Indonesian presenter',
+    label: 'Nadia — Profesional & Jelas',
+  },
+  bima: {
+    voiceName: 'Charon',
+    defaultStyle: 'Deep, calm, authoritative Indonesian brand narrator',
+    label: 'Bima — Berat & Elegan',
+  },
+  siti: {
+    voiceName: 'Zephyr',
+    defaultStyle: 'Relaxed, conversational, warm Indonesian storyteller',
+    label: 'Siti — Santai & Hangat',
+  },
+  raka: {
+    voiceName: 'Fenrir',
+    defaultStyle: 'Confident, crisp, informative Indonesian host',
+    label: 'Raka — Tegas & Informatif',
+  },
+  laras: {
+    voiceName: 'Aoede',
+    defaultStyle: 'Soft, persuasive, natural Indonesian lifestyle narrator',
+    label: 'Laras — Lembut & Persuasif',
+  },
+};
+
+function pcm24kMonoToWavBase64(rawBase64: string, mimeType = ''): string {
+  const inputBuf = Buffer.from(rawBase64, 'base64');
+  // Already a valid RIFF/WAVE file
+  if (
+    mimeType.toLowerCase().includes('wav') ||
+    (inputBuf.length >= 12 &&
+      inputBuf.toString('ascii', 0, 4) === 'RIFF' &&
+      inputBuf.toString('ascii', 8, 12) === 'WAVE')
+  ) {
+    return `data:audio/wav;base64,${inputBuf.toString('base64')}`;
+  }
+
+  // Extract sample rate if specified in mimeType (e.g. audio/L16;codec=pcm;rate=24000)
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, Number(rateMatch[1]))) : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const dataSize = inputBuf.length;
+
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 4, 'ascii');
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8, 4, 'ascii');
+  header.write('fmt ', 12, 4, 'ascii');
+  header.writeUInt32LE(16, 16); // PCM subchunk size
+  header.writeUInt16LE(1, 20); // AudioFormat = 1 (PCM)
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 4, 'ascii');
+  header.writeUInt32LE(dataSize, 40);
+
+  const wavBuffer = Buffer.concat([header, inputBuf]);
+  return `data:audio/wav;base64,${wavBuffer.toString('base64')}`;
+}
+
+app.post('/api/ai/caption-voiceover', async (req: Request, res: Response) => {
+  try {
+    const {
+      text,
+      voiceId = 'nadia',
+      styleHint,
+      speakingRate = 1.0,
+    } = req.body || {};
+
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Teks caption untuk dibacakan tidak boleh kosong.' });
+    }
+
+    const cleanedText = text
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+      .replace(/[#*_~`|>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 6000);
+
+    if (!cleanedText) {
+      return res.status(400).json({ error: 'Teks caption tidak mengandung kata yang bisa dibacakan.' });
+    }
+
+    const ai = createAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY belum terkonfigurasi di server.',
+      });
+    }
+
+    const normalizedVoiceId =
+      typeof voiceId === 'string' && voiceId.toLowerCase() in CAPTION_NARRATOR_PERSONAS
+        ? voiceId.toLowerCase()
+        : 'nadia';
+    const persona = CAPTION_NARRATOR_PERSONAS[normalizedVoiceId];
+    const effectiveStyle =
+      typeof styleHint === 'string' && styleHint.trim()
+        ? styleHint.trim().slice(0, 220)
+        : persona.defaultStyle;
+
+    const rateNum = Number(speakingRate);
+    const paceInstruction =
+      Number.isFinite(rateNum) && rateNum < 0.92
+        ? 'Pace slightly slower and measured for clarity.'
+        : Number.isFinite(rateNum) && rateNum > 1.08
+        ? 'Pace slightly brisk and energetic like short-form social media.'
+        : 'Use a natural conversational Indonesian speaking pace.';
+
+    const ttsPrompt = [
+      `Read the following Indonesian video narration naturally as a ${effectiveStyle}.`,
+      `${paceInstruction}`,
+      'Use authentic Indonesian pronunciation, warm expressive intonation, and brief human breathing pauses at commas and periods. Never sound stiff or robotic.',
+      'Do NOT read punctuation names, brackets, emojis, or symbols aloud, and do NOT add any intro or extra commentary — speak ONLY the narration text below:',
+      '',
+      cleanedText,
+    ].join('\n');
+
+    let lastErr: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const ttsResponse = await ai.models.generateContent({
+          model: 'gemini-2.5-flash-preview-tts',
+          contents: [{ role: 'user', parts: [{ text: ttsPrompt }] }],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: persona.voiceName,
+                },
+              },
+            },
+          },
+        });
+
+        const parts = ttsResponse.candidates?.[0]?.content?.parts || [];
+        const audioPart = parts.find((p: any) => p?.inlineData?.data);
+        const base64Audio = audioPart?.inlineData?.data;
+        const mimeType = audioPart?.inlineData?.mimeType || 'audio/L16;codec=pcm;rate=24000';
+
+        if (!base64Audio) {
+          return res.status(502).json({
+            error: 'Model Gemini TTS tidak mengembalikan data audio. Coba ulangi beberapa saat lagi.',
+          });
+        }
+
+        const audioUrl = pcm24kMonoToWavBase64(base64Audio, mimeType);
+        return res.json({
+          success: true,
+          audioUrl,
+          voiceId: normalizedVoiceId,
+          voiceName: persona.voiceName,
+          voiceLabel: persona.label,
+        });
+      } catch (ttsErr: any) {
+        lastErr = ttsErr;
+        const status = ttsErr?.status || ttsErr?.statusCode;
+        if (attempt === 0 && (status === 503 || String(ttsErr?.message || '').includes('503'))) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        break;
+      }
+    }
+
+    console.error('Error in /api/ai/caption-voiceover:', lastErr);
+    return res.status(502).json({
+      error:
+        lastErr?.message ||
+        'Gagal menghasilkan suara narator AI. Pastikan GEMINI_API_KEY aktif lalu coba lagi.',
+    });
+  } catch (err: any) {
+    console.error('Unhandled error in /api/ai/caption-voiceover:', err);
+    return res.status(500).json({ error: err?.message || 'Gagal memproses narator AI.' });
+  }
+});
+
 // AI Documentary B-Roll Generator
 app.post('/api/ai/documentary-broll', async (req: Request, res: Response) => {
   try {

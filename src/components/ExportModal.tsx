@@ -24,6 +24,7 @@ import {
   BrollItem,
   CaptionItem,
   ExplainerProject,
+  NarratorTrack,
   PreviewQuality,
   ProjectThemePreset,
   ScriptItem,
@@ -67,6 +68,7 @@ interface ExportModalProps {
   captions?: CaptionItem[];
   scripts?: ScriptItem[];
   bgmTrack?: BgmTrack | null;
+  narratorTrack?: NarratorTrack | null;
   audioDucking?: boolean;
   explainerProject?: ExplainerProject | null;
   exportEndedSignal?: number;
@@ -193,6 +195,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   captions = [],
   scripts = [],
   bgmTrack = null,
+  narratorTrack = null,
   audioDucking = false,
   explainerProject,
   exportEndedSignal = 0,
@@ -265,6 +268,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const explainerSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const narratorSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const intervalRef = useRef<number | null>(null);
   const isCancelledRef = useRef<boolean>(false);
   const lastEndedSignalRef = useRef<number>(exportEndedSignal);
@@ -317,6 +321,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         // ignore
       }
       bgmSourceRef.current = null;
+    }
+    if (narratorSourceRef.current) {
+      try {
+        narratorSourceRef.current.stop();
+      } catch {
+        // ignore
+      }
+      narratorSourceRef.current = null;
     }
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
@@ -599,8 +611,43 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
       }
 
+      // Attach Timeline Caption Narrator AI Audio Track (supports 0 - 150% gain via GainNode)
+      let narratorBufferSource: AudioBufferSourceNode | null = null;
+      let narratorAttached = false;
+      let narratorStartOffset = 0;
+      let narratorDecodedDur = 0;
+      if (
+        !isSoloExplainerWithAudio &&
+        narratorTrack?.url &&
+        !narratorTrack.muted &&
+        narratorTrack.volume > 0
+      ) {
+        try {
+          const resp = await fetch(narratorTrack.url);
+          const arrayBuf = await resp.arrayBuffer();
+          const decodedNarrator = await exportAudioCtx.decodeAudioData(arrayBuf);
+          narratorBufferSource = exportAudioCtx.createBufferSource();
+          narratorBufferSource.buffer = decodedNarrator;
+
+          const narratorGain = exportAudioCtx.createGain();
+          narratorGain.gain.value = Math.max(0, Math.min(1.5, narratorTrack.volume));
+
+          narratorBufferSource.connect(narratorGain);
+          narratorGain.connect(audioDest);
+          narratorSourceRef.current = narratorBufferSource;
+          narratorStartOffset = Math.max(0, narratorTrack.startSec || 0);
+          narratorDecodedDur = decodedNarrator.duration || narratorTrack.duration || 0;
+          audioSourcesConnected += 1;
+          narratorAttached = true;
+        } catch (narErr) {
+          console.warn('[ExportModal] Could not mux timeline narrator audio into export:', narErr);
+        }
+      }
+
       // Attach Real BGM Audio Track if loaded & audible
       let bgmBufferSource: AudioBufferSourceNode | null = null;
+      let bgmGainNode: GainNode | null = null;
+      let bgmBaseVol = 0;
       let bgmAttached = false;
       if (bgmTrack?.url && !bgmTrack.muted && bgmTrack.volume > 0) {
         try {
@@ -612,11 +659,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           bgmBufferSource.loop = Boolean(bgmTrack.loop);
 
           const bgmGain = exportAudioCtx.createGain();
-          const effectiveBgmVol = Math.max(
+          bgmBaseVol = Math.max(
             0,
             Math.min(1, bgmTrack.volume * (audioDucking ? 0.35 : 1.0))
           );
-          bgmGain.gain.value = effectiveBgmVol;
+          bgmGain.gain.value = bgmBaseVol;
+          bgmGainNode = bgmGain;
 
           bgmBufferSource.connect(bgmGain);
           bgmGain.connect(audioDest);
@@ -633,8 +681,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         audioSourcesConnected += 1;
       }
 
-      // If Safari fallback produced direct tracks, also route them into exportAudioCtx so BGM + SFX + speech mix cleanly
-      if (extraDirectAudioTracks.length > 0 && (bgmAttached || hasSfxCues)) {
+      // If Safari fallback produced direct tracks, also route them into exportAudioCtx so BGM + Narrator + SFX + speech mix cleanly
+      if (extraDirectAudioTracks.length > 0 && (bgmAttached || narratorAttached || hasSfxCues)) {
         try {
           const fallbackSrc = exportAudioCtx.createMediaStreamSource(
             new MediaStream(extraDirectAudioTracks)
@@ -652,6 +700,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           setCapturedAudioLabel(
             (bgmAttached ? 'Narator AI + Musik BGM' : 'Audio Narator AI') + sfxSuffix
           );
+        } else if (narratorAttached && bgmAttached) {
+          setCapturedAudioLabel(`Narator AI + BGM (-10 dB Ducking)${sfxSuffix} ikut direkam`);
+        } else if (narratorAttached) {
+          setCapturedAudioLabel(`Narator AI${sfxSuffix} ikut direkam`);
         } else if (bgmAttached) {
           setCapturedAudioLabel(`Audio video + BGM${sfxSuffix} ikut direkam`);
         } else if (hasSfxCues && audioSourcesConnected === 1) {
@@ -773,10 +825,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         });
       }
       if (explainerBufferSource) {
-        explainerBufferSource.start(0);
+        explainerBufferSource.start(exportAudioStart);
+      }
+      if (narratorBufferSource) {
+        narratorBufferSource.start(exportAudioStart + narratorStartOffset);
       }
       if (bgmBufferSource) {
-        bgmBufferSource.start(0);
+        // Schedule automatic -10 dB BGM ducking during active timeline narrator segment
+        if (bgmGainNode && bgmTrack && narratorAttached && narratorDecodedDur > 0) {
+          const duckedVol = Math.max(
+            0,
+            Math.min(1, bgmTrack.volume * Math.min(audioDucking ? 0.35 : 1.0, 0.316))
+          );
+          const duckStart = exportAudioStart + narratorStartOffset;
+          const duckEnd = duckStart + narratorDecodedDur;
+          bgmGainNode.gain.setValueAtTime(
+            narratorStartOffset <= 0.02 ? duckedVol : bgmBaseVol,
+            exportAudioStart
+          );
+          if (narratorStartOffset > 0.02) {
+            bgmGainNode.gain.setValueAtTime(bgmBaseVol, Math.max(exportAudioStart, duckStart - 0.06));
+            bgmGainNode.gain.linearRampToValueAtTime(duckedVol, duckStart + 0.04);
+          }
+          bgmGainNode.gain.setValueAtTime(duckedVol, duckEnd);
+          bgmGainNode.gain.linearRampToValueAtTime(bgmBaseVol, duckEnd + 0.12);
+        }
+        bgmBufferSource.start(exportAudioStart);
       }
       if (onSetPlaying) onSetPlaying(true);
 
@@ -1430,13 +1504,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <span className="font-semibold text-emerald-400 text-xs flex items-center gap-1 truncate">
                   <Volume2 className="w-3 h-3 shrink-0" />
                   <span className="truncate">
-                    {explainerProject?.active
+                    {explainerProject?.active ||
+                    (narratorTrack?.url && !narratorTrack.muted && narratorTrack.volume > 0)
                       ? bgmTrack && !bgmTrack.muted && bgmTrack.volume > 0
                         ? sfxCues.length > 0
-                          ? 'Narator + BGM + SFX'
-                          : 'Narator + BGM'
+                          ? 'Narator AI + BGM + SFX'
+                          : 'Narator AI + BGM'
                         : sfxCues.length > 0
-                        ? 'Narator + SFX'
+                        ? 'Narator AI + SFX'
                         : 'Narator AI'
                       : bgmTrack && !bgmTrack.muted && bgmTrack.volume > 0
                       ? sfxCues.length > 0
