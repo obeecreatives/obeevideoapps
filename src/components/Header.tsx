@@ -120,14 +120,14 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-      <header className="w-full h-11 bg-[#0e0f12] border-b border-zinc-800/70 px-3 sm:px-3.5 flex items-center justify-between gap-3 text-zinc-100 select-none shrink-0 z-40">
+      <header className="w-full h-11 bg-[#0e0f12] border-b border-zinc-800/70 px-2 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-3 text-zinc-100 select-none shrink-0 z-40 overflow-hidden">
         {/* Zone 1: Brand Wordmark + Project Switcher */}
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 overflow-hidden">
           <div className="flex items-center gap-2 shrink-0">
             <div className="w-7 h-7 rounded-lg bg-cyan-400 flex items-center justify-center text-black shrink-0">
               <Film className="w-4 h-4" />
             </div>
-            <span className="font-bold text-sm tracking-tight text-white whitespace-nowrap shrink-0">
+            <span className="hidden sm:inline font-bold text-sm tracking-tight text-white whitespace-nowrap shrink-0">
               obeeMotion
             </span>
           </div>
@@ -138,7 +138,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenProjectsHub}
-              className="flex items-center gap-1.5 bg-[#181a1f] hover:bg-[#222630] border border-zinc-800 hover:border-cyan-500/50 text-zinc-200 hover:text-white text-xs rounded-md px-2.5 py-1 cursor-pointer transition-colors max-w-[165px] sm:max-w-[230px]"
+              className="flex items-center gap-1.5 bg-[#181a1f] hover:bg-[#222630] border border-zinc-800 hover:border-cyan-500/50 text-zinc-200 hover:text-white text-xs rounded-md px-2 sm:px-2.5 py-1 cursor-pointer transition-colors min-w-0 max-w-full sm:max-w-[230px]"
               title="Buka Galeri Proyek (Projects Hub) · Kelola semua proyek tanpa saling menimpa"
             >
               <FolderOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
@@ -276,13 +276,13 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
         </div>
 
-        {/* Zone 3: Mobile Aspect Ratio + Primary Export CTA (Always visible, never clipped) */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Tablet Aspect Ratio + Primary Export CTA (Always visible, never clipped) */}
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <select
             value={aspectRatio}
             onChange={(e) => onSelectAspectRatio(e.target.value as AspectRatio)}
             aria-label="Rasio Video"
-            className="lg:hidden bg-[#1c1f26] border border-zinc-800 rounded-md px-2 py-1 text-cyan-400 font-semibold outline-none cursor-pointer text-xs"
+            className="hidden sm:block lg:hidden bg-[#1c1f26] border border-zinc-800 rounded-md px-2 py-1 text-cyan-400 font-semibold outline-none cursor-pointer text-xs"
           >
             <option value="16:9" className="bg-zinc-900 text-zinc-100">16:9</option>
             <option value="9:16" className="bg-zinc-900 text-zinc-100">9:16</option>
@@ -296,7 +296,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenCloudProjects}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 cloudSyncStatus === 'conflict'
                   ? 'bg-amber-950/50 hover:bg-amber-950/80 border-amber-500/60 text-amber-200'
                   : cloudUser
@@ -365,7 +365,8 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onManualSave}
               disabled={saveStatus === 'saving'}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181a1f] hover:bg-[#242832] border border-zinc-700/80 text-zinc-200 hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-md bg-[#181a1f] hover:bg-[#242832] border border-zinc-700/80 text-zinc-200 hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70"
+              aria-label="Simpan proyek"
               title={
                 lastSavedLabel
                   ? `Auto-save aktif · Tersimpan pukul ${lastSavedLabel} · Klik atau tekan Ctrl+S untuk simpan sekarang`
@@ -379,7 +380,7 @@ export const Header: React.FC<HeaderProps> = ({
               ) : (
                 <Save className="w-3.5 h-3.5 text-cyan-400" />
               )}
-              <span>{saveStatus === 'saving' ? 'Menyimpan...' : 'Simpan'}</span>
+              <span className="hidden sm:inline">{saveStatus === 'saving' ? 'Menyimpan...' : 'Simpan'}</span>
               {saveStatus === 'saved' && lastSavedLabel && (
                 <span className="hidden xl:inline text-[10px] font-mono tabular-nums text-zinc-400">
                   {lastSavedLabel}
@@ -391,7 +392,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenExport}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Ekspor</span>

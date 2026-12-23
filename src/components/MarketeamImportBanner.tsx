@@ -123,45 +123,46 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
   }
 
   return (
-    <div className="w-full bg-gradient-to-r from-[#101622] via-[#131a27] to-[#10151f] border-b border-cyan-500/40 px-3 py-2.5 text-zinc-100 shrink-0 z-30 shadow-lg">
+    <div className="w-full bg-gradient-to-r from-[#101622] via-[#131a27] to-[#10151f] border-b border-cyan-500/40 px-2.5 py-2 sm:px-3 sm:py-2.5 text-zinc-100 shrink-0 z-30 shadow-lg max-h-[42vh] lg:max-h-none overflow-y-auto">
       <div className="max-w-[1600px] mx-auto space-y-2">
-        {/* Top Row: Banner Title + Source Badge + Queue Selector (if array) + Minimize/Close */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/45 text-[11px] font-bold text-cyan-200 shrink-0">
+        {/* Top Row: Banner Title + Metadata + Pinned Top-Right Minimize/Close */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-x-2 gap-y-1 min-w-0 flex-1 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/45 text-[11px] font-bold text-cyan-200 shrink-0 whitespace-nowrap">
               {activeItem.sourceMode === 'json' ? (
-                <FileJson className="w-3.5 h-3.5 text-cyan-400" />
+                <FileJson className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               ) : (
-                <Link2 className="w-3.5 h-3.5 text-cyan-400" />
+                <Link2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               )}
-              <span>Paket Naskah MARKETEAM Dimuat</span>
+              <span className="sm:hidden">MARKETEAM Dimuat</span>
+              <span className="hidden sm:inline">Paket Naskah MARKETEAM Dimuat</span>
             </span>
 
-            <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700/80 text-[11px] font-semibold text-white">
+            <span className="text-[11px] font-semibold text-white truncate max-w-[150px] sm:max-w-none">
               {activeItem.brand}
             </span>
 
             {(activeItem.channel || activeItem.contentType) && (
-              <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-400/35 text-[10px] font-medium text-indigo-200">
-                {[activeItem.channel, activeItem.contentType].filter(Boolean).join(' · ')}
+              <span className="text-[10px] font-medium text-indigo-300/90 truncate">
+                · {[activeItem.channel, activeItem.contentType].filter(Boolean).join(' · ')}
               </span>
             )}
 
             {activeItem.brandColor && (
               <span
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-900/90 border border-zinc-700/80 text-[10px] font-mono text-zinc-300"
+                className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-400 shrink-0"
                 title={`Warna aksen brand: ${activeItem.brandColor}`}
               >
                 <span
                   className="w-2.5 h-2.5 rounded-sm border border-white/30"
                   style={{ backgroundColor: activeItem.brandColor }}
                 />
-                <span>{activeItem.brandColor}</span>
+                <span className="hidden sm:inline">{activeItem.brandColor}</span>
               </span>
             )}
 
             {(activeItem.scheduledFor || activeItem.scheduledTime) && (
-              <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] text-zinc-400">
                 <Calendar className="w-3 h-3 text-zinc-500" />
                 <span>
                   {[activeItem.scheduledFor, activeItem.scheduledTime].filter(Boolean).join(' ')}
@@ -170,7 +171,7 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {onEnableSafeZone && (
               <button
                 type="button"
@@ -233,8 +234,8 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
         )}
 
         {/* Middle Row: Title + Tagline + CTA + Script Preview + Copy */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-stretch">
-          <div className="lg:col-span-5 bg-[#0c0f15] border border-zinc-800/90 rounded-lg p-2 flex flex-col justify-between gap-1.5 min-w-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-1.5 sm:gap-2 items-stretch">
+          <div className="lg:col-span-5 bg-[#0c0f15] border border-zinc-800/90 rounded-lg p-2 flex flex-col justify-between gap-1 min-w-0">
             <div className="min-w-0">
               <div className="text-xs font-bold text-white leading-snug truncate" title={activeItem.title}>
                 {activeItem.title}
@@ -254,7 +255,7 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
           </div>
 
           <div className="lg:col-span-7 bg-[#0c0f15] border border-zinc-800/90 rounded-lg p-2 flex items-start justify-between gap-2 min-w-0">
-            <div className="flex-1 min-w-0 max-h-16 overflow-y-auto pr-1 text-[11px] text-zinc-300 leading-relaxed whitespace-pre-wrap">
+            <div className="flex-1 min-w-0 max-h-12 sm:max-h-16 overflow-y-auto pr-1 text-[11px] text-zinc-300 leading-relaxed whitespace-pre-wrap">
               {activeItem.script || (
                 <span className="text-zinc-500 italic">
                   (Tidak ada teks naskah — hanya judul &amp; metadata brand)
@@ -264,7 +265,7 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
             <button
               type="button"
               onClick={handleCopyScript}
-              className="px-2 py-1 rounded-md bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700 text-[10px] font-semibold text-zinc-200 flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+              className="px-2 py-1 rounded-md bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700 text-[10px] font-semibold text-zinc-200 flex items-center gap-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap"
               title="Salin seluruh naskah & CTA ke clipboard"
             >
               {copiedScript ? (
@@ -275,7 +276,8 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
               ) : (
                 <>
                   <Copy className="w-3 h-3 text-cyan-400" />
-                  <span>Salin Naskah</span>
+                  <span className="hidden sm:inline">Salin Naskah</span>
+                  <span className="sm:hidden">Salin</span>
                 </>
               )}
             </button>
@@ -283,40 +285,42 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
         </div>
 
         {/* Bottom Row: 3 Safe 1-Click Action Buttons (Non-destructive) */}
-        <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-          <span className="text-[10px] text-zinc-400">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 pt-0.5">
+          <span className="hidden sm:inline text-[10px] text-zinc-400">
             Proyek aktifmu aman (tidak ditimpa otomatis). Pilih aksi 1-klik:
           </span>
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:flex-wrap w-full sm:w-auto">
             <button
               type="button"
               onClick={() => onUseInExplainer(activeItem)}
-              className="px-2.5 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-black text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-black text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               title="Buka AI Motion Explainer dan isi prompt otomatis dari naskah MARKETEAM"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Gunakan di AI Motion Explainer</span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden truncate">AI Explainer</span>
+              <span className="hidden sm:inline">Gunakan di AI Motion Explainer</span>
             </button>
 
             <button
               type="button"
               onClick={() => onUseInBrollStudio(activeItem)}
-              className="px-2.5 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               title="Buka B-Roll Studio (Gaya Raymond Chin) dan isi naskah + warna brand"
             >
-              <Layers className="w-3.5 h-3.5 text-amber-400" />
-              <span>Gunakan di B-Roll Studio</span>
+              <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="sm:hidden truncate">B-Roll Studio</span>
+              <span className="hidden sm:inline">Gunakan di B-Roll Studio</span>
             </button>
 
             <button
               type="button"
               onClick={handleCreateProjectClick}
               disabled={isCreatingProject}
-              className="px-2.5 py-1.5 rounded-lg bg-[#192231] hover:bg-[#223047] border border-cyan-500/45 text-cyan-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              className="col-span-2 sm:col-span-1 px-2.5 py-1.5 rounded-lg bg-[#192231] hover:bg-[#223047] border border-cyan-500/45 text-cyan-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
               title="Simpan proyek aktif terlebih dahulu, lalu buat proyek baru terpisah berisi urutan [Script: HOOK], [Script: BODY], [Script: CTA]"
             >
-              <FilePlus2 className="w-3.5 h-3.5 text-cyan-400" />
-              <span>
+              <FilePlus2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">
                 {isCreatingProject
                   ? 'Membuat Proyek...'
                   : 'Buat Proyek Baru & Masukkan ke Track Teks'}

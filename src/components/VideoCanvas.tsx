@@ -3110,35 +3110,44 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             </div>
           )}
 
-          {/* Discreet Center Play Overlay only when paused */}
+          {/* Discreet Center Play Overlay only when paused (shifted above caption zone on 9:16) */}
           {!isPlaying && (
             <button
               type="button"
               onClick={onTogglePlay}
-              className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-black/50 hover:bg-cyan-400 text-white hover:text-black border border-white/20 hover:border-cyan-300 flex items-center justify-center shadow-xl transition-all backdrop-blur-sm cursor-pointer z-10"
+              className={`absolute ${
+                aspectRatio === '9:16'
+                  ? 'top-[32%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-11 h-11 sm:w-12 sm:h-12'
+                  : 'inset-0 m-auto w-12 h-12 sm:w-14 sm:h-14'
+              } rounded-full bg-black/50 hover:bg-cyan-400 text-white hover:text-black border border-white/20 hover:border-cyan-300 flex items-center justify-center shadow-xl transition-all backdrop-blur-sm cursor-pointer z-10`}
               title="Putar Video (Spasi)"
+              aria-label="Putar Video"
             >
-              <Play className="w-6 h-6 fill-current translate-x-0.5" />
+              <Play
+                className={`${
+                  aspectRatio === '9:16' ? 'w-5 h-5' : 'w-5 h-5 sm:w-6 sm:h-6'
+                } fill-current translate-x-0.5`}
+              />
             </button>
           )}
         </div>
       </div>
 
       {/* CapCut-style 3-Zone Bottom Transport Bar (Left Timecode | Center Play | Right Ratio & Layout) */}
-      <div className="h-10 px-3 bg-[#16181d] flex items-center justify-between gap-2 shrink-0 text-xs relative">
+      <div className="h-10 px-2 sm:px-3 bg-[#16181d] flex items-center justify-between gap-1 sm:gap-2 shrink-0 text-xs relative overflow-hidden">
         {/* Left: Timecode */}
-        <div className="font-mono tabular-nums text-[11px] flex items-center gap-1 shrink-0">
+        <div className="font-mono tabular-nums text-[10px] sm:text-[11px] flex items-center gap-0.5 sm:gap-1 shrink-0">
           <span className="text-cyan-400 font-semibold">{formatPlayerTime(currentTime)}</span>
           <span className="text-zinc-600">/</span>
           <span className="text-zinc-400">{formatPlayerTime(duration)}</span>
         </div>
 
         {/* Center: Rewind / Play-Pause / FastForward (matching CapCut center transport bar) */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           <button
             type="button"
             onClick={() => onTimeUpdate(Math.max(0, Number((currentTime - 5).toFixed(2))))}
-            className="w-7 h-7 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-6 h-6 sm:w-7 sm:h-7 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
             title="Mundur 5 detik"
             aria-label="Mundur 5 detik"
           >
@@ -3147,7 +3156,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           <button
             type="button"
             onClick={onTogglePlay}
-            className="w-8 h-8 rounded-md hover:bg-zinc-800 text-zinc-100 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-md hover:bg-zinc-800 text-zinc-100 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
             title={isPlaying ? 'Jeda (Spasi)' : 'Putar (Spasi)'}
             aria-label={isPlaying ? 'Jeda' : 'Putar'}
           >
@@ -3160,7 +3169,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           <button
             type="button"
             onClick={() => onTimeUpdate(Math.min(duration || 15, Number((currentTime + 5).toFixed(2))))}
-            className="w-7 h-7 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-6 h-6 sm:w-7 sm:h-7 rounded-md hover:bg-zinc-800 text-zinc-300 hover:text-cyan-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
             title="Maju 5 detik"
             aria-label="Maju 5 detik"
           >
@@ -3169,16 +3178,17 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         </div>
 
         {/* Right: Audio Mute + Aspect Ratio + Quick Default/Vertical Toggle */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setIsMuted(!isMuted)}
-            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+            className={`p-1 sm:p-1.5 rounded-md transition-colors cursor-pointer ${
               isMuted
                 ? 'bg-rose-500/15 text-rose-400'
                 : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
             }`}
             title={isMuted ? 'Nyalakan Suara' : 'Bisukan Suara'}
+            aria-label={isMuted ? 'Nyalakan Suara' : 'Bisukan Suara'}
           >
             {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
@@ -3187,17 +3197,20 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             <button
               type="button"
               onClick={onRotateActiveVideo}
-              className={`px-2 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+              className={`px-1.5 sm:px-2 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
                 activeClip?.rotation
                   ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
                   : 'bg-[#0e1014] hover:bg-zinc-800 border-zinc-700/80 text-zinc-300 hover:text-cyan-400'
               }`}
               title="Putar Video 90° (Otomatis tukar rasio 16:9 ⇄ 9:16)"
+              aria-label="Putar Video 90 derajat"
             >
-              <RotateCw className="w-3 h-3" />
-              <span className="font-mono tabular-nums">
-                {activeClip?.rotation ? `${activeClip.rotation}°` : 'Putar'}
-              </span>
+              <RotateCw className="w-3 h-3 shrink-0" />
+              {activeClip?.rotation ? (
+                <span className="font-mono tabular-nums">{activeClip.rotation}°</span>
+              ) : (
+                <span className="hidden sm:inline font-mono tabular-nums">Putar</span>
+              )}
             </button>
           )}
 
@@ -3228,7 +3241,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               onChange={(e) => onSelectAspectRatio(e.target.value as AspectRatio)}
               aria-label="Rasio Aspek"
               title="Ubah Rasio Aspek Video"
-              className="bg-[#0e1014] hover:bg-zinc-800 border border-zinc-700/80 rounded px-1.5 py-0.5 text-[11px] font-mono text-cyan-400 font-semibold outline-none cursor-pointer"
+              className="bg-[#0e1014] hover:bg-zinc-800 border border-zinc-700/80 rounded px-1 sm:px-1.5 py-0.5 text-[10px] sm:text-[11px] font-mono text-cyan-400 font-semibold outline-none cursor-pointer"
             >
               <option value="16:9" className="bg-zinc-900 text-zinc-100">16:9</option>
               <option value="9:16" className="bg-zinc-900 text-zinc-100">9:16</option>
