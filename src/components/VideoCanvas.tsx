@@ -1775,7 +1775,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const displayText = isHormozi ? fullRawText.toUpperCase() : fullRawText;
       const rawTokens = displayText.split(/\s+/).filter(Boolean);
       const spaceW = ctx.measureText(' ').width;
-      const maxCapWidth = width * 0.84;
+      const isVerticalSafeZoneMode = aspectRatio === '9:16' && !isExplainerActive;
+      const maxCapWidth = isVerticalSafeZoneMode ? width * 0.72 : width * 0.84;
 
       // Wrap tokens into up to 3 lines (preserving token indices for Karaoke / highlightWord)
       interface CapLineToken {
@@ -1811,16 +1812,20 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const lineHeight = fontSize * (isHormozi ? 1.24 : 1.32);
       const boxPadX = fontSize * (isClean ? 0.72 : 0.65);
       const boxPadY = fontSize * (isClean ? 0.38 : 0.36);
-      const boxW = Math.min(width * 0.92, maxMeasuredLineW + boxPadX * 2);
+      const boxW = Math.min(
+        isVerticalSafeZoneMode ? width * 0.74 : width * 0.92,
+        maxMeasuredLineW + boxPadX * 2
+      );
       const boxH = visibleLines.length * lineHeight + boxPadY * 2;
 
+      const capX = isVerticalSafeZoneMode ? width * 0.46 : width / 2;
       const capY = isExplainerActive
         ? height - boxH / 2 - Math.round(height * 0.045)
-        : aspectRatio === '9:16'
-        ? height * 0.74
+        : isVerticalSafeZoneMode
+        ? Math.max(height * 0.22 + boxH / 2, Math.min(height * 0.66, height * 0.745 - boxH / 2))
         : height * 0.84;
 
-      ctx.translate(width / 2, capY);
+      ctx.translate(capX, capY);
 
       // Draw style-specific backdrop container (Hormozi Pop has NO heavy box — bold floating stroke text!)
       if (isClean) {

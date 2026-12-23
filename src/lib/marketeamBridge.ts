@@ -373,23 +373,34 @@ function pickHighlightWord(text: string): string | undefined {
 
 type DetectedSectionTag = 'hook' | 'body' | 'cta' | 'visual';
 
-const STANDALONE_SECTION_LABEL_RE =
-  /^[\[*#\s]*(?:script\s*:\s*)?(hook|pembuka|opening|intro|body|isi|poin\s*\d*|cta|penutup|call\s*to\s*action|visual|b-?roll|audio|sfx)(?:\s*\d+)?(?:\s*\([^)]*\))?[\]*#\s]*[:\-–—]?\s*$/i;
+const KNOWN_SECTION_KEYWORDS =
+  'hook|pembuka|opening|intro|hero\\s+headline|headline|subheadline|sub\\s+headline|body|isi|poin\\s*\\d*|narasi|voiceover|vo|cta|penutup|closing|call\\s*to\\s*action|visual\\s+direction|visual|b-?roll|audio|sfx|scene\\s*\\d*|slide\\s*\\d*';
 
-const INLINE_SECTION_PREFIX_RE =
-  /^[\[*#\s]*(?:script\s*:\s*)?(hook|pembuka|opening|intro|body|isi|poin\s*\d*|cta|penutup|call\s*to\s*action|visual|b-?roll|audio|sfx)(?:\s*\d+)?(?:\s*\([^)]*\))?[\]*#\s]*[:\-–—]\s*/i;
+const STANDALONE_SECTION_LABEL_RE = new RegExp(
+  `^[\\[*#\\s]*(?:script\\s*:\\s*)?(${KNOWN_SECTION_KEYWORDS})(?:\\s*\\d+)?(?:\\s*\\([^)]*\\))?[\\]*#\\s]*[:\\-–—]?\\s*$`,
+  'i'
+);
+
+const INLINE_SECTION_PREFIX_RE = new RegExp(
+  `^[\\[*#\\s]*(?:script\\s*:\\s*)?(${KNOWN_SECTION_KEYWORDS})(?:\\s*\\d+)?(?:\\s*\\([^)]*\\))?[\\]*#\\s]*[:\\-–—]\\s*`,
+  'i'
+);
+
+// Catch any standalone 1–2 word header ending with a colon (e.g. `TAGLINE:`, `ANGLE:`, `OFFER:`)
+const GENERIC_STANDALONE_HEADER_RE =
+  /^[\[*#\s]*[A-Za-z][A-Za-z0-9/-]*(?:\s+[A-Za-z0-9/-]+){0,2}[\]*#\s]*:\s*$/;
 
 function classifySectionTag(rawKeyword: string): DetectedSectionTag {
   const k = rawKeyword.toLowerCase().trim();
-  if (/^(hook|pembuka|opening|intro)/.test(k)) return 'hook';
-  if (/^(cta|penutup|call\s*to\s*action)/.test(k)) return 'cta';
+  if (/^(hook|pembuka|opening|intro|hero\s+headline|headline)/.test(k)) return 'hook';
+  if (/^(cta|penutup|closing|call\s*to\s*action)/.test(k)) return 'cta';
   if (/^(visual|b-?roll|audio|sfx)/.test(k)) return 'visual';
   return 'body';
 }
 
 function stripSectionPrefixes(raw: string): string {
   let out = raw.trim();
-  // Strip repeated leading labels like `[Script: HOOK]`, `HOOK:`, `**BODY:**`, `CTA -`
+  // Strip repeated leading labels like `[Script: HOOK]`, `HOOK:`, `HERO HEADLINE:`, `VISUAL DIRECTION:`
   for (let i = 0; i < 4; i++) {
     const prev = out;
     out = out
@@ -398,8 +409,8 @@ function stripSectionPrefixes(raw: string): string {
       .trim();
     if (out === prev) break;
   }
-  // If after stripping it's only a bare label with no content, return empty string
-  if (STANDALONE_SECTION_LABEL_RE.test(out)) {
+  // If after stripping it's only a bare label / standalone short header with no sentence content, return empty
+  if (STANDALONE_SECTION_LABEL_RE.test(out) || GENERIC_STANDALONE_HEADER_RE.test(out)) {
     return '';
   }
   return out;
@@ -443,14 +454,19 @@ function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] 
   let pendingVisualCue = '';
 
   for (const line of rawLines) {
-    // 1. Standalone section label line (e.g. `HOOK:`, `BODY:`, `ISI:`, `CTA:`, `VISUAL:`)
+    // 1. Standalone section label line (e.g. `HOOK:`, `BODY:`, `ISI:`, `CTA:`, `VISUAL DIRECTION:`, `HERO HEADLINE:`, `SUBHEADLINE:`)
     const standaloneMatch = line.match(STANDALONE_SECTION_LABEL_RE);
     if (standaloneMatch) {
       pendingSection = classifySectionTag(standaloneMatch[1]);
       continue;
     }
 
-    // 2. Inline labeled line (e.g. `HOOK: Pernah merasa...` or `VISUAL: Tampilkan grafik`)
+    // 1b. Generic 1–2 word standalone header ending with `:` (drop header, let next line carry content)
+    if (GENERIC_STANDALONE_HEADER_RE.test(line)) {
+      continue;
+    }
+
+    // 2. Inline labeled line (e.g. `HOOK: Pernah merasa...` or `VISUAL DIRECTION: Tampilkan grafik`)
     const inlineMatch = line.match(INLINE_SECTION_PREFIX_RE);
     let lineSection: DetectedSectionTag | null = pendingSection;
     if (inlineMatch) {
@@ -461,7 +477,7 @@ function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] 
     const cleanText = stripSectionPrefixes(line);
     if (!cleanText) continue;
 
-    // 3. Visual cue lines attach to previous or next spoken segment instead of becoming duplicate caption text
+    // 3. Visual cue lines attach to previous or next spoken segment instead of becoming caption text
     if (lineSection === 'visual') {
       if (entries.length > 0 && !entries[entries.length - 1].visualCue) {
         entries[entries.length - 1].visualCue = cleanText;
@@ -624,7 +640,7 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   const captions: CaptionItem[] = [];
 
   segments.forEach((seg, idx) => {
-    const cleanText = stripSectionPrefixes(seg.text) || seg.text.trim();
+    const cleanText = stripSectionPrefixes(seg.text);
     if (!cleanText) return;
     const dur = estimateSegmentDuration(cleanText);
     const startSec = Number(cursor.toFixed(2));
@@ -643,9 +659,10 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       color: seg.color,
     });
 
+    // On-screen Caption track displays clean narration text ONLY (no internal `[Script: ...]` prefix)
     captions.push({
       id: `mt-cap-${stamp}-${idx}`,
-      text: `${seg.label} ${cleanText}`.slice(0, 140),
+      text: cleanText.slice(0, 140),
       startSec,
       endSec,
       style: seg.phase === 'cta' ? 'neon-glow' : 'alex-hormozi',
