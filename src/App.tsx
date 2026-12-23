@@ -2340,13 +2340,21 @@ export default function App() {
         }
       }
 
-      const primaryUrl =
-        restoredClips[0]?.sourceUrl ||
-        (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
-          ? saved.currentProject.videoUrl
-          : SAMPLE_PROJECTS[0].videoUrl);
+      const wasIntentionallyEmptyV1 =
+        Array.isArray(saved.videoClips) &&
+        saved.videoClips.length === 0 &&
+        !saved.currentProject?.videoUrl;
 
-      if (restoredClips.length > 0) {
+      const primaryUrl = wasIntentionallyEmptyV1
+        ? ''
+        : restoredClips[0]?.sourceUrl ||
+          (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
+            ? saved.currentProject.videoUrl
+            : SAMPLE_PROJECTS[0].videoUrl);
+
+      if (wasIntentionallyEmptyV1) {
+        setVideoClips([]);
+      } else if (restoredClips.length > 0) {
         setVideoClips(restoredClips);
       } else {
         setVideoClips([
@@ -2922,13 +2930,21 @@ export default function App() {
           }
         }
 
-        const primaryUrl =
-          restoredClips[0]?.sourceUrl ||
-          (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
-            ? saved.currentProject.videoUrl
-            : SAMPLE_PROJECTS[0].videoUrl);
+        const wasIntentionallyEmptyV1 =
+          Array.isArray(saved.videoClips) &&
+          saved.videoClips.length === 0 &&
+          !saved.currentProject?.videoUrl;
 
-        if (restoredClips.length > 0) {
+        const primaryUrl = wasIntentionallyEmptyV1
+          ? ''
+          : restoredClips[0]?.sourceUrl ||
+            (saved.currentProject?.videoUrl && !saved.currentProject.videoUrl.startsWith('blob:')
+              ? saved.currentProject.videoUrl
+              : SAMPLE_PROJECTS[0].videoUrl);
+
+        if (wasIntentionallyEmptyV1) {
+          setVideoClips([]);
+        } else if (restoredClips.length > 0) {
           setVideoClips(restoredClips);
         } else {
           setVideoClips([

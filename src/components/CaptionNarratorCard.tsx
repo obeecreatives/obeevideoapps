@@ -81,6 +81,20 @@ export const CaptionNarratorCard: React.FC<CaptionNarratorCardProps> = ({
     };
   }, [narratorTrack?.url]);
 
+  // Keep audition audio volume in sync live when user drags slider or mutes
+  useEffect(() => {
+    const audio = auditionAudioRef.current;
+    if (!audio || !narratorTrack) return;
+    audio.volume = narratorTrack.muted ? 0 : Math.max(0, Math.min(1, narratorTrack.volume));
+  }, [narratorTrack?.volume, narratorTrack?.muted]);
+
+  // Keep audition audio volume in sync live when user drags slider or mutes
+  useEffect(() => {
+    const audio = auditionAudioRef.current;
+    if (!audio || !narratorTrack) return;
+    audio.volume = narratorTrack.muted ? 0 : Math.max(0, Math.min(1, narratorTrack.volume));
+  }, [narratorTrack?.volume, narratorTrack?.muted]);
+
   const handleToggleAudition = () => {
     if (!narratorTrack?.url) return;
     if (!auditionAudioRef.current) {

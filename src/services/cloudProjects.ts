@@ -176,6 +176,17 @@ export function prepareCloudPayload(data: PersistedProjectData): {
     hasLocalMedia = true;
   }
 
+  const narratorTrack = data.narratorTrack
+    ? {
+        ...data.narratorTrack,
+        url: sanitizeMediaUrl(data.narratorTrack.url),
+        sourceText: (data.narratorTrack.sourceText || '').slice(0, 8_000),
+      }
+    : null;
+  if (narratorTrack?.mediaId || data.narratorTrack?.url?.startsWith('blob:')) {
+    hasLocalMedia = true;
+  }
+
   const explainerProject = data.explainerProject
     ? {
         ...data.explainerProject,
@@ -205,6 +216,7 @@ export function prepareCloudPayload(data: PersistedProjectData): {
     zoomKeyframes: (data.zoomKeyframes || []).slice(0, 200),
     audioDucking: Boolean(data.audioDucking),
     bgmTrack,
+    narratorTrack,
     explainerProject,
     explainerAudioMediaId: data.explainerAudioMediaId,
     rawTranscript: (data.rawTranscript || '').slice(0, 40_000),

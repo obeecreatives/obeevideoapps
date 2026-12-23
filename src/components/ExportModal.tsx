@@ -586,9 +586,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         return false;
       };
 
-      // Attach audio from original video footage (unless solo AI Explainer replaces it)
+      // Attach audio from original video footage (unless solo AI Explainer replaces it or V1 is empty)
       if (!isSoloExplainerWithAudio) {
         for (const vidEl of videoElements) {
+          const hasSrc = Boolean(vidEl.getAttribute('src')?.trim() || vidEl.currentSrc);
+          if (!hasSrc) continue;
           const attached = await attachVideoAudio(vidEl);
           if (attached) audioSourcesConnected += 1;
         }

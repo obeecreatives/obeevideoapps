@@ -2612,13 +2612,25 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     }
 
-    if (narratorGainNodeRef.current) {
+    if (narratorGainNodeRef.current && narratorSourceBoundElRef.current === narEl) {
       narratorGainNodeRef.current.gain.value = targetGain;
       narEl.volume = 1.0;
     } else {
       narEl.volume = Math.max(0, Math.min(1, targetGain));
     }
   }, [narratorTrack, isMuted, isExporting]);
+
+  // Clean up narrator WebAudio context on unmount to prevent AudioContext leaks
+  useEffect(() => {
+    return () => {
+      if (narratorAudioCtxRef.current) {
+        narratorAudioCtxRef.current.close().catch(() => {});
+        narratorAudioCtxRef.current = null;
+      }
+      narratorGainNodeRef.current = null;
+      narratorSourceBoundElRef.current = null;
+    };
+  }, []);
 
   // Sync Timeline Caption Narrator AI Play/Pause & Window Entry/Exit (works even when V1 video is empty)
   useEffect(() => {

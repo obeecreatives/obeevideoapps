@@ -744,8 +744,8 @@ app.post('/api/ai/caption-voiceover', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Teks caption tidak mengandung kata yang bisa dibacakan.' });
     }
 
-    const ai = createAiClient();
-    if (!ai) {
+    const aiV1Beta = createAiClient('v1beta');
+    if (!aiV1Beta) {
       return res.status(503).json({
         error: 'GEMINI_API_KEY belum terkonfigurasi di server.',
       });
@@ -778,51 +778,75 @@ app.post('/api/ai/caption-voiceover', async (req: Request, res: Response) => {
       cleanedText,
     ].join('\n');
 
+    const candidateModels = ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-lite-tts'];
     let lastErr: any = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const ttsResponse = await ai.models.generateContent({
-          model: 'gemini-2.5-flash-preview-tts',
-          contents: [{ role: 'user', parts: [{ text: ttsPrompt }] }],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: persona.voiceName,
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const isLegacyPreview = modelName === 'gemini-2.5-flash-preview-tts';
+          // Aoede is supported on gemini-2.5-flash-preview-tts; if falling back to lite-tts, map Aoede -> Zephyr safely
+          const effectiveVoiceName =
+            !isLegacyPreview && persona.voiceName === 'Aoede' ? 'Zephyr' : persona.voiceName;
+
+          const ttsResponse = await aiV1Beta.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  isLegacyPreview
+                    ? { text: ttsPrompt }
+                    : {
+                        text: cleanedText,
+                        speechMetadata: {
+                          style: `${effectiveStyle}. ${paceInstruction} Natural Indonesian pronunciation with human comma and period pauses.`,
+                        },
+                      },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: effectiveVoiceName,
+                  },
                 },
               },
             },
-          },
-        });
-
-        const parts = ttsResponse.candidates?.[0]?.content?.parts || [];
-        const audioPart = parts.find((p: any) => p?.inlineData?.data);
-        const base64Audio = audioPart?.inlineData?.data;
-        const mimeType = audioPart?.inlineData?.mimeType || 'audio/L16;codec=pcm;rate=24000';
-
-        if (!base64Audio) {
-          return res.status(502).json({
-            error: 'Model Gemini TTS tidak mengembalikan data audio. Coba ulangi beberapa saat lagi.',
           });
-        }
 
-        const audioUrl = pcm24kMonoToWavBase64(base64Audio, mimeType);
-        return res.json({
-          success: true,
-          audioUrl,
-          voiceId: normalizedVoiceId,
-          voiceName: persona.voiceName,
-          voiceLabel: persona.label,
-        });
-      } catch (ttsErr: any) {
-        lastErr = ttsErr;
-        const status = ttsErr?.status || ttsErr?.statusCode;
-        if (attempt === 0 && (status === 503 || String(ttsErr?.message || '').includes('503'))) {
-          await new Promise((r) => setTimeout(r, 1200));
-          continue;
+          const parts = ttsResponse.candidates?.[0]?.content?.parts || [];
+          const audioPart = parts.find((p: any) => p?.inlineData?.data);
+          const base64Audio = audioPart?.inlineData?.data;
+          const mimeType = audioPart?.inlineData?.mimeType || 'audio/L16;codec=pcm;rate=24000';
+
+          if (!base64Audio) {
+            lastErr = new Error('Model Gemini TTS tidak mengembalikan data audio.');
+            break;
+          }
+
+          const audioUrl = pcm24kMonoToWavBase64(base64Audio, mimeType);
+          return res.json({
+            success: true,
+            audioUrl,
+            voiceId: normalizedVoiceId,
+            voiceName: effectiveVoiceName,
+            voiceLabel: persona.label,
+            modelUsed: modelName,
+          });
+        } catch (ttsErr: any) {
+          lastErr = ttsErr;
+          const status = ttsErr?.status || ttsErr?.statusCode;
+          const msg = String(ttsErr?.message || '');
+          if (attempt === 0 && (status === 503 || msg.includes('503'))) {
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
+          }
+          break;
         }
-        break;
       }
     }
 

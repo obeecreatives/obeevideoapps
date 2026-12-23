@@ -334,12 +334,27 @@ export function saveProjectShadowSync(
       window.localStorage.setItem(SHADOW_STORAGE_KEY, serialized);
       return true;
     }
-    // Strip large inline data: images in shadow copy only (IndexedDB still holds full data)
+    // Strip large inline data: media in shadow copy only (IndexedDB still holds full data)
+    const stripLargeDataUri = (u: string | undefined): string =>
+      u && u.startsWith('data:') && u.length > 50_000 ? '' : u || '';
+
     const compactData: PersistedProjectData = {
       ...record.data,
+      bgmTrack: record.data.bgmTrack
+        ? { ...record.data.bgmTrack, url: stripLargeDataUri(record.data.bgmTrack.url) }
+        : null,
+      narratorTrack: record.data.narratorTrack
+        ? { ...record.data.narratorTrack, url: stripLargeDataUri(record.data.narratorTrack.url) }
+        : null,
+      explainerProject: record.data.explainerProject
+        ? {
+            ...record.data.explainerProject,
+            audioUrl: stripLargeDataUri(record.data.explainerProject.audioUrl),
+          }
+        : null,
       brolls: record.data.brolls.map((b) => ({
         ...b,
-        url: b.url && b.url.startsWith('data:') && b.url.length > 50_000 ? '' : b.url,
+        url: stripLargeDataUri(b.url),
         motionGraphic: b.motionGraphic
           ? {
               ...b.motionGraphic,
