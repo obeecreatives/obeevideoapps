@@ -408,11 +408,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   // Helper to get the video element for a specific clip (always reuse videoRef for primary URL!)
   const getVideoForClip = useCallback(
     (clip: VideoClip | undefined): HTMLVideoElement | null => {
-      if (!clip) return videoRef.current;
+      if (Array.isArray(videoClips) && videoClips.length === 0) return null;
+      if (!clip || !clip.sourceUrl || !clip.sourceUrl.trim()) return null;
       if (clip.sourceUrl === videoUrl) return videoRef.current;
       return clipVideosMap.current.get(clip.sourceUrl) || videoRef.current;
     },
-    [videoUrl, videoRef]
+    [videoClips, videoUrl, videoRef]
   );
 
   // Helper to get active video element at currentTimeRef
@@ -2098,10 +2099,25 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         nextTime = expAudio.currentTime;
       } else if (!(isExplainerActive && layoutSettings.type === 'solo')) {
         // Lock timeline to hardware-decoded <video> element clock — ZERO mid-playback seek fights!
+        const hasRealVideoClip = Array.isArray(videoClips)
+          ? videoClips.length > 0
+          : Boolean(videoUrl && videoUrl.trim());
         const { clip, index } = findClipAtTime(currentTimeRef.current);
-        const vid = getVideoForClip(clip);
+        const clipHasSource = Boolean(
+          hasRealVideoClip && clip && clip.sourceUrl && clip.sourceUrl.trim()
+        );
+        const vid = clipHasSource ? getVideoForClip(clip) : null;
+        const vidHasSource = Boolean(vid && vid.getAttribute('src')?.trim());
+        const vidFailed = Boolean(
+          vid &&
+            (vid.error || vid.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)
+        );
 
-        if (vid && !vid.paused && !vid.ended && vid.readyState >= 2) {
+        if (!clipHasSource || !vid || !vidHasSource || vidFailed) {
+          // Empty V1 canvas, missing video.src, or failed media load (e.g. 403/404):
+          // Keep advancing timeline clock smoothly so Script, Captions & B-Roll preview never freeze!
+          nextTime = currentTimeRef.current + deltaSec;
+        } else if (!vid.paused && !vid.ended && vid.readyState >= 2) {
           const mediaPos =
             typeof reportedMediaTime === 'number' && Number.isFinite(reportedMediaTime)
               ? reportedMediaTime
@@ -2168,7 +2184,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             }
             activeClipIdRef.current = nextClip.id;
           }
-        } else if (vid && vid.ended) {
+        } else if (vid.ended) {
           const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
           const vidDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
           if (vidDur > 0 && expectedLocal < vidDur - 0.15 && now - lastPlayNudgeAt > 350) {
@@ -2177,27 +2193,22 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           } else {
             nextTime = currentTimeRef.current + deltaSec;
           }
-        } else if (vid && vid.paused && !vid.ended && currentTimeRef.current < duration - 0.1) {
+        } else if (vid.paused && !vid.ended && currentTimeRef.current < duration - 0.1) {
           // Recover automatically if Chromium/browser momentarily paused the decoder during an effect, seek, or tab switch
           if (now - lastPlayNudgeAt > 350) {
             lastPlayNudgeAt = now;
-            if (vid.readyState < 2 || vid.error) {
+            if (vid.readyState < 2) {
               const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
-              wakeUpVideoElement(vid, expectedLocal, true, Boolean(vid.error));
+              wakeUpVideoElement(vid, expectedLocal, true, false);
             } else {
               vid.play().catch(() => {});
             }
           }
-        } else {
-          // Video is still buffering; if decoder was evicted in background tab, reload cleanly
-          if (vid && vid.src && (vid.error || (vid.readyState === 0 && vid.networkState === HTMLMediaElement.NETWORK_EMPTY))) {
-            if (now - lastPlayNudgeAt > 500) {
-              lastPlayNudgeAt = now;
-              const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
-              wakeUpVideoElement(vid, expectedLocal, true, true);
-            }
-          } else if (!vid || !vid.src) {
-            nextTime = currentTimeRef.current + deltaSec;
+        } else if (vid.readyState === 0 && vid.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+          if (now - lastPlayNudgeAt > 500) {
+            lastPlayNudgeAt = now;
+            const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
+            wakeUpVideoElement(vid, expectedLocal, true, true);
           }
         }
       } else {
@@ -2372,7 +2383,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       if (!(isExplainerActive && layoutSettings.type === 'solo') && currentTimeRef.current < duration - 0.15) {
         const { clip: clipNow } = findClipAtTime(currentTimeRef.current);
         const activeVid = getVideoForClip(clipNow);
-        if (activeVid && activeVid.src) {
+        if (
+          activeVid &&
+          activeVid.getAttribute('src')?.trim() &&
+          !activeVid.error &&
+          activeVid.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE
+        ) {
           if (activeVid !== lastTrackedVid) {
             lastTrackedVid = activeVid;
             lastDecodedFrameCount = getDecodedFrameCount(activeVid) ?? -1;
@@ -2447,6 +2463,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     isExplainerActive,
     explainerProject?.audioUrl,
     layoutSettings.type,
+    videoClips,
+    videoUrl,
     clipsToUse,
     findClipAtTime,
     getVideoForClip,
@@ -2855,7 +2873,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           >
             <video
               ref={videoRef}
-              src={videoUrl}
+              src={videoUrl && videoUrl.trim() ? videoUrl : undefined}
               crossOrigin={isLocalSource ? undefined : 'anonymous'}
               playsInline
               preload="auto"

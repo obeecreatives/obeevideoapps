@@ -371,6 +371,124 @@ function pickHighlightWord(text: string): string | undefined {
   return words.sort((a, b) => b.length - a.length)[0];
 }
 
+type DetectedSectionTag = 'hook' | 'body' | 'cta' | 'visual';
+
+const STANDALONE_SECTION_LABEL_RE =
+  /^[\[*#\s]*(?:script\s*:\s*)?(hook|pembuka|opening|intro|body|isi|poin\s*\d*|cta|penutup|call\s*to\s*action|visual|b-?roll|audio|sfx)(?:\s*\d+)?(?:\s*\([^)]*\))?[\]*#\s]*[:\-–—]?\s*$/i;
+
+const INLINE_SECTION_PREFIX_RE =
+  /^[\[*#\s]*(?:script\s*:\s*)?(hook|pembuka|opening|intro|body|isi|poin\s*\d*|cta|penutup|call\s*to\s*action|visual|b-?roll|audio|sfx)(?:\s*\d+)?(?:\s*\([^)]*\))?[\]*#\s]*[:\-–—]\s*/i;
+
+function classifySectionTag(rawKeyword: string): DetectedSectionTag {
+  const k = rawKeyword.toLowerCase().trim();
+  if (/^(hook|pembuka|opening|intro)/.test(k)) return 'hook';
+  if (/^(cta|penutup|call\s*to\s*action)/.test(k)) return 'cta';
+  if (/^(visual|b-?roll|audio|sfx)/.test(k)) return 'visual';
+  return 'body';
+}
+
+function stripSectionPrefixes(raw: string): string {
+  let out = raw.trim();
+  // Strip repeated leading labels like `[Script: HOOK]`, `HOOK:`, `**BODY:**`, `CTA -`
+  for (let i = 0; i < 4; i++) {
+    const prev = out;
+    out = out
+      .replace(/^\[script\s*:\s*[^\]]+\]\s*/i, '')
+      .replace(INLINE_SECTION_PREFIX_RE, '')
+      .trim();
+    if (out === prev) break;
+  }
+  // If after stripping it's only a bare label with no content, return empty string
+  if (STANDALONE_SECTION_LABEL_RE.test(out)) {
+    return '';
+  }
+  return out;
+}
+
+interface NormalizedScriptEntry {
+  section: DetectedSectionTag | null;
+  text: string;
+  visualCue?: string;
+}
+
+function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] {
+  const rawLines = rawScript
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (rawLines.length === 0) return [];
+
+  // Single block without line breaks: split by sentences if long enough
+  if (rawLines.length === 1) {
+    const inlineMatch = rawLines[0].match(INLINE_SECTION_PREFIX_RE);
+    const detected = inlineMatch ? classifySectionTag(inlineMatch[1]) : null;
+    const cleaned = stripSectionPrefixes(rawLines[0]);
+    if (!cleaned) return [];
+    const sentences = cleaned
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => stripSectionPrefixes(s))
+      .filter(Boolean);
+    if (sentences.length >= 2) {
+      return sentences.map((s, idx) => ({
+        section: idx === 0 ? detected || 'hook' : 'body',
+        text: s,
+      }));
+    }
+    return [{ section: detected, text: cleaned }];
+  }
+
+  const entries: NormalizedScriptEntry[] = [];
+  let pendingSection: DetectedSectionTag | null = null;
+  let pendingVisualCue = '';
+
+  for (const line of rawLines) {
+    // 1. Standalone section label line (e.g. `HOOK:`, `BODY:`, `ISI:`, `CTA:`, `VISUAL:`)
+    const standaloneMatch = line.match(STANDALONE_SECTION_LABEL_RE);
+    if (standaloneMatch) {
+      pendingSection = classifySectionTag(standaloneMatch[1]);
+      continue;
+    }
+
+    // 2. Inline labeled line (e.g. `HOOK: Pernah merasa...` or `VISUAL: Tampilkan grafik`)
+    const inlineMatch = line.match(INLINE_SECTION_PREFIX_RE);
+    let lineSection: DetectedSectionTag | null = pendingSection;
+    if (inlineMatch) {
+      lineSection = classifySectionTag(inlineMatch[1]);
+    }
+    pendingSection = null;
+
+    const cleanText = stripSectionPrefixes(line);
+    if (!cleanText) continue;
+
+    // 3. Visual cue lines attach to previous or next spoken segment instead of becoming duplicate caption text
+    if (lineSection === 'visual') {
+      if (entries.length > 0 && !entries[entries.length - 1].visualCue) {
+        entries[entries.length - 1].visualCue = cleanText;
+      } else {
+        pendingVisualCue = pendingVisualCue
+          ? `${pendingVisualCue}; ${cleanText}`
+          : cleanText;
+      }
+      continue;
+    }
+
+    entries.push({
+      section: lineSection,
+      text: cleanText,
+      visualCue: pendingVisualCue || undefined,
+    });
+    pendingVisualCue = '';
+  }
+
+  // Fallback if the script only contained VISUAL: lines with no spoken text
+  if (entries.length === 0 && pendingVisualCue) {
+    entries.push({ section: 'hook', text: pendingVisualCue });
+  }
+
+  return entries;
+}
+
 /**
  * Splits MARKETEAM `script` and `cta` into sequential HOOK / BODY / CTA timeline clips.
  */
@@ -381,114 +499,123 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
 } {
   const brandAccent = item.brandColor || '#FACC15';
   const rawScript = (item.script || '').trim();
-  const rawCta = (item.cta || '').trim();
+  const cleanExplicitCta = stripSectionPrefixes(item.cta || '');
 
-  // Split by non-empty paragraphs first; if single paragraph, split by sentences
-  let chunks = rawScript
-    .split(/\n{2,}|\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (chunks.length <= 1 && rawScript.length > 0) {
-    const sentences = rawScript
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (sentences.length >= 2) {
-      chunks = sentences;
-    }
-  }
-
+  const parsedEntries = parseStructuredScriptLines(rawScript);
   const segments: ParsedSegment[] = [];
 
-  if (chunks.length === 0) {
+  if (parsedEntries.length === 0) {
     segments.push({
       label: '[Script: HOOK]',
       phase: 'hook',
-      text: item.title || 'Hook Pembuka',
+      text: stripSectionPrefixes(item.title || '') || 'Hook Pembuka',
       color: '#F59E0B',
       visualCue: 'Opening hook close-up & judul besar di area aman 9:16',
       audioCue: 'Riser + Whoosh pembuka',
     });
-  } else if (chunks.length === 1) {
-    segments.push({
-      label: '[Script: HOOK]',
-      phase: 'hook',
-      text: chunks[0],
-      color: '#F59E0B',
-      visualCue: 'Opening hook kuat 3 detik pertama',
-      audioCue: 'Whoosh / Pop penegas',
-    });
   } else {
-    const cleanLead = (s: string) =>
-      s.replace(/^(hook|pembuka|intro|body|isi|poin\s*\d*|cta|penutup)\s*[:\-–]\s*/i, '').trim() ||
-      s;
+    // Separate explicit HOOK / BODY / CTA entries while preserving original reading order
+    const hookEntries: NormalizedScriptEntry[] = [];
+    const bodyEntries: NormalizedScriptEntry[] = [];
+    const inlineCtaEntries: NormalizedScriptEntry[] = [];
 
-    // First chunk = HOOK
-    segments.push({
-      label: '[Script: HOOK]',
-      phase: 'hook',
-      text: cleanLead(chunks[0]),
-      color: '#F59E0B',
-      visualCue: 'Visual hook dinamis di 3 detik pertama',
-      audioCue: 'Whoosh pembuka + beat masuk',
+    parsedEntries.forEach((entry, idx) => {
+      if (entry.section === 'hook' || (idx === 0 && entry.section === null)) {
+        hookEntries.push(entry);
+      } else if (entry.section === 'cta') {
+        inlineCtaEntries.push(entry);
+      } else {
+        bodyEntries.push(entry);
+      }
     });
 
-    // Determine if last chunk is already a CTA when item.cta is absent
-    let bodyChunks = chunks.slice(1);
-    let inlineCta: string | null = null;
-    if (!rawCta && bodyChunks.length >= 2) {
-      const last = bodyChunks[bodyChunks.length - 1];
-      if (/^(cta|penutup|ajakan)\s*[:\-–]/i.test(last) || /komen|follow|klik|link|dm|simpan|share/i.test(last)) {
-        inlineCta = cleanLead(last);
-        bodyChunks = bodyChunks.slice(0, -1);
+    // If script had labeled BODY/CTA without a HOOK, promote the first available entry to HOOK
+    if (hookEntries.length === 0 && bodyEntries.length > 0) {
+      const promoted = bodyEntries.shift();
+      if (promoted) hookEntries.push(promoted);
+    }
+
+    // If no explicit CTA was provided and no inline CTA tag existed, detect closing CTA sentence
+    if (!cleanExplicitCta && inlineCtaEntries.length === 0 && bodyEntries.length >= 2) {
+      const last = bodyEntries[bodyEntries.length - 1];
+      if (/komen|follow|klik|link|dm|simpan|share/i.test(last.text)) {
+        const moved = bodyEntries.pop();
+        if (moved) inlineCtaEntries.push(moved);
       }
     }
 
-    // Group very long lists into max 4 readable BODY segments so timeline stays crisp
-    const groupedBody: string[] = [];
-    if (bodyChunks.length <= 4) {
-      bodyChunks.forEach((c) => groupedBody.push(cleanLead(c)));
+    if (hookEntries.length > 0) {
+      const hookText = hookEntries.map((e) => e.text).join(' ').trim();
+      const hookVisual = hookEntries.find((e) => e.visualCue)?.visualCue;
+      if (hookText) {
+        segments.push({
+          label: '[Script: HOOK]',
+          phase: 'hook',
+          text: hookText,
+          color: '#F59E0B',
+          visualCue: hookVisual || 'Visual hook dinamis di 3 detik pertama',
+          audioCue: 'Whoosh pembuka + beat masuk',
+        });
+      }
+    }
+
+    // Group long body lists into max 4 crisp readable BODY segments
+    const groupedBody: { text: string; visualCue?: string }[] = [];
+    if (bodyEntries.length <= 4) {
+      bodyEntries.forEach((e) => groupedBody.push({ text: e.text, visualCue: e.visualCue }));
     } else {
-      const groupSize = Math.ceil(bodyChunks.length / 4);
-      for (let i = 0; i < bodyChunks.length; i += groupSize) {
-        groupedBody.push(bodyChunks.slice(i, i + groupSize).map(cleanLead).join(' '));
+      const groupSize = Math.ceil(bodyEntries.length / 4);
+      for (let i = 0; i < bodyEntries.length; i += groupSize) {
+        const slice = bodyEntries.slice(i, i + groupSize);
+        groupedBody.push({
+          text: slice.map((e) => e.text).join(' ').trim(),
+          visualCue: slice.find((e) => e.visualCue)?.visualCue,
+        });
       }
     }
 
-    groupedBody.forEach((bodyText, idx) => {
+    groupedBody.forEach((bodySeg, idx) => {
+      if (!bodySeg.text) return;
       segments.push({
         label: groupedBody.length > 1 ? `[Script: BODY ${idx + 1}]` : '[Script: BODY]',
         phase: idx === 0 ? 'problem' : 'data',
-        text: bodyText,
+        text: bodySeg.text,
         color: '#38BDF8',
-        visualCue: 'B-Roll pendukung / motion graphic di area aman',
+        visualCue: bodySeg.visualCue || 'B-Roll pendukung / motion graphic di area aman',
         audioCue: 'Narasi jelas + BGM ducking',
       });
     });
 
-    if (inlineCta) {
+    const inlineCtaText = inlineCtaEntries.map((e) => e.text).join(' ').trim();
+    const inlineCtaVisual = inlineCtaEntries.find((e) => e.visualCue)?.visualCue;
+    if (inlineCtaText) {
       segments.push({
         label: '[Script: CTA]',
         phase: 'cta',
-        text: inlineCta,
+        text: inlineCtaText,
         color: '#22C55E',
-        visualCue: 'Tampilkan tombol / ajakan CTA mencolok',
+        visualCue: inlineCtaVisual || 'Tampilkan tombol / ajakan CTA mencolok',
         audioCue: 'Pop / Bell CTA',
       });
     }
   }
 
-  // Always append explicit CTA clip if item.cta is provided
-  if (rawCta) {
-    segments.push({
-      label: '[Script: CTA]',
-      phase: 'cta',
-      text: rawCta,
-      color: '#22C55E',
-      visualCue: `Tampilkan CTA "${rawCta.slice(0, 42)}" + identitas ${item.brand}`,
-      audioCue: 'Pop / Ding penutup',
-    });
+  // Append explicit `item.cta` if provided and not already identical to inline CTA
+  if (cleanExplicitCta) {
+    const existingCta = segments.find((s) => s.phase === 'cta');
+    const isDuplicate =
+      existingCta &&
+      existingCta.text.toLowerCase().includes(cleanExplicitCta.toLowerCase());
+    if (!isDuplicate) {
+      segments.push({
+        label: '[Script: CTA]',
+        phase: 'cta',
+        text: cleanExplicitCta,
+        color: '#22C55E',
+        visualCue: `Tampilkan CTA "${cleanExplicitCta.slice(0, 42)}" + identitas ${item.brand}`,
+        audioCue: 'Pop / Ding penutup',
+      });
+    }
   }
 
   const stamp = Date.now();
@@ -497,7 +624,9 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   const captions: CaptionItem[] = [];
 
   segments.forEach((seg, idx) => {
-    const dur = estimateSegmentDuration(seg.text);
+    const cleanText = stripSectionPrefixes(seg.text) || seg.text.trim();
+    if (!cleanText) return;
+    const dur = estimateSegmentDuration(cleanText);
     const startSec = Number(cursor.toFixed(2));
     const endSec = Number((cursor + dur).toFixed(2));
     cursor = endSec;
@@ -506,7 +635,7 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       id: `mt-script-${stamp}-${idx}`,
       title: seg.label,
       phase: seg.phase,
-      narration: seg.text,
+      narration: cleanText,
       visualCue: seg.visualCue,
       audioCue: seg.audioCue,
       startSec,
@@ -516,12 +645,12 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
 
     captions.push({
       id: `mt-cap-${stamp}-${idx}`,
-      text: `${seg.label} ${seg.text}`.slice(0, 140),
+      text: `${seg.label} ${cleanText}`.slice(0, 140),
       startSec,
       endSec,
       style: seg.phase === 'cta' ? 'neon-glow' : 'alex-hormozi',
       color: seg.phase === 'hook' ? '#FACC15' : seg.phase === 'cta' ? '#4ADE80' : brandAccent,
-      highlightWord: pickHighlightWord(seg.text),
+      highlightWord: pickHighlightWord(cleanText),
     });
   });
 

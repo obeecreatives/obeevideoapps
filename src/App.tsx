@@ -3476,33 +3476,22 @@ export default function App() {
         ...starter,
         id: `proj-mt-${Date.now()}`,
         title: nextTitle,
+        videoUrl: '',
         aspectRatio: nextRatio,
         duration: totalDuration,
-      };
-      const freshClip: VideoClip = {
-        id: `clip-mt-${Date.now()}`,
-        sourceUrl: starter.videoUrl,
-        title: nextTitle,
-        startSec: 0,
-        duration: totalDuration,
-        sourceStartSec: 0,
-        sourceDuration: starter.duration || 15,
-        speed: 1,
-        volume: 1,
-        muted: false,
       };
 
       const combinedTranscript = [item.script, item.cta].filter(Boolean).join('\n\n').trim();
 
       explainerAudioMediaIdRef.current = undefined;
       setCurrentProject(freshProject);
-      setVideoUrl(starter.videoUrl);
+      setVideoUrl('');
       setAspectRatio(nextRatio);
       setDuration(totalDuration);
       setCurrentTime(0);
       setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
       setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
-      setVideoClips([freshClip]);
+      setVideoClips([]);
       setCaptions(mtCaptions);
       setBrolls([]);
       setScripts(mtScripts);
@@ -3536,7 +3525,7 @@ export default function App() {
         layoutSettings: DEFAULT_LAYOUT_SETTINGS,
         filterSettings: starter.defaultFilter || FILTER_PRESETS['cinematic-teal'],
         projectTheme,
-        videoClips: [freshClip],
+        videoClips: [],
         captions: mtCaptions,
         brolls: [],
         scripts: mtScripts,
