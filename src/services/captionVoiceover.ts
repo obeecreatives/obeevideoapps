@@ -1,5 +1,11 @@
-import { NarratorVoiceId } from '../types/editor';
+import { NarratorProvider, NarratorVoiceId } from '../types/editor';
 import { getNarratorPersona } from '../constants/narratorVoices';
+
+export interface TtsProvidersStatus {
+  edge: boolean;
+  elevenlabs: boolean;
+  gemini: boolean;
+}
 
 export interface CaptionVoiceoverResult {
   ok: boolean;
@@ -8,11 +14,29 @@ export interface CaptionVoiceoverResult {
   durationSec?: number;
   voiceId?: NarratorVoiceId;
   voiceName?: string;
+  provider?: NarratorProvider;
   error?: string;
 }
 
+export async function fetchTtsProvidersStatus(): Promise<TtsProvidersStatus> {
+  try {
+    const res = await fetch('/api/ai/tts-providers');
+    if (!res.ok) {
+      return { edge: true, elevenlabs: false, gemini: true };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      edge: data?.edge !== false,
+      elevenlabs: Boolean(data?.elevenlabs),
+      gemini: data?.gemini !== false,
+    };
+  } catch {
+    return { edge: true, elevenlabs: false, gemini: true };
+  }
+}
+
 /**
- * Converts a base64 data URL (e.g. data:audio/wav;base64,...) into a Blob.
+ * Converts a base64 data URL (e.g. data:audio/wav;base64,... or data:audio/mpeg;base64,...) into a Blob.
  */
 function dataUrlToBlob(dataUrl: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
@@ -128,7 +152,8 @@ export async function requestCaptionVoiceover(params: {
       blob,
       durationSec,
       voiceId: persona.id,
-      voiceName: persona.voiceName,
+      voiceName: (json.voiceName as string) || persona.voiceName,
+      provider: (json.provider as NarratorProvider) || persona.provider,
     };
   } catch (err) {
     return {
@@ -142,11 +167,12 @@ export async function requestCaptionVoiceover(params: {
 }
 
 /**
- * Triggers a clean browser download of the generated narrator WAV file.
+ * Triggers a clean browser download of the generated narrator audio file (.wav or .mp3).
  */
 export function downloadNarratorWav(url: string, filename = 'obeemotion-narator-ai.wav'): void {
   if (!url) return;
-  const safeName = filename.endsWith('.wav') ? filename : `${filename}.wav`;
+  const hasExt = /\.(wav|mp3)$/i.test(filename);
+  const safeName = hasExt ? filename : `${filename}.wav`;
   const link = document.createElement('a');
   link.href = url;
   link.download = safeName;

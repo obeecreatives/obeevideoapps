@@ -1819,7 +1819,7 @@ export default function App() {
 
         const audioDur = Number(Math.max(0.5, res.durationSec || 3).toFixed(2));
         const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}.wav`);
+        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}.${persona.audioExtension}`);
 
         // Revoke old object URL safely
         if (narratorTrack?.url && narratorTrack.url.startsWith('blob:')) {
@@ -1837,6 +1837,7 @@ export default function App() {
           title: `Narator AI (${persona.shortName})`,
           voiceId: persona.id,
           voiceLabel: persona.label,
+          provider: res.provider || persona.provider,
           startSec: 0,
           duration: audioDur,
           volume: narratorTrack?.volume ?? 1.0,
@@ -1902,7 +1903,7 @@ export default function App() {
 
         const audioDur = Number(Math.max(0.4, res.durationSec || 2).toFixed(2));
         const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}-single.wav`);
+        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}-single.${persona.audioExtension}`);
 
         if (narratorTrack?.url && narratorTrack.url.startsWith('blob:')) {
           try {
@@ -1920,6 +1921,7 @@ export default function App() {
           title: `Narator ${persona.shortName} (1 Blok)`,
           voiceId: persona.id,
           voiceLabel: persona.label,
+          provider: res.provider || persona.provider,
           startSec: startAt,
           duration: audioDur,
           volume: narratorTrack?.volume ?? 1.0,

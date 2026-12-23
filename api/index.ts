@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 const app = express();
 
@@ -9,6 +10,10 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 function getGeminiApiKey(): string {
   return (process.env.GEMINI_API_KEY || '').trim();
+}
+
+function getElevenLabsApiKey(): string {
+  return (process.env.ELEVENLABS_API_KEY || '').trim();
 }
 
 function createAiClient(apiVersion?: string): GoogleGenAI | null {
@@ -642,42 +647,314 @@ app.post('/api/ai/explainer-voiceover', async (req: Request, res: Response) => {
   }
 });
 
-// 6 Natural Indonesian Narrator Personas for Timeline Caption TTS (Gemini 2.5 Flash TTS)
-const CAPTION_NARRATOR_PERSONAS: Record<
-  string,
-  { voiceName: string; defaultStyle: string; label: string }
-> = {
+// Multi-Engine Indonesian Narrator Personas:
+// 1. Microsoft Edge Neural TTS (100% Free, no API key)
+// 2. ElevenLabs Multilingual v2 (Free Tier 10k chars/mo via server-side ELEVENLABS_API_KEY)
+// 3. Gemini 2.5 Flash TTS (Built-in 6 personas, 100% preserved)
+interface ServerNarratorPersona {
+  provider: 'edge' | 'elevenlabs' | 'gemini';
+  voiceName: string;
+  defaultStyle: string;
+  label: string;
+  edgeRateOffsetPct?: number;
+  edgePitchHz?: number;
+  elevenLabsVoiceId?: string;
+  elevenLabsGender?: 'male' | 'female';
+}
+
+const CAPTION_NARRATOR_PERSONAS: Record<string, ServerNarratorPersona> = {
+  // Microsoft Edge Neural TTS (Free, Native Indonesian)
+  edge_gadis: {
+    provider: 'edge',
+    voiceName: 'id-ID-GadisNeural',
+    defaultStyle: 'Natural clear Indonesian female neural voice',
+    label: 'Gadis — Jernih & Natural (Edge Gratis)',
+    edgeRateOffsetPct: 0,
+    edgePitchHz: 0,
+  },
+  edge_ardi: {
+    provider: 'edge',
+    voiceName: 'id-ID-ArdiNeural',
+    defaultStyle: 'Natural crisp Indonesian male neural voice',
+    label: 'Ardi — Tegas & Jelas (Edge Gratis)',
+    edgeRateOffsetPct: 0,
+    edgePitchHz: 0,
+  },
+  edge_gadis_ceria: {
+    provider: 'edge',
+    voiceName: 'id-ID-GadisNeural',
+    defaultStyle: 'Upbeat fast-paced Indonesian female neural voice',
+    label: 'Gadis Ceria — Cepat & Energik (Edge Gratis)',
+    edgeRateOffsetPct: 8,
+    edgePitchHz: 3,
+  },
+  edge_ardi_berat: {
+    provider: 'edge',
+    voiceName: 'id-ID-ArdiNeural',
+    defaultStyle: 'Calm deep documentary Indonesian male neural voice',
+    label: 'Ardi Santai — Hangat & Dokumenter (Edge Gratis)',
+    edgeRateOffsetPct: -5,
+    edgePitchHz: -4,
+  },
+
+  // ElevenLabs Free Tier (Multilingual v2 — Server-side ELEVENLABS_API_KEY)
+  el_sarah: {
+    provider: 'elevenlabs',
+    voiceName: 'Sarah',
+    elevenLabsVoiceId: 'EXAVITQu4vr4xnSDxMaL',
+    elevenLabsGender: 'female',
+    defaultStyle: 'Warm confident human-like female narrator',
+    label: 'Sarah — Hangat & Manusiawi (ElevenLabs)',
+  },
+  el_roger: {
+    provider: 'elevenlabs',
+    voiceName: 'Roger',
+    elevenLabsVoiceId: 'CwhRBWXzGAHq8TQ4Fs17',
+    elevenLabsGender: 'male',
+    defaultStyle: 'Laid-back conversational male narrator',
+    label: 'Roger — Santai & Gaya Ngobrol (ElevenLabs)',
+  },
+  el_adam: {
+    provider: 'elevenlabs',
+    voiceName: 'Adam',
+    elevenLabsVoiceId: 'pNInz6obpgDQGcFmaJgB',
+    elevenLabsGender: 'male',
+    defaultStyle: 'Deep authoritative cinematic male narrator',
+    label: 'Adam — Berat & Sinematik (ElevenLabs)',
+  },
+  el_rachel: {
+    provider: 'elevenlabs',
+    voiceName: 'Rachel',
+    elevenLabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
+    elevenLabsGender: 'female',
+    defaultStyle: 'Soft expressive persuasive female narrator',
+    label: 'Rachel — Lembut & Persuasif (ElevenLabs)',
+  },
+
+  // Gemini 2.5 Flash TTS (Built-in 6 Personas — Preserved)
   arya: {
+    provider: 'gemini',
     voiceName: 'Puck',
     defaultStyle: 'Energetic, friendly, upbeat Indonesian commercial narrator',
     label: 'Arya — Energik & Ramah',
   },
   nadia: {
+    provider: 'gemini',
     voiceName: 'Kore',
     defaultStyle: 'Clear, articulate, warm Indonesian presenter',
     label: 'Nadia — Profesional & Jelas',
   },
   bima: {
+    provider: 'gemini',
     voiceName: 'Charon',
     defaultStyle: 'Deep, calm, authoritative Indonesian brand narrator',
     label: 'Bima — Berat & Elegan',
   },
   siti: {
+    provider: 'gemini',
     voiceName: 'Zephyr',
     defaultStyle: 'Relaxed, conversational, warm Indonesian storyteller',
     label: 'Siti — Santai & Hangat',
   },
   raka: {
+    provider: 'gemini',
     voiceName: 'Fenrir',
     defaultStyle: 'Confident, crisp, informative Indonesian host',
     label: 'Raka — Tegas & Informatif',
   },
   laras: {
+    provider: 'gemini',
     voiceName: 'Aoede',
     defaultStyle: 'Soft, persuasive, natural Indonesian lifestyle narrator',
     label: 'Laras — Lembut & Persuasif',
   },
 };
+
+function escapeXmlForSsml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+async function synthesizeEdgeNeuralTts(
+  cleanedText: string,
+  persona: ServerNarratorPersona,
+  speakingRate: number
+): Promise<{ audioUrl: string; voiceName: string; modelUsed: string }> {
+  const safeRate = Number.isFinite(speakingRate) ? Math.max(0.75, Math.min(1.35, speakingRate)) : 1.0;
+  const totalRatePct = Math.round((safeRate - 1.0) * 100 + (persona.edgeRateOffsetPct || 0));
+  const clampedRatePct = Math.max(-30, Math.min(35, totalRatePct));
+  const rateStr = `${clampedRatePct >= 0 ? '+' : ''}${clampedRatePct}%`;
+  const pitchHz = Math.max(-15, Math.min(15, persona.edgePitchHz || 0));
+  const pitchStr = `${pitchHz >= 0 ? '+' : ''}${pitchHz}Hz`;
+
+  const escapedText = escapeXmlForSsml(cleanedText.slice(0, 5000));
+  const tts = new MsEdgeTTS({
+    connectionTimeoutMs: 12000,
+    synthesisTimeoutMs: 25000,
+  });
+
+  try {
+    await tts.setMetadata(persona.voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(escapedText, {
+      rate: rateStr,
+      pitch: pitchStr,
+    });
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of audioStream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+
+    const mp3Buf = Buffer.concat(chunks);
+    if (!mp3Buf.length) {
+      throw new Error('Microsoft Edge Neural tidak mengembalikan data audio.');
+    }
+
+    return {
+      audioUrl: `data:audio/mpeg;base64,${mp3Buf.toString('base64')}`,
+      voiceName: persona.voiceName,
+      modelUsed: 'msedge-neural-tts',
+    };
+  } finally {
+    try {
+      tts.close();
+    } catch {
+      // ignore socket close errors
+    }
+  }
+}
+
+async function resolveFallbackElevenLabsVoiceId(
+  apiKey: string,
+  preferredGender: 'male' | 'female' = 'female'
+): Promise<{ voiceId: string; name: string } | null> {
+  const res = await fetch('https://api.elevenlabs.io/v1/voices', {
+    method: 'GET',
+    headers: {
+      'xi-api-key': apiKey,
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => null)) as {
+    voices?: Array<{
+      voice_id?: string;
+      name?: string;
+      labels?: { gender?: string };
+    }>;
+  } | null;
+  const voices = Array.isArray(data?.voices) ? data.voices.filter((v) => v?.voice_id) : [];
+  if (!voices.length) return null;
+
+  const matched =
+    voices.find((v) => (v.labels?.gender || '').toLowerCase() === preferredGender) || voices[0];
+  return matched?.voice_id
+    ? { voiceId: matched.voice_id, name: matched.name || 'ElevenLabs Voice' }
+    : null;
+}
+
+async function synthesizeElevenLabsTts(
+  cleanedText: string,
+  persona: ServerNarratorPersona
+): Promise<{ audioUrl: string; voiceName: string; modelUsed: string }> {
+  const apiKey = getElevenLabsApiKey();
+  if (!apiKey) {
+    const err = new Error(
+      'ELEVENLABS_API_KEY belum dipasang di server/Vercel. Daftar gratis di elevenlabs.io (10.000 karakter/bulan), buat API Key, lalu tambahkan ELEVENLABS_API_KEY di Environment Variables Vercel — atau pilih suara Microsoft Edge Neural yang 100% gratis tanpa API Key.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
+
+  // Cap text length sensibly to preserve ElevenLabs free-tier monthly quota
+  const textForEleven = cleanedText.slice(0, 2500);
+  const modelId = 'eleven_multilingual_v2';
+  const callElevenLabs = async (targetVoiceId: string) => {
+    const safeVoiceId = encodeURIComponent(targetVoiceId);
+    return fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${safeVoiceId}?output_format=mp3_44100_128`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text: textForEleven,
+          model_id: modelId,
+          voice_settings: {
+            stability: 0.48,
+            similarity_boost: 0.78,
+            style: 0.25,
+            use_speaker_boost: true,
+          },
+        }),
+      }
+    );
+  };
+
+  let activeVoiceId = persona.elevenLabsVoiceId || 'EXAVITQu4vr4xnSDxMaL';
+  let activeVoiceName = persona.voiceName;
+  let resp = await callElevenLabs(activeVoiceId);
+
+  // If account doesn't have legacy premade voice ID (e.g. newer 2026 accounts), auto-pick an available account voice
+  if (resp.status === 404 || resp.status === 400) {
+    const fallbackVoice = await resolveFallbackElevenLabsVoiceId(
+      apiKey,
+      persona.elevenLabsGender || 'female'
+    );
+    if (fallbackVoice) {
+      activeVoiceId = fallbackVoice.voiceId;
+      activeVoiceName = fallbackVoice.name;
+      resp = await callElevenLabs(activeVoiceId);
+    }
+  }
+
+  if (!resp.ok) {
+    const errPayload = (await resp.json().catch(() => null)) as {
+      detail?: { status?: string; message?: string } | string;
+    } | null;
+    const detailMsg =
+      typeof errPayload?.detail === 'string'
+        ? errPayload.detail
+        : errPayload?.detail?.message || '';
+
+    const err = new Error(
+      resp.status === 401
+        ? 'ELEVENLABS_API_KEY tidak valid atau belum memiliki izin Text-to-Speech. Periksa kembali API Key ElevenLabs Anda di Vercel.'
+        : resp.status === 429 || detailMsg.toLowerCase().includes('quota')
+        ? 'Kuota ElevenLabs Free bulan ini sudah habis atau mencapai batas permintaan. Gunakan suara Microsoft Edge Neural (Gratis) sebagai alternatif.'
+        : detailMsg || `ElevenLabs gagal menghasilkan audio (HTTP ${resp.status}).`
+    ) as Error & { statusCode?: number };
+    err.statusCode = resp.status === 401 || resp.status === 429 ? resp.status : 502;
+    throw err;
+  }
+
+  const audioBuf = Buffer.from(await resp.arrayBuffer());
+  if (!audioBuf.length) {
+    throw new Error('ElevenLabs tidak mengembalikan data audio.');
+  }
+
+  return {
+    audioUrl: `data:audio/mpeg;base64,${audioBuf.toString('base64')}`,
+    voiceName: activeVoiceName,
+    modelUsed: modelId,
+  };
+}
+
+// Non-sensitive TTS engine availability check (exposes booleans only, never API keys)
+app.get('/api/ai/tts-providers', (_req: Request, res: Response) => {
+  res.json({
+    edge: true,
+    elevenlabs: Boolean(getElevenLabsApiKey()),
+    gemini: Boolean(getGeminiApiKey()),
+  });
+});
 
 function pcm24kMonoToWavBase64(rawBase64: string, mimeType = ''): string {
   const inputBuf = Buffer.from(rawBase64, 'base64');
@@ -744,24 +1021,73 @@ app.post('/api/ai/caption-voiceover', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Teks caption tidak mengandung kata yang bisa dibacakan.' });
     }
 
-    const aiV1Beta = createAiClient('v1beta');
-    if (!aiV1Beta) {
-      return res.status(503).json({
-        error: 'GEMINI_API_KEY belum terkonfigurasi di server.',
-      });
-    }
-
     const normalizedVoiceId =
       typeof voiceId === 'string' && voiceId.toLowerCase() in CAPTION_NARRATOR_PERSONAS
         ? voiceId.toLowerCase()
         : 'nadia';
     const persona = CAPTION_NARRATOR_PERSONAS[normalizedVoiceId];
+    const rateNum = Number(speakingRate);
+
+    // Provider 1: Microsoft Edge Neural TTS (100% Free, Native Indonesian, No API Key)
+    if (persona.provider === 'edge') {
+      try {
+        const edgeRes = await synthesizeEdgeNeuralTts(cleanedText, persona, rateNum);
+        return res.json({
+          success: true,
+          audioUrl: edgeRes.audioUrl,
+          voiceId: normalizedVoiceId,
+          voiceName: edgeRes.voiceName,
+          voiceLabel: persona.label,
+          provider: 'edge',
+          modelUsed: edgeRes.modelUsed,
+        });
+      } catch (edgeErr: any) {
+        console.error('Error in Microsoft Edge Neural TTS:', edgeErr);
+        return res.status(502).json({
+          error:
+            edgeErr?.message ||
+            'Koneksi ke Microsoft Edge Neural sedang sibuk. Silakan coba lagi atau pilih narator lain.',
+        });
+      }
+    }
+
+    // Provider 2: ElevenLabs Free Tier (Multilingual v2 — Server-side ELEVENLABS_API_KEY)
+    if (persona.provider === 'elevenlabs') {
+      try {
+        const elRes = await synthesizeElevenLabsTts(cleanedText, persona);
+        return res.json({
+          success: true,
+          audioUrl: elRes.audioUrl,
+          voiceId: normalizedVoiceId,
+          voiceName: elRes.voiceName,
+          voiceLabel: persona.label,
+          provider: 'elevenlabs',
+          modelUsed: elRes.modelUsed,
+        });
+      } catch (elErr: any) {
+        const statusCode =
+          typeof elErr?.statusCode === 'number' && elErr.statusCode >= 400 && elErr.statusCode < 600
+            ? elErr.statusCode
+            : 502;
+        console.error('Error in ElevenLabs TTS:', elErr?.message || elErr);
+        return res.status(statusCode).json({
+          error: elErr?.message || 'Gagal menghasilkan suara dari ElevenLabs.',
+        });
+      }
+    }
+
+    // Provider 3: Gemini 2.5 Flash TTS (Built-in, 100% preserved)
+    const aiV1Beta = createAiClient('v1beta');
+    if (!aiV1Beta) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY belum terkonfigurasi di server. Gunakan suara Microsoft Edge Neural (Gratis) yang aktif tanpa API Key.',
+      });
+    }
+
     const effectiveStyle =
       typeof styleHint === 'string' && styleHint.trim()
         ? styleHint.trim().slice(0, 220)
         : persona.defaultStyle;
-
-    const rateNum = Number(speakingRate);
     const paceInstruction =
       Number.isFinite(rateNum) && rateNum < 0.92
         ? 'Pace slightly slower and measured for clarity.'

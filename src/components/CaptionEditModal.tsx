@@ -5,6 +5,8 @@ import { CAPTION_PRESET_CARDS } from '../constants/libraryPresets';
 import {
   CAPTION_TEXT_CASE_OPTIONS,
   NARRATOR_PERSONAS,
+  NARRATOR_PROVIDER_META,
+  NARRATOR_PROVIDER_ORDER,
   applyCaptionTextCase,
 } from '../constants/narratorVoices';
 import { computeHighlightedTokenIndices } from '../utils/captionHighlight';
@@ -293,10 +295,18 @@ export const CaptionEditModal: React.FC<CaptionEditModalProps> = ({
                 disabled={isGeneratingNarrator}
                 className="flex-1 min-w-[150px] px-2 py-1 rounded-md bg-[#0d0f13] border border-zinc-700 text-[11px] text-zinc-100 outline-none focus:border-indigo-400"
               >
-                {NARRATOR_PERSONAS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
+                {NARRATOR_PROVIDER_ORDER.map((provider) => (
+                  <optgroup
+                    key={provider}
+                    label={NARRATOR_PROVIDER_META[provider].groupLabel}
+                    className="bg-zinc-950 text-zinc-400"
+                  >
+                    {NARRATOR_PERSONAS.filter((p) => p.provider === provider).map((p) => (
+                      <option key={p.id} value={p.id} className="bg-zinc-900 text-zinc-100">
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
               <button

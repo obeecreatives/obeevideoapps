@@ -15,9 +15,15 @@ import {
 import { CaptionItem, NarratorTrack, NarratorVoiceId } from '../types/editor';
 import {
   NARRATOR_PERSONAS,
+  NARRATOR_PROVIDER_META,
+  NARRATOR_PROVIDER_ORDER,
   getNarratorPersona,
 } from '../constants/narratorVoices';
-import { downloadNarratorWav } from '../services/captionVoiceover';
+import {
+  TtsProvidersStatus,
+  downloadNarratorWav,
+  fetchTtsProvidersStatus,
+} from '../services/captionVoiceover';
 
 interface CaptionNarratorCardProps {
   captions: CaptionItem[];
@@ -55,9 +61,21 @@ export const CaptionNarratorCard: React.FC<CaptionNarratorCardProps> = ({
 }) => {
   const [alignTiming, setAlignTiming] = useState(true);
   const [isAuditioning, setIsAuditioning] = useState(false);
+  const [providerStatus, setProviderStatus] = useState<TtsProvidersStatus | null>(null);
   const auditionAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const activePersona = getNarratorPersona(selectedVoiceId);
+  const activeTrackPersona = narratorTrack ? getNarratorPersona(narratorTrack.voiceId) : null;
+
+  useEffect(() => {
+    let active = true;
+    fetchTtsProvidersStatus().then((status) => {
+      if (active) setProviderStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Pick the explicitly selected caption, or the caption under the playhead, or the first caption
   const targetSingleCaption =
@@ -125,7 +143,7 @@ export const CaptionNarratorCard: React.FC<CaptionNarratorCardProps> = ({
               Suara Narator AI (TTS)
             </p>
             <p className="text-[9.5px] text-slate-400 leading-tight">
-              Gemini 2.5 Flash • Bahasa Indonesia Natural
+              Edge Neural Gratis • ElevenLabs • Gemini TTS
             </p>
           </div>
         </div>
@@ -136,26 +154,61 @@ export const CaptionNarratorCard: React.FC<CaptionNarratorCardProps> = ({
         )}
       </div>
 
-      {/* Persona Selector */}
+      {/* Persona Selector (Grouped by TTS Engine) */}
       <div className="space-y-1">
-        <label className="block text-[10px] font-semibold text-slate-300">
-          Persona Suara Narator
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <label className="block text-[10px] font-semibold text-slate-300">
+            Persona &amp; Engine Suara
+          </label>
+          <span
+            className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border ${
+              activePersona.provider === 'edge'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                : activePersona.provider === 'elevenlabs'
+                ? 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                : 'bg-indigo-500/15 text-indigo-200 border-indigo-400/35'
+            }`}
+          >
+            {NARRATOR_PROVIDER_META[activePersona.provider].shortBadge}
+          </span>
+        </div>
         <select
           value={selectedVoiceId}
           onChange={(e) => onChangeVoiceId(e.target.value as NarratorVoiceId)}
           disabled={isGenerating}
           className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700/80 text-[11px] font-medium text-slate-100 focus:outline-none focus:border-indigo-400 disabled:opacity-50"
         >
-          {NARRATOR_PERSONAS.map((persona) => (
-            <option key={persona.id} value={persona.id}>
-              {persona.label}
-            </option>
-          ))}
+          {NARRATOR_PROVIDER_ORDER.map((provider) => {
+            const groupVoices = NARRATOR_PERSONAS.filter((p) => p.provider === provider);
+            return (
+              <optgroup
+                key={provider}
+                label={NARRATOR_PROVIDER_META[provider].groupLabel}
+                className="bg-slate-950 text-slate-300"
+              >
+                {groupVoices.map((persona) => (
+                  <option
+                    key={persona.id}
+                    value={persona.id}
+                    className="bg-slate-900 text-slate-100"
+                  >
+                    {persona.label}
+                  </option>
+                ))}
+              </optgroup>
+            );
+          })}
         </select>
         <p className="text-[9.5px] text-slate-400 leading-snug">
           {activePersona.usage}
         </p>
+        {activePersona.provider === 'elevenlabs' &&
+          providerStatus &&
+          !providerStatus.elevenlabs && (
+            <p className="text-[9.5px] text-amber-200/95 bg-amber-500/10 border border-amber-500/30 rounded-md px-2 py-1 leading-snug">
+              Butuh <span className="font-mono font-semibold">ELEVENLABS_API_KEY</span> di Environment Variables Vercel (daftar gratis 10.000 karakter/bulan di elevenlabs.io).
+            </p>
+          )}
       </div>
 
       {/* Auto-Align Timing Checkbox */}
@@ -262,13 +315,14 @@ export const CaptionNarratorCard: React.FC<CaptionNarratorCardProps> = ({
 
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const ext = activeTrackPersona?.audioExtension || 'wav';
                   downloadNarratorWav(
                     narratorTrack.url,
-                    `narator-${narratorTrack.voiceId}.wav`
-                  )
-                }
-                title="Unduh audio narator (.wav)"
+                    `narator-${narratorTrack.voiceId}.${ext}`
+                  );
+                }}
+                title={`Unduh audio narator (.${activeTrackPersona?.audioExtension || 'wav'})`}
                 className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition cursor-pointer"
               >
                 <Download className="w-3 h-3" />

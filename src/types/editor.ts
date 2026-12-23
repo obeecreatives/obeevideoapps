@@ -460,7 +460,23 @@ export interface BgmTrack {
   loop: boolean;
 }
 
-export type NarratorVoiceId = 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+export type NarratorProvider = 'edge' | 'elevenlabs' | 'gemini';
+
+export type NarratorVoiceId =
+  | 'arya'
+  | 'nadia'
+  | 'bima'
+  | 'siti'
+  | 'raka'
+  | 'laras'
+  | 'edge_gadis'
+  | 'edge_ardi'
+  | 'edge_gadis_ceria'
+  | 'edge_ardi_berat'
+  | 'el_sarah'
+  | 'el_roger'
+  | 'el_adam'
+  | 'el_rachel';
 
 export interface NarratorTrack {
   id: string;
@@ -469,6 +485,7 @@ export interface NarratorTrack {
   title: string;
   voiceId: NarratorVoiceId;
   voiceLabel: string;
+  provider?: NarratorProvider;
   startSec: number;
   duration: number;
   volume: number; // 0 - 1.5 (0% - 150%, default 1.0)
