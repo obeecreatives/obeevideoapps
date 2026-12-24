@@ -2609,4 +2609,182 @@ function getFallbackCaptions(dur: number, topic?: string, _style?: string) {
   ];
 }
 
+function isBlockedInternalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host === '0.0.0.0' ||
+    host.startsWith('169.254.')
+  ) {
+    return true;
+  }
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (isProd) {
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// MARKETEAM Supervisor QC Server Proxy (keeps SUPERVISOR_API_SECRET strictly server-side)
+app.post('/api/marketeam-qc', async (req: Request, res: Response) => {
+  try {
+    const rawSupervisorUrl = (process.env.MARKETEAM_SUPERVISOR_URL || '').trim();
+    const supervisorSecret = (process.env.SUPERVISOR_API_SECRET || '').trim();
+
+    if (!rawSupervisorUrl || !supervisorSecret) {
+      return res.status(503).json({
+        ok: false,
+        error:
+          'MARKETEAM Supervisor QC belum terkonfigurasi di server. Tambahkan MARKETEAM_SUPERVISOR_URL dan SUPERVISOR_API_SECRET di Environment Variables Vercel lalu redeploy.',
+      });
+    }
+
+    let targetUrl: string;
+    try {
+      const parsedBase = new URL(rawSupervisorUrl);
+      if (parsedBase.protocol !== 'https:' && parsedBase.protocol !== 'http:') {
+        throw new Error('Protokol URL harus http atau https.');
+      }
+      if (isBlockedInternalHostname(parsedBase.hostname)) {
+        return res.status(500).json({
+          ok: false,
+          error: 'Konfigurasi MARKETEAM_SUPERVISOR_URL tidak valid untuk lingkungan server.',
+        });
+      }
+      const cleanPath = parsedBase.pathname.replace(/\/+$/, '');
+      const qcPath = cleanPath.endsWith('/api/supervisor/qc')
+        ? cleanPath
+        : `${cleanPath}/api/supervisor/qc`;
+      targetUrl = `${parsedBase.origin}${qcPath}`;
+    } catch {
+      return res.status(500).json({
+        ok: false,
+        error:
+          'Format MARKETEAM_SUPERVISOR_URL di server tidak valid. Pastikan menyertakan https:// (contoh: https://marketeam.vercel.app).',
+      });
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawPayload =
+      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? (body.payload as Record<string, unknown>)
+        : {};
+
+    const toCleanStr = (val: unknown, maxLen: number): string =>
+      typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+
+    const brandName = toCleanStr(body.brandName, 120) || 'MARKETEAM';
+    const mode: 'full' | 'rules-only' = body.mode === 'rules-only' ? 'rules-only' : 'full';
+    const rawItems = Array.isArray(rawPayload.items) ? rawPayload.items.slice(0, 20) : [];
+    const safeItems = rawItems
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item, idx) => ({
+        title: toCleanStr(item.title, 160) || `Klip ${idx + 1}`,
+        headline: toCleanStr(item.headline, 400),
+        body: toCleanStr(item.body, 1500),
+      }));
+
+    const hook = toCleanStr(rawPayload.hook, 1500);
+    const bodyText = toCleanStr(rawPayload.body, 12000);
+    const cta = toCleanStr(rawPayload.cta, 1000);
+    const title = toCleanStr(rawPayload.title, 220) || 'Proyek obeeMotion';
+    const format = toCleanStr(rawPayload.format, 120) || 'obeeMotion Video Project (Default)';
+
+    if (!hook && !bodyText && !cta && safeItems.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'Belum ada isi Script, Teks layar, atau klip yang bisa diaudit. Tambahkan minimal 1 teks atau naskah terlebih dahulu.',
+      });
+    }
+
+    const forwardPayload = {
+      sourceApp: 'obeemotion',
+      outputType: 'video-script',
+      brandName,
+      mode,
+      language: 'id',
+      payload: {
+        title,
+        format,
+        hook,
+        body: bodyText,
+        cta,
+        items: safeItems,
+      },
+    };
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+
+    try {
+      const upstream = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${supervisorSecret}`,
+        },
+        body: JSON.stringify(forwardPayload),
+        signal: controller.signal,
+      });
+
+      const rawText = await upstream.text();
+      let parsed: unknown = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        parsed = null;
+      }
+
+      if (parsed && typeof parsed === 'object') {
+        return res.status(upstream.status).json(parsed);
+      }
+
+      return res.status(upstream.ok ? 200 : upstream.status || 502).json({
+        ok: false,
+        error: rawText
+          ? `Respons MARKETEAM tidak berbentuk JSON (HTTP ${upstream.status}).`
+          : `MARKETEAM Supervisor QC tidak mengembalikan data (HTTP ${upstream.status}).`,
+      });
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError') {
+        return res.status(504).json({
+          ok: false,
+          error:
+            'Waktu audit MARKETEAM Supervisor QC habis (timeout). Coba lagi atau gunakan mode Cek Cepat.',
+        });
+      }
+      console.error('Error forwarding to MARKETEAM Supervisor QC:', fetchErr?.message || fetchErr);
+      return res.status(502).json({
+        ok: false,
+        error:
+          'Gagal menghubungi server MARKETEAM Supervisor QC. Periksa MARKETEAM_SUPERVISOR_URL dan koneksi server.',
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (err: any) {
+    console.error('Unhandled error in /api/marketeam-qc:', err?.message || err);
+    return res.status(500).json({
+      ok: false,
+      error: 'Terjadi kesalahan internal saat memproses MARKETEAM Supervisor QC.',
+    });
+  }
+});
+
 export default app;

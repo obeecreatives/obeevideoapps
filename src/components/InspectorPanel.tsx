@@ -29,6 +29,8 @@ import {
   CameraKeyframe,
   CameraMotionConfig,
   CameraMotionEasing,
+  CaptionItem,
+  ScriptItem,
   VideoClip,
   VideoFilterSettings,
   FilterType,
@@ -60,6 +62,10 @@ import { sampleCameraNormalizedAt } from '../utils/cameraMotionRenderer';
 import { playSfxLive } from '../utils/sfxSynthesizer';
 import { TimelineSelection } from './Timeline';
 import { MultimodalCommandBar } from './MultimodalCommandBar';
+import {
+  MarketeamSupervisorQcCard,
+  MarketeamQcRevisionPayload,
+} from './MarketeamSupervisorQcCard';
 import { SpeedControlPanel, ClipSpeedPatch } from './SpeedControlPanel';
 import {
   formatSpeedLabel,
@@ -124,6 +130,11 @@ interface InspectorPanelProps {
     autoSwapAspectRatio: boolean
   ) => void;
   onUpdateClipSpeed?: (target: string | 'all', patch: ClipSpeedPatch) => void;
+  scripts?: ScriptItem[];
+  captions?: CaptionItem[];
+  workspaceLayout?: 'default' | 'vertical';
+  defaultMarketeamBrand?: string;
+  onApplyQcRevision?: (revision: MarketeamQcRevisionPayload) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -161,6 +172,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectAspectRatio,
   onRotateVideo,
   onUpdateClipSpeed,
+  scripts = [],
+  captions = [],
+  workspaceLayout = 'default',
+  defaultMarketeamBrand,
+  onApplyQcRevision,
 }) => {
   const [activeTab, setActiveTab] = useState<
     'ai' | 'color' | 'camera' | 'transition' | 'layout' | 'detail'
@@ -408,6 +424,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               isProcessing={isProcessingCommand}
               statusMessage={statusMessage}
               compact
+            />
+
+            {/* MARKETEAM Supervisor QC (Non-destructive audit right below Aksi Cepat AI) */}
+            <MarketeamSupervisorQcCard
+              projectTitle={projectTitle}
+              aspectRatio={aspectRatio}
+              workspaceLayout={workspaceLayout}
+              scripts={scripts}
+              captions={captions}
+              videoClips={videoClips}
+              defaultBrandName={defaultMarketeamBrand}
+              onApplyRevision={onApplyQcRevision}
             />
 
             {/* Director History */}

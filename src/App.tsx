@@ -5,6 +5,7 @@ import { LeftLibraryPanel } from './components/LeftLibraryPanel';
 import { InsertedStockBrollPayload } from './components/StockBrollPanel';
 import { Timeline, TimelineSelection } from './components/Timeline';
 import { InspectorPanel, TransitionPatch } from './components/InspectorPanel';
+import { MarketeamQcRevisionPayload } from './components/MarketeamSupervisorQcCard';
 import { ClipSpeedPatch } from './components/SpeedControlPanel';
 import { ExportModal } from './components/ExportModal';
 import { ArchitectureModal } from './components/ArchitectureModal';
@@ -3714,6 +3715,128 @@ export default function App() {
     setIsDocBrollOpen(true);
   }, []);
 
+  // Non-destructive 1-click apply from MARKETEAM Supervisor QC rewritten suggestions
+  const handleApplyMarketeamQcRevision = useCallback(
+    (revision: MarketeamQcRevisionPayload) => {
+      const cleanText = (revision.text || '').trim();
+      if (!cleanText) return;
+      commitTimelineHistory();
+
+      const activeBrand =
+        marketeamItems[marketeamActiveIndex]?.brand || 'MARKETEAM';
+
+      if (revision.target === 'hook') {
+        setScripts((prev) => {
+          const sorted = [...prev].sort((a, b) => a.startSec - b.startSec);
+          const target = sorted.find((s) => s.phase === 'hook') || sorted[0];
+          if (!target) {
+            return [
+              {
+                id: `qc-hook-${Date.now()}`,
+                title: '[Script: HOOK]',
+                phase: 'hook',
+                narration: cleanText,
+                visualCue: 'Visual pembuka hasil revisi QC MARKETEAM',
+                audioCue: 'Whoosh pembuka',
+                startSec: 0,
+                endSec: Math.min(duration || 15, 3.5),
+                color: '#F59E0B',
+              },
+            ];
+          }
+          return prev.map((s) => (s.id === target.id ? { ...s, narration: cleanText } : s));
+        });
+        setCaptions((prev) => {
+          const sorted = [...prev].sort((a, b) => a.startSec - b.startSec);
+          const first = sorted[0];
+          if (!first) {
+            return [
+              {
+                id: `qc-cap-hook-${Date.now()}`,
+                text: cleanText.slice(0, 140),
+                startSec: 0,
+                endSec: Math.min(duration || 15, 3.5),
+                style: 'alex-hormozi',
+                color: '#FACC15',
+              },
+            ];
+          }
+          return prev.map((c) =>
+            c.id === first.id ? { ...c, text: cleanText.slice(0, 140) } : c
+          );
+        });
+      } else if (revision.target === 'cta') {
+        setScripts((prev) => {
+          const sorted = [...prev].sort((a, b) => a.startSec - b.startSec);
+          const target =
+            [...sorted].reverse().find((s) => s.phase === 'cta') ||
+            sorted[sorted.length - 1];
+          if (!target) {
+            const endAt = Math.max(4, duration || 15);
+            return [
+              {
+                id: `qc-cta-${Date.now()}`,
+                title: '[Script: CTA]',
+                phase: 'cta',
+                narration: cleanText,
+                visualCue: 'Tampilkan ajakan CTA hasil revisi QC MARKETEAM',
+                audioCue: 'Pop penutup',
+                startSec: Math.max(0, endAt - 3.5),
+                endSec: endAt,
+                color: '#22C55E',
+              },
+            ];
+          }
+          return prev.map((s) => (s.id === target.id ? { ...s, narration: cleanText } : s));
+        });
+        setCaptions((prev) => {
+          const sorted = [...prev].sort((a, b) => a.startSec - b.startSec);
+          const last = sorted[sorted.length - 1];
+          if (!last) {
+            const endAt = Math.max(4, duration || 15);
+            return [
+              {
+                id: `qc-cap-cta-${Date.now()}`,
+                text: cleanText.slice(0, 140),
+                startSec: Math.max(0, endAt - 3.5),
+                endSec: endAt,
+                style: 'neon-glow',
+                color: '#4ADE80',
+              },
+            ];
+          }
+          return prev.map((c) =>
+            c.id === last.id ? { ...c, text: cleanText.slice(0, 140) } : c
+          );
+        });
+      } else {
+        const { scripts: nextScripts, captions: nextCaptions, totalDuration } =
+          buildMarketeamTimelineClips({
+            brand: activeBrand,
+            title: currentProject.title,
+            script: cleanText,
+          });
+        setScripts(nextScripts);
+        setCaptions(nextCaptions);
+        if (totalDuration > duration) {
+          setDuration(totalDuration);
+        }
+      }
+
+      setStatusMessage(
+        `${revision.label} berhasil diterapkan ke Script & Teks (tekan Ctrl+Z untuk batal).`
+      );
+      setTimeout(() => setStatusMessage(''), 4200);
+    },
+    [
+      commitTimelineHistory,
+      currentProject.title,
+      duration,
+      marketeamActiveIndex,
+      marketeamItems,
+    ]
+  );
+
   // Safe 1-click MARKETEAM Action C: Saves current project first, creates a SEPARATE new project with HOOK/BODY/CTA clips
   const handleCreateProjectFromMarketeam = useCallback(
     async (item: MarketeamPayload) => {
@@ -4364,6 +4487,11 @@ export default function App() {
             onSelectAspectRatio={setAspectRatio}
             onRotateVideo={handleRotateVideo}
             onUpdateClipSpeed={handleUpdateClipSpeed}
+            scripts={scripts}
+            captions={captions}
+            workspaceLayout={workspaceLayout}
+            defaultMarketeamBrand={marketeamItems[marketeamActiveIndex]?.brand}
+            onApplyQcRevision={handleApplyMarketeamQcRevision}
           />
         </aside>
 
@@ -4580,6 +4708,11 @@ export default function App() {
                 onSelectAspectRatio={setAspectRatio}
                 onRotateVideo={handleRotateVideo}
                 onUpdateClipSpeed={handleUpdateClipSpeed}
+                scripts={scripts}
+                captions={captions}
+                workspaceLayout={workspaceLayout}
+                defaultMarketeamBrand={marketeamItems[marketeamActiveIndex]?.brand}
+                onApplyQcRevision={handleApplyMarketeamQcRevision}
               />
             )}
 
