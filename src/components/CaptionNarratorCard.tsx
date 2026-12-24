@@ -84,15 +84,21 @@ export const CaptionNarratorCard: React.FC<CaptionNarratorCardProps> = ({
     captions[0] ||
     null;
 
-  // Stop audition playback if narrator URL changes or component unmounts
+  // Stop audition playback if narrator URL changes, export starts, or component unmounts
   useEffect(() => {
-    const audio = auditionAudioRef.current;
-    if (audio) {
-      audio.pause();
-      audio.currentTime = 0;
-    }
-    setIsAuditioning(false);
+    const stopAudition = () => {
+      const audio = auditionAudioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+      setIsAuditioning(false);
+    };
+
+    stopAudition();
+    window.addEventListener('obeemotion:stop-audition', stopAudition);
     return () => {
+      window.removeEventListener('obeemotion:stop-audition', stopAudition);
       if (auditionAudioRef.current) {
         auditionAudioRef.current.pause();
       }

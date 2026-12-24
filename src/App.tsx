@@ -7,7 +7,7 @@ import { Timeline, TimelineSelection } from './components/Timeline';
 import { InspectorPanel, TransitionPatch } from './components/InspectorPanel';
 import { MarketeamQcRevisionPayload } from './components/MarketeamSupervisorQcCard';
 import { ClipSpeedPatch } from './components/SpeedControlPanel';
-import { ExportModal } from './components/ExportModal';
+import { ExportModal, BrandWatermarkSettings } from './components/ExportModal';
 import { ArchitectureModal } from './components/ArchitectureModal';
 import { CameraRecorderModal } from './components/CameraRecorderModal';
 import { UserGuideModal } from './components/UserGuideModal';
@@ -32,6 +32,7 @@ import {
   buildMarketeamProjectTitle,
   inferAspectRatioFromMarketeam,
   buildMarketeamTimelineClips,
+  deriveBrandWatermarkHandle,
 } from './lib/marketeamBridge';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
 import { getThemePackConfig } from './constants/themePacks';
@@ -73,8 +74,10 @@ import {
   alignCaptionsToNarratorDuration,
   buildCleanNarrationFromCaptions,
   cleanCaptionForSpeech,
+  deduplicateCaptionItems,
   getNarratorPersona,
 } from './constants/narratorVoices';
+import { computeEffectiveTimelineDuration } from './utils/exportTimeline';
 import { requestCaptionVoiceover } from './services/captionVoiceover';
 import { sendCommandToDirector, requestAutoCaptionFromAudio } from './services/aiDirector';
 import { useWorkspacePanelSizes } from './hooks/useWorkspacePanelSizes';
@@ -397,7 +400,75 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const getExportVideoElementsRef = useRef<(() => HTMLVideoElement[]) | null>(null);
+  const onExportFrameRenderedRef = useRef<((elapsedSec: number) => void) | null>(null);
   const workspaceGridRef = useRef<HTMLDivElement>(null);
+
+  // Active Brand Accent & Optional Safe-Zone Brand Watermark
+  const activeMarketeamItem = marketeamItems[marketeamActiveIndex] || null;
+  const activeBrandAccentColor = activeMarketeamItem?.brandColor || undefined;
+  const [brandWatermark, setBrandWatermark] = useState<BrandWatermarkSettings>({
+    enabled: false,
+    text: '@kaidahkerja',
+    position: 'top',
+  });
+  const lastAutoWatermarkHandleRef = useRef<string>('@kaidahkerja');
+
+  useEffect(() => {
+    const nextHandle = deriveBrandWatermarkHandle(activeMarketeamItem?.brand);
+    if (!nextHandle) return;
+    setBrandWatermark((prev) => {
+      const shouldAutoSync =
+        !prev.text.trim() || prev.text.trim() === lastAutoWatermarkHandleRef.current;
+      lastAutoWatermarkHandleRef.current = nextHandle;
+      if (!shouldAutoSync) return prev;
+      return { ...prev, text: nextHandle };
+    });
+  }, [activeMarketeamItem?.brand]);
+
+  // Effective timeline duration always guarantees full narration (+0.5s buffer) so audio is never cut off
+  const effectiveDuration = useMemo(
+    () =>
+      computeEffectiveTimelineDuration({
+        duration,
+        videoClips,
+        narratorTrack: effectiveNarratorTrack,
+        explainerProject,
+        captions: visibleCaptions,
+        brolls: visibleBrolls,
+      }),
+    [duration, videoClips, effectiveNarratorTrack, explainerProject, visibleCaptions, visibleBrolls]
+  );
+
+  useEffect(() => {
+    if (narratorTrack?.url && !narratorTrack.muted && narratorTrack.duration > 0) {
+      const minNeeded = Number(
+        ((narratorTrack.startSec || 0) + narratorTrack.duration + 0.5).toFixed(2)
+      );
+      if (minNeeded > duration + 0.05) {
+        setDuration(minNeeded);
+      }
+    }
+  }, [
+    narratorTrack?.url,
+    narratorTrack?.muted,
+    narratorTrack?.startSec,
+    narratorTrack?.duration,
+    duration,
+  ]);
+
+  const handleVideoDurationChange = useCallback(
+    (newDur: number) => {
+      if (!Number.isFinite(newDur) || newDur <= 0) return;
+      const narratorMin =
+        narratorTrack?.url && !narratorTrack.muted && narratorTrack.duration > 0
+          ? (narratorTrack.startSec || 0) + narratorTrack.duration + 0.5
+          : 0;
+      const captionsMax = captions.reduce((acc, c) => Math.max(acc, c.endSec || 0), 0);
+      const safeDur = Number(Math.max(newDur, narratorMin, captionsMax).toFixed(2));
+      setDuration(safeDur);
+    },
+    [narratorTrack, captions]
+  );
 
   // Active Export Mode State (upgrades canvas resolution + bakes color filters + unmutes audio during render)
   const [exportQualityOverride, setExportQualityOverride] = useState<PreviewQuality | null>(null);
@@ -712,6 +783,24 @@ export default function App() {
       const keepExplainerSplit = Boolean(
         !options?.freshProject && explainerProject?.active && layoutSettings.type !== 'solo'
       );
+      const keepScriptAndCaptions = Boolean(
+        !options?.freshProject &&
+          videoClips.length === 0 &&
+          (scripts.length > 0 || captions.length > 0)
+      );
+      const narratorMinDuration =
+        !options?.freshProject &&
+        narratorTrack?.url &&
+        !narratorTrack.muted &&
+        narratorTrack.duration > 0
+          ? (narratorTrack.startSec || 0) + narratorTrack.duration + 0.5
+          : 0;
+      const existingCaptionsEnd = keepScriptAndCaptions
+        ? captions.reduce((acc, c) => Math.max(acc, c.endSec || 0), 0)
+        : 0;
+      const effectiveUploadDuration = Number(
+        Math.max(totalDuration, narratorMinDuration, existingCaptionsEnd).toFixed(2)
+      );
       const nextRatio = detectedAspectRatio || aspectRatio;
       const projectTitle =
         files.length === 1
@@ -726,13 +815,16 @@ export default function App() {
       if (!keepExplainerSplit) {
         setExplainerProject(null);
         explainerAudioMediaIdRef.current = undefined;
-        setDuration(totalDuration);
-        setCaptions([]);
+        setDuration(effectiveUploadDuration);
+        if (!keepScriptAndCaptions) {
+          setCaptions([]);
+        }
       }
       if (options?.freshProject) {
         setScripts([]);
         setStickers([]);
         setBgmTrack(null);
+        setNarratorTrack(null);
         setAudioDucking(false);
         setRawTranscript('');
         setTranscriptSpan(null);
@@ -748,7 +840,7 @@ export default function App() {
         category: 'Proyek Lokal',
         aspectRatio: nextRatio,
         videoUrl: newClips[0].sourceUrl,
-        duration: totalDuration,
+        duration: effectiveUploadDuration,
         thumbnail: '',
         defaultFilter: options?.freshProject ? FILTER_PRESETS.none : filterSettings,
         defaultCaptions: [],
@@ -768,13 +860,13 @@ export default function App() {
       const snapshotPayload: PersistedProjectData = {
         currentProject: nextProject,
         aspectRatio: nextRatio,
-        duration: keepExplainerSplit ? duration : totalDuration,
+        duration: keepExplainerSplit ? duration : effectiveUploadDuration,
         previewQuality,
         layoutSettings: options?.freshProject ? DEFAULT_LAYOUT_SETTINGS : layoutSettings,
         filterSettings: options?.freshProject ? FILTER_PRESETS.none : filterSettings,
         projectTheme,
         videoClips: newClips,
-        captions: keepExplainerSplit ? captions : [],
+        captions: keepExplainerSplit || keepScriptAndCaptions ? captions : [],
         brolls: [],
         scripts: options?.freshProject ? [] : scripts,
         stickers: options?.freshProject ? [] : stickers,
@@ -903,14 +995,18 @@ export default function App() {
         cum += c.duration;
         return updated;
       });
-      const total = Number(Math.max(1, cum).toFixed(2));
+      const narratorMin =
+        narratorTrack?.url && !narratorTrack.muted && narratorTrack.duration > 0
+          ? (narratorTrack.startSec || 0) + narratorTrack.duration + 0.5
+          : 0;
+      const total = Number(Math.max(1, cum, narratorMin).toFixed(2));
       setVideoClips(recalculated);
       setDuration(total);
       if (currentTime > total) {
         setCurrentTime(Math.max(0, total - 0.1));
       }
     },
-    [currentTime]
+    [currentTime, narratorTrack]
   );
 
   // Delete a clip from multi-clip sequence
@@ -1788,11 +1884,17 @@ export default function App() {
     [captions.length, commitTimelineHistory]
   );
 
-  // Timeline Caption -> AI Narrator TTS (Gemini 2.5 Flash TTS)
+  // Timeline Caption -> AI Narrator TTS (Gemini 2.5 Flash TTS / ElevenLabs / Azure)
   const handleGenerateAllCaptionNarrator = useCallback(
     async (options: { voiceId: NarratorVoiceId; alignTiming: boolean }) => {
       if (isGeneratingNarrator) return;
-      const scriptText = buildCleanNarrationFromCaptions(captions);
+      // Stop any preview/audition playback so no duplicate audio ever overlaps
+      setIsPlaying(false);
+      window.dispatchEvent(new CustomEvent('obeemotion:stop-audition'));
+
+      // Deduplicate captions before TTS synthesis so opening sentences are never read twice
+      const dedupedCaptions = deduplicateCaptionItems(captions);
+      const scriptText = buildCleanNarrationFromCaptions(dedupedCaptions);
       if (!scriptText) {
         setNarratorError('Belum ada teks caption yang bisa dibacakan di timeline.');
         return;
@@ -1802,7 +1904,9 @@ export default function App() {
       setIsGeneratingNarrator(true);
       setNarratorError(null);
       const persona = getNarratorPersona(options.voiceId);
-      setStatusMessage(`Membuat suara narator ${persona.shortName} untuk ${captions.length} caption...`);
+      setStatusMessage(
+        `Membuat suara narator ${persona.shortName} untuk ${dedupedCaptions.length} caption unik...`
+      );
 
       try {
         const res = await requestCaptionVoiceover({
@@ -1848,21 +1952,23 @@ export default function App() {
         };
         setNarratorTrack(nextTrack);
 
-        if (options.alignTiming && captions.length > 0) {
+        const requiredDur = Number((audioDur + 0.5).toFixed(2));
+        if (options.alignTiming && dedupedCaptions.length > 0) {
           commitTimelineHistory();
-          const alignedCaptions = alignCaptionsToNarratorDuration(captions, audioDur);
+          const alignedCaptions = alignCaptionsToNarratorDuration(dedupedCaptions, audioDur, 0);
           setCaptions(alignedCaptions);
-          if (audioDur > duration) {
-            setDuration(Number(Math.ceil(audioDur + 0.5).toFixed(2)));
-          }
-        } else if (audioDur > duration) {
-          setDuration(Number(Math.ceil(audioDur + 0.5).toFixed(2)));
+        } else if (dedupedCaptions.length < captions.length) {
+          commitTimelineHistory();
+          setCaptions(dedupedCaptions);
+        }
+        if (requiredDur > duration) {
+          setDuration(requiredDur);
         }
 
         setCurrentTime(0);
         setStatusMessage(
           options.alignTiming
-            ? `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap & timing ${captions.length} caption otomatis diselaraskan!`
+            ? `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap & timing ${dedupedCaptions.length} caption otomatis diselaraskan!`
             : `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap diputar & di-export!`
         );
         setTimeout(() => setStatusMessage(''), 4200);
@@ -1876,6 +1982,9 @@ export default function App() {
   const handleGenerateSingleCaptionNarrator = useCallback(
     async (options: { voiceId: NarratorVoiceId; caption: CaptionItem }) => {
       if (isGeneratingNarrator) return;
+      setIsPlaying(false);
+      window.dispatchEvent(new CustomEvent('obeemotion:stop-audition'));
+
       const cleaned = cleanCaptionForSpeech(options.caption.text);
       if (!cleaned) {
         setNarratorError('Teks blok caption terpilih masih kosong.');
@@ -1931,8 +2040,9 @@ export default function App() {
           mode: 'single',
         };
         setNarratorTrack(nextTrack);
-        if (startAt + audioDur > duration) {
-          setDuration(Number(Math.ceil(startAt + audioDur + 0.5).toFixed(2)));
+        const requiredDur = Number((startAt + audioDur + 0.5).toFixed(2));
+        if (requiredDur > duration) {
+          setDuration(requiredDur);
         }
         setCurrentTime(startAt);
         setStatusMessage(
@@ -4379,7 +4489,7 @@ export default function App() {
             videoClips={videoClips}
             isPlaying={isPlaying}
             currentTime={currentTime}
-            duration={duration}
+            duration={effectiveDuration}
             aspectRatio={aspectRatio}
             workspaceLayout={workspaceLayout}
             onChangeWorkspaceLayout={handleChangeWorkspaceLayout}
@@ -4399,6 +4509,9 @@ export default function App() {
             isVideoTrackHidden={!trackVisibility.video}
             onExportPlaybackEnded={handleExportPlaybackEnded}
             getExportVideoElementsRef={getExportVideoElementsRef}
+            onExportFrameRenderedRef={onExportFrameRenderedRef}
+            brandAccentColor={activeBrandAccentColor}
+            brandWatermark={brandWatermark}
             explainerProject={explainerProject}
             onExplainerAudioDuration={handleExplainerAudioDuration}
             onSelectAspectRatio={setAspectRatio}
@@ -4406,7 +4519,7 @@ export default function App() {
             onPreviewQualityChange={handlePreviewQualityChange}
             onUpdateLayoutSettings={setLayoutSettings}
             onTimeUpdate={setCurrentTime}
-            onDurationChange={setDuration}
+            onDurationChange={handleVideoDurationChange}
             onTogglePlay={handleTogglePlay}
             canvasRefOut={canvasRef}
             videoRefOut={videoRef}
@@ -4528,7 +4641,7 @@ export default function App() {
           }`}
         >
           <Timeline
-            duration={duration}
+            duration={effectiveDuration}
             currentTime={currentTime}
             isPlaying={isPlaying}
             scripts={scripts}
@@ -4718,7 +4831,7 @@ export default function App() {
 
             {mobileTab === 'timeline' && (
               <Timeline
-                duration={duration}
+                duration={effectiveDuration}
                 currentTime={currentTime}
                 isPlaying={isPlaying}
                 scripts={scripts}
@@ -4780,8 +4893,11 @@ export default function App() {
         canvasRef={canvasRef}
         videoRef={videoRef}
         getExportVideoElementsRef={getExportVideoElementsRef}
+        onExportFrameRenderedRef={onExportFrameRenderedRef}
+        brandWatermark={brandWatermark}
+        onChangeBrandWatermark={setBrandWatermark}
         aspectRatio={aspectRatio}
-        duration={duration}
+        duration={effectiveDuration}
         currentTime={currentTime}
         filterSettings={filterSettings}
         projectTheme={projectTheme}

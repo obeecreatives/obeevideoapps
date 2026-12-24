@@ -61,6 +61,13 @@ import {
   getClipInstantSpeedAt,
   timelineToClipSourceTime,
 } from '../utils/speedCurve';
+import {
+  findActiveCaptionAtTime,
+  paginateCaptionTokensForTime,
+  resolveActiveBrollAtTime,
+  resolveTimedCaptions,
+  resolveV1ClipAtTime,
+} from '../utils/exportTimeline';
 
 function applyClipPlaybackSpeed(
   vid: HTMLVideoElement,
@@ -125,6 +132,13 @@ interface VideoCanvasProps {
   audioRefOut?: React.RefObject<HTMLAudioElement | null>;
   showSafeZone916?: boolean;
   onToggleSafeZone916?: () => void;
+  brandAccentColor?: string;
+  brandWatermark?: {
+    enabled: boolean;
+    text: string;
+    position: 'top' | 'bottom';
+  };
+  onExportFrameRenderedRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
 }
 
 export const VideoCanvas: React.FC<VideoCanvasProps> = ({
@@ -166,6 +180,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   audioRefOut,
   showSafeZone916,
   onToggleSafeZone916,
+  brandAccentColor,
+  brandWatermark,
+  onExportFrameRenderedRef,
 }) => {
   const localCanvasRef = useRef<HTMLCanvasElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -285,24 +302,34 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     ];
   }, [videoClips, videoUrl, duration]);
 
-  // Helper to resolve clip at any timeline timestamp without waiting for React state
+  // Monotonic, deduplicated, proportionally time-synced captions (prevents stuck subtitle #1)
+  const timedCaptions = useMemo(
+    () => resolveTimedCaptions(captions, duration, narratorTrack),
+    [captions, duration, narratorTrack]
+  );
+
+  const hasRealV1Source = useMemo(() => {
+    if (Array.isArray(videoClips)) {
+      return videoClips.some((c) => Boolean(c.sourceUrl && c.sourceUrl.trim()));
+    }
+    return Boolean(videoUrl && videoUrl.trim());
+  }, [videoClips, videoUrl]);
+
+  const allowSeamlessBrollLoop = !hasRealV1Source || isVideoTrackHidden;
+  const allowSeamlessBrollLoopRef = useRef<boolean>(allowSeamlessBrollLoop);
+  allowSeamlessBrollLoopRef.current = allowSeamlessBrollLoop;
+
+  // Helper to resolve clip at any timeline timestamp with seamless looping when narration outlasts V1 footage
   const findClipAtTime = useCallback(
-    (t: number): { clip: VideoClip; index: number } => {
-      const idx = clipsToUse.findIndex(
-        (c) => t >= c.startSec && t < c.startSec + c.duration
-      );
-      const safeIdx = idx !== -1 ? idx : Math.max(0, clipsToUse.length - 1);
-      return { clip: clipsToUse[safeIdx] || clipsToUse[0], index: safeIdx };
+    (t: number): { clip: VideoClip; index: number; effectiveTimelineTime: number; isLooped: boolean } => {
+      return resolveV1ClipAtTime(clipsToUse, t);
     },
     [clipsToUse]
   );
 
   // Active clip based on current prop time
   const activeClipIndex = useMemo(() => {
-    const idx = clipsToUse.findIndex(
-      (c) => currentTime >= c.startSec && currentTime < c.startSec + c.duration
-    );
-    return idx !== -1 ? idx : Math.max(0, clipsToUse.length - 1);
+    return resolveV1ClipAtTime(clipsToUse, currentTime).index;
   }, [clipsToUse, currentTime]);
 
   const activeClip = clipsToUse[activeClipIndex] || clipsToUse[0];
@@ -539,46 +566,28 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     });
   }, [isExporting, videoUrl]);
 
-  // Sync custom Video B-Roll elements with current timeline time & play state (with 1.0s lookahead pre-roll!)
+  // Sync custom Video B-Roll elements with current timeline time & play state (with 1.0s lookahead pre-roll + seamless loop!)
   const syncBrollVideos = useCallback((t: number, playing: boolean) => {
     const activeBrollUrls = new Set<string>();
     const preRollUrls = new Set<string>();
-    for (const b of brollsRef.current) {
-      if (b.type !== 'video' || !b.url) continue;
-      const isInWindow = t >= b.startSec && t <= b.startSec + b.duration;
-      const isPreRoll = !isInWindow && t >= b.startSec - 1.0 && t < b.startSec;
 
+    // Resolve seamless looped B-Roll when V1 footage is empty/hidden and narrator extends past last B-Roll
+    const resolvedBroll = resolveActiveBrollAtTime(
+      brollsRef.current,
+      t,
+      allowSeamlessBrollLoopRef.current
+    );
+
+    const syncSingleVideoBroll = (b: BrollItem, localT: number) => {
+      if (b.type !== 'video' || !b.url) return;
       const bv = brollVideosMap.current.get(b.url);
-      if (!bv) continue;
-
-      if (isPreRoll) {
-        preRollUrls.add(b.url);
-        if (!bv.paused) bv.pause();
-        if (bv.readyState === 0 && bv.src) {
-          try {
-            bv.load();
-          } catch {
-            // ignore
-          }
-        } else if (bv.readyState >= 1 && Math.abs(bv.currentTime) > 0.06 && !bv.seeking) {
-          try {
-            bv.currentTime = 0;
-          } catch {
-            // ignore
-          }
-        }
-        continue;
-      }
-
-      if (!isInWindow) continue;
+      if (!bv) return;
       activeBrollUrls.add(b.url);
 
-      const localT = Math.max(0, t - b.startSec);
       const hasDur = Number.isFinite(bv.duration) && bv.duration > 0.1;
-      const targetT = hasDur ? localT % bv.duration : localT;
+      const targetT = hasDur ? ((localT % bv.duration) + bv.duration) % bv.duration : Math.max(0, localT);
 
       if (playing) {
-        // Avoid fighting native loop wraparound within 0.25s of the end/start seam
         const nearLoopSeam =
           hasDur &&
           ((bv.currentTime > bv.duration - 0.25 && targetT < 0.25) ||
@@ -608,6 +617,43 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           }
         }
       }
+    };
+
+    if (resolvedBroll?.isLooped) {
+      syncSingleVideoBroll(resolvedBroll.broll, resolvedBroll.localTime);
+    }
+
+    for (const b of brollsRef.current) {
+      if (b.type !== 'video' || !b.url) continue;
+      if (activeBrollUrls.has(b.url)) continue;
+
+      const isInWindow = t >= b.startSec && t <= b.startSec + b.duration;
+      const isPreRoll = !isInWindow && t >= b.startSec - 1.0 && t < b.startSec;
+
+      const bv = brollVideosMap.current.get(b.url);
+      if (!bv) continue;
+
+      if (isPreRoll) {
+        preRollUrls.add(b.url);
+        if (!bv.paused) bv.pause();
+        if (bv.readyState === 0 && bv.src) {
+          try {
+            bv.load();
+          } catch {
+            // ignore
+          }
+        } else if (bv.readyState >= 1 && Math.abs(bv.currentTime) > 0.06 && !bv.seeking) {
+          try {
+            bv.currentTime = 0;
+          } catch {
+            // ignore
+          }
+        }
+        continue;
+      }
+
+      if (!isInWindow) continue;
+      syncSingleVideoBroll(b, Math.max(0, t - b.startSec));
     }
 
     // Pause inactive B-Roll videos immediately to keep GPU decode overhead at zero
@@ -781,7 +827,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
   // Synchronize play/pause for videos and AI Explainer voiceover audio
   useEffect(() => {
-    const { clip } = findClipAtTime(currentTimeRef.current);
+    const { clip, effectiveTimelineTime } = findClipAtTime(currentTimeRef.current);
     const activeVid = getVideoForClip(clip);
     const secVid = getSecondaryVideo();
     const expAudio = audioRef.current;
@@ -798,9 +844,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         applyClipPlaybackSpeed(
           activeVid,
           clip,
-          Math.max(0, currentTimeRef.current - clip.startSec)
+          Math.max(0, effectiveTimelineTime - clip.startSec)
         );
-        const targetLocalTime = timelineToClipSourceTime(clip, currentTimeRef.current);
+        const targetLocalTime = timelineToClipSourceTime(clip, effectiveTimelineTime);
         const clampedLocal =
           Number.isFinite(activeVid.duration) && activeVid.duration > 0
             ? Math.min(targetLocalTime, Math.max(0, activeVid.duration - 0.05))
@@ -830,14 +876,21 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         }
       }
 
+      // During Export, ExportModal mixes Explainer audio into its single WebAudio graph — NEVER play preview audio simultaneously!
       if (expAudio && isExplainerActive && explainerProject?.audioUrl) {
-        if (Math.abs(expAudio.currentTime - currentTimeRef.current) > 0.25) {
-          expAudio.currentTime = Math.min(
-            currentTimeRef.current,
-            Math.max(0, (expAudio.duration || duration) - 0.1)
-          );
+        if (isExporting) {
+          if (!expAudio.paused) expAudio.pause();
+          expAudio.muted = true;
+        } else {
+          expAudio.muted = isMuted;
+          if (Math.abs(expAudio.currentTime - currentTimeRef.current) > 0.25) {
+            expAudio.currentTime = Math.min(
+              currentTimeRef.current,
+              Math.max(0, (expAudio.duration || duration) - 0.1)
+            );
+          }
+          expAudio.play().catch(() => {});
         }
-        expAudio.play().catch(() => {});
       }
 
       syncBrollVideos(currentTimeRef.current, true);
@@ -854,6 +907,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
   }, [
     isPlaying,
+    isExporting,
+    isMuted,
     layoutSettings.type,
     isExplainerActive,
     explainerProject?.audioUrl,
@@ -903,14 +958,14 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     triggeredSfxKeysRef.current.clear();
     lastSfxTimeRef.current = currentTime;
 
-    const { clip } = findClipAtTime(currentTime);
+    const { clip, effectiveTimelineTime } = findClipAtTime(currentTime);
     const activeVid = getVideoForClip(clip);
     const secVid = getSecondaryVideo();
     const expAudio = audioRef.current;
 
     if (activeVid && !(isExplainerActive && layoutSettings.type === 'solo')) {
-      applyClipPlaybackSpeed(activeVid, clip, Math.max(0, currentTime - clip.startSec));
-      const clipLocalTime = timelineToClipSourceTime(clip, currentTime);
+      applyClipPlaybackSpeed(activeVid, clip, Math.max(0, effectiveTimelineTime - clip.startSec));
+      const clipLocalTime = timelineToClipSourceTime(clip, effectiveTimelineTime);
       const clampedLocal =
         Number.isFinite(activeVid.duration) && activeVid.duration > 0
           ? Math.min(clipLocalTime, Math.max(0, activeVid.duration - 0.05))
@@ -944,28 +999,34 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
 
     if (expAudio && isExplainerActive && explainerProject?.audioUrl && expAudio.readyState >= 1) {
-      const targetAudioTime = Math.min(
-        Math.max(0, currentTime),
-        Math.max(0, (expAudio.duration || duration) - 0.05)
-      );
-      if (Math.abs(expAudio.currentTime - targetAudioTime) > 0.2) {
-        try {
-          expAudio.currentTime = targetAudioTime;
-        } catch {
-          // ignore
+      if (isExporting) {
+        if (!expAudio.paused) expAudio.pause();
+      } else {
+        const targetAudioTime = Math.min(
+          Math.max(0, currentTime),
+          Math.max(0, (expAudio.duration || duration) - 0.05)
+        );
+        if (Math.abs(expAudio.currentTime - targetAudioTime) > 0.2) {
+          try {
+            expAudio.currentTime = targetAudioTime;
+          } catch {
+            // ignore
+          }
         }
-      }
-      if (isPlaying && expAudio.paused && !expAudio.ended) {
-        expAudio.play().catch(() => {});
+        if (isPlaying && expAudio.paused && !expAudio.ended) {
+          expAudio.play().catch(() => {});
+        }
       }
     }
 
     // Keep header B-Roll label & custom Video B-Roll elements in sync on explicit seek/pause
     syncBrollVideos(currentTime, isPlaying);
-    const brollNow = brollsRef.current.find(
-      (b) => currentTime >= b.startSec && currentTime <= b.startSec + b.duration
+    const brollResolved = resolveActiveBrollAtTime(
+      brollsRef.current,
+      currentTime,
+      allowSeamlessBrollLoopRef.current
     );
-    const nextTitle = brollNow ? brollNow.title : null;
+    const nextTitle = brollResolved ? brollResolved.broll.title : null;
     if (lastBrollTitleRef.current !== nextTitle) {
       lastBrollTitleRef.current = nextTitle;
       setActiveBrollTitle(nextTitle);
@@ -975,6 +1036,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   }, [
     currentTime,
     isPlaying,
+    isExporting,
     layoutSettings.type,
     isExplainerActive,
     explainerProject?.audioUrl,
@@ -986,12 +1048,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     audioRef,
   ]);
 
-  // Video event handlers for master video element
+  // Video event handlers for master video element (NEVER shrink timeline duration shorter than narrator/captions!)
   const handleLoadedMetadata = () => {
     if (!isExplainerActive && clipsToUse.length <= 1 && videoRef.current) {
       const dur = videoRef.current.duration;
-      if (Number.isFinite(dur) && dur > 0 && Math.abs(dur - duration) > 0.25) {
-        onDurationChange(dur);
+      const minAudioOrCapDur = Math.max(
+        narratorTrack?.url && !narratorTrack.muted && narratorTrack.duration > 0
+          ? (narratorTrack.startSec || 0) + narratorTrack.duration + 0.5
+          : 0,
+        timedCaptions.length > 0 ? timedCaptions[timedCaptions.length - 1].endSec : 0
+      );
+      const targetDur = Math.max(dur, minAudioOrCapDur);
+      if (Number.isFinite(dur) && dur > 0 && Math.abs(targetDur - duration) > 0.25) {
+        onDurationChange(Number(targetDur.toFixed(2)));
       }
     }
     drawFrameRef.current();
@@ -1160,8 +1229,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     }
 
     const currTime = currentTimeRef.current;
-    const { clip: activeClipNow } = findClipAtTime(currTime);
-    const v1LocalTime = currTime - activeClipNow.startSec;
+    const { clip: activeClipNow, effectiveTimelineTime: v1EffectiveTime } = findClipAtTime(currTime);
+    const v1LocalTime = Math.max(0, v1EffectiveTime - activeClipNow.startSec);
     const v1TransDur = activeClipNow.transitionDuration ?? 0.38;
     const v1Transition = !isVideoTrackHidden
       ? computeTransitionTransform(
@@ -1237,16 +1306,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     }
 
-    // Pre-resolve active overlays (color tint & vignette are GPU CSS overlays during Direct Hardware Preview!)
-    const activeBroll = brolls.find(
-      (b) => currTime >= b.startSec && currTime <= b.startSec + b.duration
+    // Pre-resolve active overlays (B-Roll with seamless loop when V1 empty, monotonic timed captions, stickers, watermark)
+    const resolvedBrollNow = resolveActiveBrollAtTime(
+      brolls,
+      currTime,
+      allowSeamlessBrollLoop
     );
-    const activeCap = captions.find(
-      (c) => currTime >= c.startSec && currTime <= c.endSec
-    );
+    const activeBroll = resolvedBrollNow ? resolvedBrollNow.broll : undefined;
+    const activeBrollLocalTime = resolvedBrollNow ? resolvedBrollNow.localTime : 0;
+    const activeCap = findActiveCaptionAtTime(timedCaptions, currTime);
     const hasActiveSticker = stickers.some(
       (st) => currTime >= st.startSec && currTime <= st.endSec
     );
+    const hasBrandWatermark = Boolean(brandWatermark?.enabled && brandWatermark.text.trim());
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
@@ -1254,7 +1326,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     if (useDirectHardwareLayer) {
       // True Zero-Copy Fast Path: 0 Canvas 2D draw calls even with Color Grading, Vignette & Camera Motion active!
-      if (!activeBroll && !activeCap && !hasActiveSticker && !v1Transition.active) {
+      if (!activeBroll && !activeCap && !hasActiveSticker && !v1Transition.active && !hasBrandWatermark) {
         if (!overlayClearedRef.current) {
           ctx.clearRect(0, 0, width, height);
           overlayClearedRef.current = true;
@@ -1571,10 +1643,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       drawTransitionOverlay(ctx, activeClipNow.transitionIn, v1LocalTime, v1TransDur, width, height);
     }
 
-    // LAYER 2: B-ROLL OVERLAYS
+    // LAYER 2: B-ROLL OVERLAYS (with seamless loop + gentle Ken Burns slow zoom on static/held frames)
     if (activeBroll) {
       ctx.save();
-      const localTime = Math.max(0, currTime - activeBroll.startSec);
+      const localTime = activeBrollLocalTime;
       const brollDur = Math.max(0.5, activeBroll.duration);
       const brollTransDur = activeBroll.transitionDuration ?? 0.36;
       const brollTrans = computeTransitionTransform(
@@ -1711,12 +1783,25 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             }
           }
         } else if (brollImg && brollImg.complete && brollImg.naturalWidth > 0) {
+          // Gentle Ken Burns slow zoom on image B-Rolls so frames always stay cinematically alive
+          const kbScale = 1 + 0.055 * Math.min(1, localTime / Math.max(1, brollDur));
+          ctx.save();
+          ctx.translate(width / 2, height / 2);
+          ctx.scale(kbScale, kbScale);
+          ctx.translate(-width / 2, -height / 2);
           drawMediaInBox(brollImg, brollImg.naturalWidth, brollImg.naturalHeight);
+          ctx.restore();
         } else if (activeBroll.type === 'video' && activeBroll.url) {
-          // Video B-Roll is still decoding/buffering: hold last decoded B-Roll frame or keep clean V1 video visible (never flash dark loading box!)
+          // Video B-Roll is buffering or wrapping loop: hold last decoded frame with gentle slow zoom (never dark flash!)
           const cachedSnap = lastGoodBrollFrameMapRef.current.get(activeBroll.url);
           if (cachedSnap && cachedSnap.width > 0 && cachedSnap.height > 0) {
+            const kbScale = 1 + 0.035 * Math.min(1, localTime / Math.max(1, brollDur));
+            ctx.save();
+            ctx.translate(width / 2, height / 2);
+            ctx.scale(kbScale, kbScale);
+            ctx.translate(-width / 2, -height / 2);
             drawMediaInBox(cachedSnap, cachedSnap.width, cachedSnap.height);
+            ctx.restore();
           }
         } else if (!activeBroll.url) {
           const bGrad = ctx.createLinearGradient(0, 0, width, height);
@@ -1743,12 +1828,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     }
 
-    // LAYER 3: RESPONSIVE WRAPPED CAPTIONS (All 4 distinct styles + highlightWord + emoji + Karaoke progress)
+    // LAYER 3: DYNAMIC PAGINATED CAPTIONS (Active spoken word + brandColor accent highlight + all 4 styles)
     if (activeCap) {
       ctx.save();
 
       const capStyle = activeCap.style || 'alex-hormozi';
-      const accent = activeCap.color || (capStyle === 'neon-glow' ? '#22D3EE' : capStyle === 'karaoke' ? '#4ADE80' : '#FACC15');
+      // Prioritize active brandColor accent (e.g. #F19A38) for crisp Reels/TikTok brand consistency
+      const accent =
+        brandAccentColor ||
+        activeCap.color ||
+        (capStyle === 'neon-glow' ? '#22D3EE' : capStyle === 'karaoke' ? '#4ADE80' : '#F19A38');
       const isHormozi = capStyle === 'alex-hormozi';
       const isNeon = capStyle === 'neon-glow';
       const isClean = capStyle === 'clean-minimal';
@@ -1781,14 +1870,23 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         (activeCap.text || '').trim() +
         (activeCap.emoji?.trim() ? ` ${activeCap.emoji.trim()}` : '');
       const displayText = applyCaptionTextCase(fullRawText, capStyle, activeCap.textCase);
-      const rawTokens = displayText.split(/\s+/).filter(Boolean);
+      const fullTokens = displayText.split(/\s+/).filter(Boolean);
+
+      // Compute exact word-weighted progress & dynamic subtitle pagination so text NEVER freezes on screen
+      const capDur = Math.max(0.25, activeCap.endSec - activeCap.startSec);
+      const capProgress = Math.max(0, Math.min(0.999, (currTime - activeCap.startSec) / capDur));
+      const maxWordsPerPage = aspectRatio === '9:16' ? 7 : 10;
+      const paged = paginateCaptionTokensForTime(fullTokens, capProgress, maxWordsPerPage);
+      const pageTokens = paged.tokens;
+      const activeWordPageIdx = paged.activeWordIndex;
       const spaceW = ctx.measureText(' ').width;
       const isVerticalSafeZoneMode = aspectRatio === '9:16' && !isExplainerActive;
       const maxCapWidth = isVerticalSafeZoneMode ? width * 0.72 : width * 0.84;
 
-      // Wrap tokens into up to 3 lines (preserving token indices for Karaoke / highlightWord)
+      // Wrap current page tokens into up to 3 balanced lines
       interface CapLineToken {
         word: string;
+        pageIndex: number;
         globalIndex: number;
         width: number;
       }
@@ -1796,15 +1894,16 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       let currentLine: CapLineToken[] = [];
       let currentLineW = 0;
 
-      rawTokens.forEach((word, globalIndex) => {
+      pageTokens.forEach((word, pageIdx) => {
         const w = ctx.measureText(word).width;
         const nextW = currentLine.length === 0 ? w : currentLineW + spaceW + w;
+        const globalIndex = paged.pageTokenStartOffset + pageIdx;
         if (nextW <= maxCapWidth || currentLine.length === 0) {
-          currentLine.push({ word, globalIndex, width: w });
+          currentLine.push({ word, pageIndex: pageIdx, globalIndex, width: w });
           currentLineW = nextW;
         } else {
           capLines.push(currentLine);
-          currentLine = [{ word, globalIndex, width: w }];
+          currentLine = [{ word, pageIndex: pageIdx, globalIndex, width: w }];
           currentLineW = w;
         }
       });
@@ -1866,21 +1965,19 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         ctx.restore();
       }
 
-      // Compute Karaoke active word index from playback progress within this caption
-      const capDur = Math.max(0.25, activeCap.endSec - activeCap.startSec);
-      const capProgress = Math.max(0, Math.min(0.999, (currTime - activeCap.startSec) / capDur));
-      const karaokeActiveIdx = Math.floor(capProgress * Math.max(1, rawTokens.length));
-
       const highlightedIndices = computeHighlightedTokenIndices(
-        rawTokens,
+        fullTokens,
         activeCap.highlightWord
       );
 
+      // Dynamic word highlight: highlights active spoken word + explicit keyword using brand accent!
+      const isWordActive = (token: CapLineToken): boolean =>
+        token.pageIndex === activeWordPageIdx;
       const isWordHighlighted = (token: CapLineToken): boolean => {
         if (isKaraoke) {
-          return token.globalIndex === karaokeActiveIdx;
+          return token.pageIndex === activeWordPageIdx;
         }
-        return highlightedIndices.has(token.globalIndex);
+        return token.pageIndex === activeWordPageIdx || highlightedIndices.has(token.globalIndex);
       };
 
       const firstLineY = -((visibleLines.length - 1) * lineHeight) / 2;
@@ -1889,12 +1986,28 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         let cursorX = -lineWidths[lineIdx] / 2;
 
         tokens.forEach((token) => {
+          const activeNow = isWordActive(token);
           const highlighted = isWordHighlighted(token);
 
           if (isHormozi) {
             ctx.save();
-            ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
-            ctx.shadowBlur = Math.round(fontSize * 0.22);
+            if (activeNow) {
+              // High-contrast subtle brand pill glow behind currently spoken word on 9:16
+              const padX = Math.max(5, fontSize * 0.16);
+              const pillH = fontSize * 1.14;
+              ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+              ctx.beginPath();
+              ctx.roundRect(
+                cursorX - padX,
+                ly - pillH / 2,
+                token.width + padX * 2,
+                pillH,
+                Math.round(fontSize * 0.22)
+              );
+              ctx.fill();
+            }
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.94)';
+            ctx.shadowBlur = Math.round(fontSize * 0.24);
             ctx.shadowOffsetY = Math.max(2, Math.round(fontSize * 0.1));
             ctx.strokeStyle = '#000000';
             ctx.lineWidth = Math.max(4, fontSize * 0.22);
@@ -1906,8 +2019,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           } else if (isNeon) {
             ctx.save();
             ctx.shadowColor = accent;
-            ctx.shadowBlur = highlighted ? Math.round(fontSize * 0.7) : Math.round(fontSize * 0.42);
-            ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+            ctx.shadowBlur = highlighted ? Math.round(fontSize * 0.72) : Math.round(fontSize * 0.42);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)';
             ctx.lineWidth = Math.max(2, fontSize * 0.09);
             ctx.lineJoin = 'round';
             ctx.strokeText(token.word, cursorX, ly);
@@ -1933,7 +2046,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
               ctx.fillText(token.word, cursorX, ly);
               ctx.restore();
             } else {
-              ctx.fillStyle = token.globalIndex < karaokeActiveIdx ? '#FFFFFF' : 'rgba(241, 245, 249, 0.78)';
+              ctx.fillStyle = token.pageIndex < activeWordPageIdx ? '#FFFFFF' : 'rgba(241, 245, 249, 0.78)';
               ctx.fillText(token.word, cursorX, ly);
             }
           } else {
@@ -1993,18 +2106,73 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         ctx.restore();
       }
     });
+
+    // LAYER 5: OPTIONAL BRAND WATERMARK (strictly inside Reels/TikTok 9:16 Safe Zone)
+    if (hasBrandWatermark && brandWatermark) {
+      ctx.save();
+      const wmText = brandWatermark.text.trim().slice(0, 36);
+      const baseUnit = Math.min(width, height);
+      const wmFontSize = Math.max(12, Math.round(baseUnit * (aspectRatio === '9:16' ? 0.029 : 0.025)));
+      ctx.font = `700 ${wmFontSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+
+      const wmAccent = brandAccentColor || '#F19A38';
+      const dotR = Math.max(3, Math.round(wmFontSize * 0.2));
+      const dotGap = Math.round(wmFontSize * 0.42);
+      const textW = ctx.measureText(wmText).width;
+      const padX = Math.round(wmFontSize * 0.65);
+      const padY = Math.round(wmFontSize * 0.34);
+      const pillW = dotR * 2 + dotGap + textW + padX * 2;
+      const pillH = wmFontSize + padY * 2;
+
+      const wmX = aspectRatio === '9:16' ? width * 0.08 : width * 0.04;
+      const wmY =
+        brandWatermark.position === 'bottom'
+          ? aspectRatio === '9:16'
+            ? height * 0.725 - pillH / 2
+            : height * 0.92 - pillH / 2
+          : aspectRatio === '9:16'
+          ? height * 0.165
+          : height * 0.055;
+
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = 'rgba(9, 11, 16, 0.58)';
+      ctx.beginPath();
+      ctx.roundRect(wmX, wmY, pillW, pillH, pillH / 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.lineWidth = Math.max(1, baseUnit * 0.0018);
+      ctx.stroke();
+
+      // Brand accent indicator dot
+      ctx.fillStyle = wmAccent;
+      ctx.beginPath();
+      ctx.arc(wmX + padX + dotR, wmY + pillH / 2, dotR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp watermark handle text
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
+      ctx.shadowBlur = 4;
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(wmText, wmX + padX + dotR * 2 + dotGap, wmY + pillH / 2);
+      ctx.restore();
+    }
   }, [
     aspectRatio,
     filterSettings,
     projectTheme,
     layoutSettings,
-    captions,
+    timedCaptions,
     brolls,
     stickers,
     zoomKeyframes,
     loadedImages,
     isExporting,
     isVideoTrackHidden,
+    allowSeamlessBrollLoop,
+    brandAccentColor,
+    brandWatermark,
     previewQuality,
     videoUrl,
     isExplainerActive,
@@ -2041,6 +2209,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     let cancelled = false;
     let lastTimestamp = performance.now();
+    const exportClockStartMs = lastTimestamp - currentTimeRef.current * 1000;
     let lastFrameTickAt = performance.now();
     let lastBrollDrawAt = 0;
     let lastPlayNudgeAt = 0;
@@ -2080,10 +2249,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     };
 
     const syncHeaderBrollTitle = (t: number) => {
-      const brollNow = brollsRef.current.find(
-        (b) => t >= b.startSec && t <= b.startSec + b.duration
+      const resolved = resolveActiveBrollAtTime(
+        brollsRef.current,
+        t,
+        allowSeamlessBrollLoopRef.current
       );
-      const nextTitle = brollNow ? brollNow.title : null;
+      const nextTitle = resolved ? resolved.broll.title : null;
       if (lastBrollTitleRef.current !== nextTitle) {
         lastBrollTitleRef.current = nextTitle;
         setActiveBrollTitle(nextTitle);
@@ -2100,7 +2271,40 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       const expAudio = audioRef.current;
       let nextTime = currentTimeRef.current;
 
-      if (
+      if (isExporting) {
+        // MONOTONIC EXPORT MASTER CLOCK:
+        // During export, NEVER let a paused/buffering/looping <video> stall currentTime at 0:00!
+        // Always advance smoothly in real-time lockstep with ExportModal's WebAudio narrator/BGM graph.
+        const wallElapsed = Math.max(0, (now - exportClockStartMs) / 1000);
+        nextTime = Math.max(currentTimeRef.current + Math.min(0.05, deltaSec), wallElapsed);
+
+        // Keep V1 video smoothly playing & seamlessly looping to match nextTime
+        if (!(isExplainerActive && layoutSettings.type === 'solo')) {
+          const { clip, effectiveTimelineTime } = findClipAtTime(nextTime);
+          const vid = clip?.sourceUrl?.trim() ? getVideoForClip(clip) : null;
+          if (vid && vid.getAttribute('src')?.trim() && !vid.error) {
+            applyClipPlaybackSpeed(vid, clip, Math.max(0, effectiveTimelineTime - clip.startSec));
+            const targetLocal = timelineToClipSourceTime(clip, effectiveTimelineTime);
+            const vidDur = Number.isFinite(vid.duration) && vid.duration > 0.1 ? vid.duration : 0;
+            const wrappedTarget =
+              vidDur > 0
+                ? ((targetLocal % vidDur) + vidDur) % vidDur
+                : Math.max(0, targetLocal);
+
+            if (vid.readyState >= 1 && !vid.seeking && Math.abs(vid.currentTime - wrappedTarget) > 0.4) {
+              try {
+                vid.currentTime = wrappedTarget;
+              } catch {
+                // ignore seek error
+              }
+            }
+            if ((vid.paused || vid.ended) && now - lastPlayNudgeAt > 250) {
+              lastPlayNudgeAt = now;
+              vid.play().catch(() => {});
+            }
+          }
+        }
+      } else if (
         isExplainerActive &&
         explainerProject?.audioUrl &&
         expAudio &&
@@ -2115,7 +2319,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         const hasRealVideoClip = Array.isArray(videoClips)
           ? videoClips.length > 0
           : Boolean(videoUrl && videoUrl.trim());
-        const { clip, index } = findClipAtTime(currentTimeRef.current);
+        const { clip, index, effectiveTimelineTime, isLooped } = findClipAtTime(currentTimeRef.current);
         const clipHasSource = Boolean(
           hasRealVideoClip && clip && clip.sourceUrl && clip.sourceUrl.trim()
         );
@@ -2127,9 +2331,33 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         );
 
         if (!clipHasSource || !vid || !vidHasSource || vidFailed) {
-          // Empty V1 canvas, missing video.src, or failed media load (e.g. 403/404):
+          // Empty V1 canvas, missing video.src, or failed media load:
           // Keep advancing timeline clock smoothly so Script, Captions & B-Roll preview never freeze!
           nextTime = currentTimeRef.current + deltaSec;
+        } else if (isLooped) {
+          // Narrator audio outlasts V1 footage: advance timeline monotonically and seamlessly loop V1 video!
+          nextTime = currentTimeRef.current + deltaSec;
+          const loopedRes = findClipAtTime(nextTime);
+          const loopVid = getVideoForClip(loopedRes.clip);
+          if (loopVid && loopVid.readyState >= 1) {
+            const targetLocal = timelineToClipSourceTime(
+              loopedRes.clip,
+              loopedRes.effectiveTimelineTime
+            );
+            const vDur = Number.isFinite(loopVid.duration) && loopVid.duration > 0.1 ? loopVid.duration : 0;
+            const safeLocal = vDur > 0 ? ((targetLocal % vDur) + vDur) % vDur : targetLocal;
+            if (!loopVid.seeking && Math.abs(loopVid.currentTime - safeLocal) > 0.4) {
+              try {
+                loopVid.currentTime = safeLocal;
+              } catch {
+                // ignore
+              }
+            }
+            if ((loopVid.paused || loopVid.ended) && now - lastPlayNudgeAt > 250) {
+              lastPlayNudgeAt = now;
+              loopVid.play().catch(() => {});
+            }
+          }
         } else if (!vid.paused && !vid.ended && vid.readyState >= 2) {
           const mediaPos =
             typeof reportedMediaTime === 'number' && Number.isFinite(reportedMediaTime)
@@ -2179,7 +2407,6 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             if (nextVid) {
               applyClipPlaybackSpeed(nextVid, nextClip, 0);
               const targetSourceStart = nextClip.sourceStartSec || 0;
-              // Never force-seek a contiguous split on the same <video> element (avoids 150ms decoder flush/black flash!)
               const needsSeek =
                 nextVid !== vid
                   ? Math.abs(nextVid.currentTime - targetSourceStart) > 0.08
@@ -2198,7 +2425,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
             activeClipIdRef.current = nextClip.id;
           }
         } else if (vid.ended) {
-          const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
+          const expectedLocal = timelineToClipSourceTime(clip, effectiveTimelineTime);
           const vidDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
           if (vidDur > 0 && expectedLocal < vidDur - 0.15 && now - lastPlayNudgeAt > 350) {
             lastPlayNudgeAt = now;
@@ -2211,7 +2438,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           if (now - lastPlayNudgeAt > 350) {
             lastPlayNudgeAt = now;
             if (vid.readyState < 2) {
-              const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
+              const expectedLocal = timelineToClipSourceTime(clip, effectiveTimelineTime);
               wakeUpVideoElement(vid, expectedLocal, true, false);
             } else {
               vid.play().catch(() => {});
@@ -2220,7 +2447,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         } else if (vid.readyState === 0 && vid.networkState === HTMLMediaElement.NETWORK_EMPTY) {
           if (now - lastPlayNudgeAt > 500) {
             lastPlayNudgeAt = now;
-            const expectedLocal = timelineToClipSourceTime(clip, currentTimeRef.current);
+            const expectedLocal = timelineToClipSourceTime(clip, effectiveTimelineTime);
             wakeUpVideoElement(vid, expectedLocal, true, true);
           }
         }
@@ -2234,6 +2461,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           currentTimeRef.current = duration;
           recordEmittedPlaybackTime(duration);
           safeDrawFrame();
+          onExportFrameRenderedRef?.current?.(duration);
           onTimeUpdate(duration);
           if (onExportPlaybackEnded) {
             onExportPlaybackEnded();
@@ -2295,6 +2523,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       ) {
         if (isAnimatedBrollNow) lastBrollDrawAt = now;
         safeDrawFrame();
+        if (isExporting) {
+          onExportFrameRenderedRef?.current?.(nextTime);
+        }
       }
 
       // Throttle React timeline/timecode & header B-Roll title updates so React never stutters video decode
@@ -2576,13 +2807,26 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   }, [currentTime, isPlaying, bgmTrack?.url, bgmTrack?.loop, bgmTrack?.duration]);
 
   // Handle Timeline Caption Narrator AI Volume (0 - 150% via WebAudio GainNode when > 100%) & Mute
+  // CRITICAL: During export, force gain = 0 AND pause/mute preview <audio> so ONLY ExportModal's single graph plays!
   useEffect(() => {
     const narEl = narratorAudioRef.current;
     if (!narEl || !narratorTrack) return;
     const targetGain = Math.max(0, Math.min(1.5, narratorTrack.volume));
-    narEl.muted = isExporting || isMuted || narratorTrack.muted;
+    const shouldSilence = isExporting || isMuted || narratorTrack.muted;
+    narEl.muted = shouldSilence;
 
-    if (targetGain > 1.0 && !narEl.muted) {
+    if (shouldSilence) {
+      if (isExporting && !narEl.paused) {
+        narEl.pause();
+      }
+      if (narratorGainNodeRef.current && narratorSourceBoundElRef.current === narEl) {
+        narratorGainNodeRef.current.gain.value = 0;
+      }
+      narEl.volume = 0;
+      return;
+    }
+
+    if (targetGain > 1.0) {
       try {
         if (!narratorGainNodeRef.current || narratorSourceBoundElRef.current !== narEl) {
           const AudioCtx =
@@ -2632,7 +2876,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     };
   }, []);
 
-  // Sync Timeline Caption Narrator AI Play/Pause & Window Entry/Exit (works even when V1 video is empty)
+  // Sync Timeline Caption Narrator AI Play/Pause & Window Entry/Exit (strictly disabled during export)
   useEffect(() => {
     const narEl = narratorAudioRef.current;
     if (!narEl || !narratorTrack?.url) return;
@@ -2647,7 +2891,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     if (!isPlaying || isExporting || !withinWindow) {
       if (!narEl.paused) narEl.pause();
-      if (!isPlaying && withinWindow) {
+      if (!isPlaying && !isExporting && withinWindow) {
         const clamped = Math.max(0, Math.min(narDur, localPos));
         if (Math.abs(narEl.currentTime - clamped) > 0.18) {
           try {
@@ -2664,7 +2908,8 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     const isScrubbed =
       !emittedPlaybackTimesRef.current.has(currentTime) &&
       Math.abs(currentTime - lastEmittedTimeRef.current) >= 0.5;
-    if (narEl.paused || isScrubbed || Math.abs(narEl.currentTime - clamped) > 0.35) {
+    // Use generous 0.55s drift threshold during continuous playback so opening words never stutter/repeat
+    if (narEl.paused || isScrubbed || Math.abs(narEl.currentTime - clamped) > 0.55) {
       try {
         narEl.currentTime = clamped;
       } catch {
@@ -2802,12 +3047,12 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   return (
     <div className="flex flex-col w-full h-full bg-[#16181d] select-none overflow-hidden">
 
-      {/* Hidden AI Explainer Voiceover Audio Element */}
+      {/* Hidden AI Explainer Voiceover Audio Element (strictly muted during export so single WebAudio graph renders cleanly) */}
       {explainerProject?.audioUrl && (
         <audio
           ref={audioRef}
           src={explainerProject.audioUrl}
-          muted={isMuted}
+          muted={isExporting || isMuted}
           onLoadedMetadata={() => {
             if (audioRef.current && audioRef.current.duration > 0 && onExplainerAudioDuration) {
               onExplainerAudioDuration(audioRef.current.duration);

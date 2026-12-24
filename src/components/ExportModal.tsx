@@ -50,6 +50,19 @@ import {
   saveBlobWithFilePicker,
   writeBlobToDirectory,
 } from '../utils/exportDestination';
+import { computeEffectiveTimelineDuration } from '../utils/exportTimeline';
+import {
+  WebCodecsMp4ProbeResult,
+  WebCodecsMp4Session,
+  createWebCodecsMp4Session,
+  probeWebCodecsMp4Support,
+} from '../utils/webCodecsMp4Exporter';
+
+export interface BrandWatermarkSettings {
+  enabled: boolean;
+  text: string;
+  position: 'top' | 'bottom';
+}
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -58,6 +71,7 @@ interface ExportModalProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   getExportVideoElementsRef?: React.MutableRefObject<(() => HTMLVideoElement[]) | null>;
+  onExportFrameRenderedRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
   aspectRatio: AspectRatio;
   duration: number;
   currentTime?: number;
@@ -72,6 +86,8 @@ interface ExportModalProps {
   audioDucking?: boolean;
   explainerProject?: ExplainerProject | null;
   exportEndedSignal?: number;
+  brandWatermark?: BrandWatermarkSettings;
+  onChangeBrandWatermark?: (next: BrandWatermarkSettings) => void;
   onStartExportMode?: (quality: PreviewQuality) => void;
   onEndExportMode?: () => void;
   onSeek?: (time: number) => void;
@@ -114,33 +130,58 @@ function getOrCreateMediaElementAudioTrack(
   }
 }
 
-function pickSupportedMime(format: 'mp4' | 'webm'): { mimeType: string; ext: 'mp4' | 'webm' } | null {
-  if (typeof MediaRecorder === 'undefined') return null;
-  const mp4Candidates = [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4;codecs=avc1.640028,mp4a.40.2',
-    'video/mp4;codecs=avc1,mp4a.40.2',
-    'video/mp4;codecs=h264,aac',
-    'video/mp4',
-  ];
-  const webmCandidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9',
-    'video/webm',
-  ];
+function getSupportedMimeCandidates(
+  format: 'mp4' | 'webm',
+  hasAudio = true
+): Array<{ mimeType: string; ext: 'mp4' | 'webm' }> {
+  if (typeof MediaRecorder === 'undefined') return [];
+
+  // Prioritize high-compatibility 1080p H.264 + AAC profiles for Instagram Reels & TikTok
+  const mp4Candidates = hasAudio
+    ? [
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
+        'video/mp4;codecs=avc1.640028,mp4a.40.2',
+        'video/mp4;codecs=avc1.42E028,mp4a.40.2',
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4;codecs=h264,aac',
+        'video/mp4',
+      ]
+    : [
+        'video/mp4;codecs=avc1.4d002a',
+        'video/mp4;codecs=avc1.640028',
+        'video/mp4;codecs=avc1',
+        'video/mp4',
+      ];
+
+  const webmCandidates = hasAudio
+    ? [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9',
+        'video/webm',
+      ]
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
   const list = format === 'mp4' ? mp4Candidates : webmCandidates;
+  const supported: Array<{ mimeType: string; ext: 'mp4' | 'webm' }> = [];
   for (const m of list) {
     try {
       if (MediaRecorder.isTypeSupported(m)) {
-        return { mimeType: m, ext: format };
+        supported.push({ mimeType: m, ext: format });
       }
     } catch {
       // ignore unsupported query
     }
   }
-  return null;
+  return supported;
+}
+
+function pickSupportedMime(
+  format: 'mp4' | 'webm',
+  hasAudio = true
+): { mimeType: string; ext: 'mp4' | 'webm' } | null {
+  return getSupportedMimeCandidates(format, hasAudio)[0] || null;
 }
 
 function waitAnimationFrames(count = 2): Promise<void> {
@@ -185,6 +226,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   canvasRef,
   videoRef,
   getExportVideoElementsRef,
+  onExportFrameRenderedRef,
   aspectRatio,
   duration,
   currentTime = 0,
@@ -199,6 +241,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   audioDucking = false,
   explainerProject,
   exportEndedSignal = 0,
+  brandWatermark,
+  onChangeBrandWatermark,
   onStartExportMode,
   onEndExportMode,
   onSeek,
@@ -206,6 +250,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 }) => {
   const [exportTab, setExportTab] = useState<'video' | 'nle'>('video');
   const [recentNleExport, setRecentNleExport] = useState<'srt' | 'fcpxml' | 'json' | null>(null);
+
+  // Effective render duration ALWAYS respects Math.max(videoDuration, narratorDuration + 0.5s, ...)
+  const effectiveDuration = useMemo(
+    () =>
+      computeEffectiveTimelineDuration({
+        duration,
+        videoClips,
+        narratorTrack,
+        explainerProject,
+        captions,
+        brolls,
+      }),
+    [duration, videoClips, narratorTrack, explainerProject, captions, brolls]
+  );
 
   const sfxCues = useMemo(() => {
     const cues: Array<{ startSec: number; type: SfxType; volume: number }> = [];
@@ -230,12 +288,40 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return cues;
   }, [videoClips, brolls]);
 
-  const mp4Support = useMemo(() => pickSupportedMime('mp4'), []);
-  const webmSupport = useMemo(() => pickSupportedMime('webm'), []);
+  const mp4Support = useMemo(() => pickSupportedMime('mp4', true), []);
+  const webmSupport = useMemo(() => pickSupportedMime('webm', true), []);
+  const [webCodecsMp4, setWebCodecsMp4] = useState<WebCodecsMp4ProbeResult | null>(null);
+  const canExportMp4 = Boolean(mp4Support || webCodecsMp4?.supported);
+  const userPickedFormatRef = useRef<boolean>(false);
 
   const [resolution, setResolution] = useState<'1080p' | '720p'>('1080p');
   const [fps, setFps] = useState<30 | 60>(30);
   const [format, setFormat] = useState<'mp4' | 'webm'>(() => (mp4Support ? 'mp4' : 'webm'));
+  const [usedWebmFallback, setUsedWebmFallback] = useState<boolean>(false);
+
+  // Probe WebCodecs H.264/AAC MP4 support when native MediaRecorder MP4 is absent
+  useEffect(() => {
+    if (!isOpen || mp4Support) return;
+    let cancelled = false;
+    const dims =
+      resolution === '1080p'
+        ? aspectRatio === '9:16'
+          ? { w: 1080, h: 1920 }
+          : { w: 1920, h: 1080 }
+        : aspectRatio === '9:16'
+        ? { w: 720, h: 1280 }
+        : { w: 1280, h: 720 };
+    probeWebCodecsMp4Support(dims.w, dims.h, fps).then((res) => {
+      if (cancelled) return;
+      setWebCodecsMp4(res);
+      if (res.supported && !userPickedFormatRef.current) {
+        setFormat('mp4');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, mp4Support, resolution, aspectRatio, fps]);
 
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -265,6 +351,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   // Active recording refs for clean stop/cancel/unmount
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const webCodecsSessionRef = useRef<WebCodecsMp4Session | null>(null);
+  const webCodecsFinalizeRef = useRef<(() => Promise<void>) | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const explainerSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const bgmSourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -306,6 +394,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       window.clearInterval(intervalRef.current);
       intervalRef.current = null;
     }
+    if (onExportFrameRenderedRef) {
+      onExportFrameRenderedRef.current = null;
+    }
+    if (webCodecsSessionRef.current && isCancelledRef.current) {
+      webCodecsSessionRef.current.abort();
+      webCodecsSessionRef.current = null;
+    }
+    webCodecsFinalizeRef.current = null;
     if (explainerSourceRef.current) {
       try {
         explainerSourceRef.current.stop();
@@ -336,7 +432,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
     if (onSetPlaying) onSetPlaying(false);
     if (onEndExportMode) onEndExportMode();
-  }, [onSetPlaying, onEndExportMode]);
+  }, [onSetPlaying, onEndExportMode, onExportFrameRenderedRef]);
 
   const stopActiveRecorder = useCallback(() => {
     const rec = recorderRef.current;
@@ -346,14 +442,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       } catch {
         // ignore
       }
+      return;
+    }
+    if (webCodecsFinalizeRef.current) {
+      const finalizeFn = webCodecsFinalizeRef.current;
+      webCodecsFinalizeRef.current = null;
+      void finalizeFn();
     }
   }, []);
 
-  // Stop MediaRecorder cleanly the exact moment VideoCanvas reaches the final frame
+  // Stop MediaRecorder / WebCodecs MP4 cleanly the exact moment VideoCanvas reaches the final frame
   useEffect(() => {
     if (exportEndedSignal !== lastEndedSignalRef.current) {
       lastEndedSignalRef.current = exportEndedSignal;
-      if (isExporting && recorderRef.current && recorderRef.current.state !== 'inactive') {
+      if (
+        isExporting &&
+        ((recorderRef.current && recorderRef.current.state !== 'inactive') ||
+          webCodecsFinalizeRef.current)
+      ) {
         setExportProgress(100);
         stopActiveRecorder();
       }
@@ -362,10 +468,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   // Keep progress smoothly synced with actual timeline timecode during export
   useEffect(() => {
-    if (!isExporting || duration <= 0) return;
-    const pct = Math.min(99, Math.max(0, Math.round((currentTime / duration) * 100)));
+    if (!isExporting || effectiveDuration <= 0) return;
+    const pct = Math.min(99, Math.max(0, Math.round((currentTime / effectiveDuration) * 100)));
     setExportProgress((prev) => (pct > prev ? pct : prev));
-  }, [isExporting, currentTime, duration]);
+  }, [isExporting, currentTime, effectiveDuration]);
 
   // Revoke object URL on unmount or replacement
   useEffect(() => {
@@ -451,7 +557,45 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     document.body.removeChild(a);
   };
 
+  const finalizeExportBlob = useCallback(
+    (blob: Blob, ext: 'mp4' | 'webm') => {
+      const url = URL.createObjectURL(blob);
+      setRenderedBlob(blob);
+      setDownloadUrl(url);
+      setDownloadExt(ext);
+      setDownloadSizeBytes(blob.size);
+      setIsExporting(false);
+      setExportProgress(100);
+      if (onSeek) onSeek(0);
+
+      // Auto-save directly into the user's chosen destination folder if permission is granted
+      const dir = exportDirHandleRef.current;
+      if (dir && autoSaveToFolderRef.current) {
+        const targetName = downloadFilenameRef.current.replace(/\.(mp4|webm)$/i, `.${ext}`);
+        setIsSavingToFolder(true);
+        writeBlobToDirectory(dir, targetName, blob, false)
+          .then((res) => {
+            if (res.ok && res.savedLabel) {
+              setSavedFolderPathLabel(res.savedLabel);
+              setFolderNotice(null);
+            } else if (res.permissionDenied) {
+              setFolderNotice(
+                `Klik "Simpan ke Folder ${dir.name}" untuk menyetujui izin penyimpanan ke folder tersebut.`
+              );
+            } else if (res.error) {
+              setFolderNotice(res.error);
+            }
+          })
+          .finally(() => {
+            setIsSavingToFolder(false);
+          });
+      }
+    },
+    [onSeek]
+  );
+
   const handleStartExport = async () => {
+    if (isExporting) return;
     const canvas = canvasRef.current;
     const masterVideo = videoRef.current;
 
@@ -460,13 +604,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       return;
     }
 
-    const chosen =
-      pickSupportedMime(format) ||
-      pickSupportedMime(format === 'mp4' ? 'webm' : 'mp4');
+    // Stop any active preview audition audio immediately so ONLY 1 audio graph exists during export
+    window.dispatchEvent(new CustomEvent('obeemotion:stop-audition'));
 
-    if (!chosen) {
+    const preferWebCodecsMp4 = Boolean(
+      format === 'mp4' && !mp4Support && webCodecsMp4?.supported && webCodecsMp4.videoCodec
+    );
+
+    if (!preferWebCodecsMp4 && !mp4Support && !webmSupport) {
       setErrorMessage(
-        'Browser ini belum mendukung perekaman video (MediaRecorder). Gunakan Chrome atau Edge versi terbaru.'
+        'Browser ini belum mendukung perekaman video (MediaRecorder/WebCodecs). Gunakan Chrome, Edge, atau Safari versi terbaru.'
       );
       return;
     }
@@ -489,38 +636,204 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
     setRenderedBlob(null);
     setSavedFolderPathLabel(null);
+    setUsedWebmFallback(false);
 
     isCancelledRef.current = false;
     setErrorMessage(null);
     setIsExporting(true);
     setExportProgress(0);
-    setDownloadExt(chosen.ext);
     setDownloadSizeBytes(0);
     setCapturedAudioLabel('Menyiapkan video & audio...');
 
     try {
-      // 1. Switch canvas to true export resolution (1080p or 720p) & enable pixel-baked color filters + unmuted audio
+      // 1. Switch canvas to true export resolution (1080p or 720p) & silence all preview <audio> elements
       if (onStartExportMode) {
         onStartExportMode(resolution === '1080p' ? 'high' : 'normal');
       }
       if (onSetPlaying) onSetPlaying(false);
       if (onSeek) onSeek(0);
 
-      // Give React + VideoCanvas 2 frames to resize canvas to full 1080p/720p and repaint frame 0
+      // Give React + VideoCanvas 3 frames to resize canvas, silence preview audio, and repaint frame 0
       await waitAnimationFrames(3);
 
+      const totalSec = Math.max(1, effectiveDuration || 15);
       const isSoloExplainerWithAudio = Boolean(
         explainerProject?.active && explainerProject.audioUrl
       );
 
-      // 2. Collect video elements & prime audio pipeline cleanly from t = 0
+      const videoBps =
+        resolution === '1080p'
+          ? fps === 60
+            ? 12_000_000
+            : 8_500_000
+          : fps === 60
+          ? 6_000_000
+          : 4_500_000;
+
+      // PATH A: WebCodecs H.264/AAC MP4 (used when user wants MP4 and MediaRecorder doesn't support MP4 natively)
+      if (preferWebCodecsMp4 && webCodecsMp4?.videoCodec && onExportFrameRenderedRef) {
+        setDownloadExt('mp4');
+        setCapturedAudioLabel('Merender MP4 (H.264/AAC) via WebCodecs...');
+
+        // Mix Narrator + BGM + Explainer + SFX deterministically via OfflineAudioContext (zero double playback!)
+        const sampleRate = 48000;
+        const offlineLength = Math.max(sampleRate, Math.ceil((totalSec + 0.2) * sampleRate));
+        let mixedOfflineAudio: AudioBuffer | null = null;
+        let hasAnyAudio = false;
+
+        if (webCodecsMp4.audioSupported && typeof OfflineAudioContext !== 'undefined') {
+          try {
+            const offlineCtx = new OfflineAudioContext(2, offlineLength, sampleRate);
+            let narStart = 0;
+            let narDur = 0;
+            let narReady = false;
+
+            if (explainerProject?.active && explainerProject.audioUrl) {
+              const resp = await fetch(explainerProject.audioUrl);
+              const decoded = await offlineCtx.decodeAudioData(await resp.arrayBuffer());
+              const src = offlineCtx.createBufferSource();
+              src.buffer = decoded;
+              src.connect(offlineCtx.destination);
+              src.start(0);
+              hasAnyAudio = true;
+            } else if (
+              narratorTrack?.url &&
+              !narratorTrack.muted &&
+              narratorTrack.volume > 0
+            ) {
+              const resp = await fetch(narratorTrack.url);
+              const decoded = await offlineCtx.decodeAudioData(await resp.arrayBuffer());
+              const src = offlineCtx.createBufferSource();
+              src.buffer = decoded;
+              const gain = offlineCtx.createGain();
+              gain.gain.value = Math.max(0, Math.min(1.5, narratorTrack.volume));
+              src.connect(gain);
+              gain.connect(offlineCtx.destination);
+              narStart = Math.max(0, narratorTrack.startSec || 0);
+              narDur = decoded.duration || narratorTrack.duration || 0;
+              src.start(narStart);
+              narReady = true;
+              hasAnyAudio = true;
+            }
+
+            if (bgmTrack?.url && !bgmTrack.muted && bgmTrack.volume > 0) {
+              const resp = await fetch(bgmTrack.url);
+              const decodedBgm = await offlineCtx.decodeAudioData(await resp.arrayBuffer());
+              const src = offlineCtx.createBufferSource();
+              src.buffer = decodedBgm;
+              src.loop = Boolean(bgmTrack.loop);
+              const bgmGain = offlineCtx.createGain();
+              const baseVol = Math.max(0, Math.min(1, bgmTrack.volume * (audioDucking ? 0.35 : 1.0)));
+              bgmGain.gain.value = baseVol;
+              if (narReady && narDur > 0) {
+                const ducked = Math.max(0, Math.min(1, bgmTrack.volume * Math.min(audioDucking ? 0.35 : 1.0, 0.316)));
+                bgmGain.gain.setValueAtTime(narStart <= 0.02 ? ducked : baseVol, 0);
+                if (narStart > 0.02) {
+                  bgmGain.gain.setValueAtTime(baseVol, Math.max(0, narStart - 0.06));
+                  bgmGain.gain.linearRampToValueAtTime(ducked, narStart + 0.04);
+                }
+                bgmGain.gain.setValueAtTime(ducked, narStart + narDur);
+                bgmGain.gain.linearRampToValueAtTime(baseVol, narStart + narDur + 0.12);
+              }
+              src.connect(bgmGain);
+              bgmGain.connect(offlineCtx.destination);
+              src.start(0);
+              hasAnyAudio = true;
+            }
+
+            if (sfxCues.length > 0) {
+              sfxCues.forEach((cue) => {
+                scheduleSfx(offlineCtx as unknown as AudioContext, offlineCtx.destination, cue.type, Math.max(0.015, cue.startSec), cue.volume);
+              });
+              hasAnyAudio = true;
+            }
+
+            if (hasAnyAudio) {
+              mixedOfflineAudio = await offlineCtx.startRendering();
+            }
+          } catch (offErr) {
+            console.warn('[ExportModal] Offline audio mix for WebCodecs MP4 skipped:', offErr);
+            mixedOfflineAudio = null;
+          }
+        }
+
+        const session = createWebCodecsMp4Session({
+          canvas,
+          width: canvas.width,
+          height: canvas.height,
+          fps,
+          videoBps,
+          videoCodec: webCodecsMp4.videoCodec,
+          includeAudio: Boolean(mixedOfflineAudio),
+          audioSampleRate: mixedOfflineAudio?.sampleRate || sampleRate,
+          audioChannels: Math.min(2, Math.max(1, mixedOfflineAudio?.numberOfChannels || 2)),
+        });
+        webCodecsSessionRef.current = session;
+
+        let finalized = false;
+        const doFinalize = async () => {
+          if (finalized) return;
+          finalized = true;
+          if (onExportFrameRenderedRef) onExportFrameRenderedRef.current = null;
+          if (intervalRef.current !== null) {
+            window.clearInterval(intervalRef.current);
+            intervalRef.current = null;
+          }
+          if (isCancelledRef.current) {
+            session.abort();
+            webCodecsSessionRef.current = null;
+            cleanupExportResources();
+            setIsExporting(false);
+            setExportProgress(0);
+            return;
+          }
+          try {
+            setCapturedAudioLabel('Menyelesaikan kemasan MP4 (H.264/AAC)...');
+            const mp4Blob = await session.finish(mixedOfflineAudio);
+            webCodecsSessionRef.current = null;
+            cleanupExportResources();
+            finalizeExportBlob(mp4Blob, 'mp4');
+          } catch (finErr) {
+            console.error('[ExportModal] WebCodecs MP4 finalize error:', finErr);
+            webCodecsSessionRef.current = null;
+            cleanupExportResources();
+            setIsExporting(false);
+            setErrorMessage('Gagal mengemas MP4 via WebCodecs. Coba pilih format WebM atau resolusi 720p.');
+          }
+        };
+
+        webCodecsFinalizeRef.current = doFinalize;
+        onExportFrameRenderedRef.current = (elapsedSec: number) => {
+          session.captureFrame(elapsedSec);
+        };
+
+        if (onSeek) onSeek(0);
+        await waitAnimationFrames(2);
+        session.captureFrame(0);
+        if (onSetPlaying) onSetPlaying(true);
+
+        const startMs = performance.now();
+        intervalRef.current = window.setInterval(() => {
+          const elapsedSec = (performance.now() - startMs) / 1000;
+          const estProgress = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
+          setExportProgress((prev) => (estProgress > prev ? estProgress : prev));
+          if (elapsedSec >= totalSec + 0.5) {
+            void doFinalize();
+          }
+        }, 200);
+        return;
+      }
+
+      // PATH B: Native MediaRecorder (prioritizes MP4 H.264/AAC, falls back to WebM only when unsupported)
       const videoElements =
         getExportVideoElementsRef?.current?.() ||
         (masterVideo ? [masterVideo] : []);
 
-      // Reset master video to 0 and unmute for audio capture
+      // Reset master video to 0 (keep muted if narrator replaces audio or V1 clips are muted)
+      const allV1Muted =
+        videoClips.length > 0 && videoClips.every((c) => Boolean(c.muted) || (c.volume ?? 1) <= 0);
       if (masterVideo && !isSoloExplainerWithAudio) {
-        masterVideo.muted = false;
+        masterVideo.muted = allV1Muted;
         try {
           masterVideo.currentTime = 0;
         } catch {
@@ -528,7 +841,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
       }
 
-      // Build unified Web Audio mixer for original video audio + AI Explainer audio
+      // Build single unified Web Audio mixer for export (NEVER routes to ctx.destination to avoid double audio!)
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -553,7 +866,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           if (typeof capFn === 'function') {
             let stream = capFn.call(v);
             if (stream.getAudioTracks().length === 0) {
-              // Chromium populates captureStream audio tracks right after playback starts
               await v.play().catch(() => {});
               await new Promise((r) => setTimeout(r, 80));
               stream = capFn.call(v);
@@ -572,7 +884,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             }
           }
 
-          // Fallback for Safari / browsers without video.captureStream audio
           if (v === masterVideo) {
             const fallbackTrack = getOrCreateMediaElementAudioTrack(v);
             if (fallbackTrack) {
@@ -586,8 +897,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         return false;
       };
 
-      // Attach audio from original video footage (unless solo AI Explainer replaces it or V1 is empty)
-      if (!isSoloExplainerWithAudio) {
+      // Attach audio from original video footage (skip if solo AI Explainer or all V1 clips muted)
+      if (!isSoloExplainerWithAudio && !allV1Muted) {
         for (const vidEl of videoElements) {
           const hasSrc = Boolean(vidEl.getAttribute('src')?.trim() || vidEl.currentSrc);
           if (!hasSrc) continue;
@@ -613,7 +924,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
       }
 
-      // Attach Timeline Caption Narrator AI Audio Track (supports 0 - 150% gain via GainNode)
+      // Attach SINGLE Timeline Caption Narrator AI Audio Track (0 - 150% gain, strictly 1 source!)
       let narratorBufferSource: AudioBufferSourceNode | null = null;
       let narratorAttached = false;
       let narratorStartOffset = 0;
@@ -683,7 +994,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         audioSourcesConnected += 1;
       }
 
-      // If Safari fallback produced direct tracks, also route them into exportAudioCtx so BGM + Narrator + SFX + speech mix cleanly
       if (extraDirectAudioTracks.length > 0 && (bgmAttached || narratorAttached || hasSfxCues)) {
         try {
           const fallbackSrc = exportAudioCtx.createMediaStreamSource(
@@ -733,6 +1043,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
       const mixedAudioTracks = audioDest.stream.getAudioTracks();
+      const hasRecordedAudioTrack =
+        (audioSourcesConnected > 0 && mixedAudioTracks.length > 0 && extraDirectAudioTracks.length === 0) ||
+        extraDirectAudioTracks.length > 0;
+
       if (audioSourcesConnected > 0 && mixedAudioTracks.length > 0 && extraDirectAudioTracks.length === 0) {
         mixedAudioTracks.forEach((t) => combinedTracks.push(t));
       } else if (extraDirectAudioTracks.length > 0) {
@@ -741,21 +1055,40 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       const combinedStream = new MediaStream(combinedTracks);
 
-      // 4. Configure MediaRecorder with crisp HD bitrate
-      const videoBps =
-        resolution === '1080p'
-          ? fps === 60
-            ? 12_000_000
-            : 8_500_000
-          : fps === 60
-          ? 6_000_000
-          : 4_500_000;
+      // 4. Pick best supported MIME prioritizing MP4 (H.264/AAC) across all compatible profiles before ever falling back to WebM
+      const primaryCandidates = getSupportedMimeCandidates(format, hasRecordedAudioTrack);
+      const fallbackCandidates = getSupportedMimeCandidates(
+        format === 'mp4' ? 'webm' : 'mp4',
+        hasRecordedAudioTrack
+      );
+      const orderedCandidates = [...primaryCandidates, ...fallbackCandidates];
 
-      const recorder = new MediaRecorder(combinedStream, {
-        mimeType: chosen.mimeType,
-        videoBitsPerSecond: videoBps,
-        audioBitsPerSecond: 128_000,
-      });
+      let recorder: MediaRecorder | null = null;
+      let chosen: { mimeType: string; ext: 'mp4' | 'webm' } | null = null;
+
+      for (const candidate of orderedCandidates) {
+        try {
+          recorder = new MediaRecorder(combinedStream, {
+            mimeType: candidate.mimeType,
+            videoBitsPerSecond: videoBps,
+            audioBitsPerSecond: 128_000,
+          });
+          chosen = candidate;
+          break;
+        } catch {
+          // try next codec profile candidate
+        }
+      }
+
+      if (!recorder || !chosen) {
+        throw new Error('MediaRecorder failed to initialize for all supported MIME types.');
+      }
+
+      setDownloadExt(chosen.ext);
+      if (format === 'mp4' && chosen.ext === 'webm') {
+        setUsedWebmFallback(true);
+      }
+
       recorderRef.current = recorder;
 
       const chunks: BlobPart[] = [];
@@ -771,6 +1104,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         setErrorMessage('Terjadi kesalahan saat merekam stream video. Coba turunkan ke 720p atau WebM.');
       };
 
+      const finalChosen = chosen;
       recorder.onstop = () => {
         recorderRef.current = null;
         cleanupExportResources();
@@ -779,40 +1113,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           setExportProgress(0);
           return;
         }
-        const blob = new Blob(chunks, { type: chosen.mimeType });
-        const url = URL.createObjectURL(blob);
-        setRenderedBlob(blob);
-        setDownloadUrl(url);
-        setDownloadSizeBytes(blob.size);
-        setIsExporting(false);
-        setExportProgress(100);
-        if (onSeek) onSeek(0);
-
-        // Auto-save directly into the user's chosen destination folder if permission is granted
-        const dir = exportDirHandleRef.current;
-        if (dir && autoSaveToFolderRef.current) {
-          const targetName = downloadFilenameRef.current.replace(/\.(mp4|webm)$/i, `.${chosen.ext}`);
-          setIsSavingToFolder(true);
-          writeBlobToDirectory(dir, targetName, blob, false)
-            .then((res) => {
-              if (res.ok && res.savedLabel) {
-                setSavedFolderPathLabel(res.savedLabel);
-                setFolderNotice(null);
-              } else if (res.permissionDenied) {
-                setFolderNotice(
-                  `Klik "Simpan ke Folder ${dir.name}" untuk menyetujui izin penyimpanan ke folder tersebut.`
-                );
-              } else if (res.error) {
-                setFolderNotice(res.error);
-              }
-            })
-            .finally(() => {
-              setIsSavingToFolder(false);
-            });
-        }
+        const blob = new Blob(chunks, { type: finalChosen.mimeType });
+        finalizeExportBlob(blob, finalChosen.ext);
       };
 
-      // Start recording in steady 250ms chunks + launch synchronized playback & SFX schedule
+      // Compute true render stop duration including actual decoded narrator duration + 0.5s tail
+      const trueRenderTotalSec = Math.max(
+        totalSec,
+        narratorAttached && narratorDecodedDur > 0
+          ? Number((narratorStartOffset + narratorDecodedDur + 0.5).toFixed(2))
+          : 0
+      );
+
+      // Start recording in steady 250ms chunks + launch synchronized playback & SINGLE audio graph
       recorder.start(250);
       const exportAudioStart = exportAudioCtx.currentTime;
       if (sfxCues.length > 0) {
@@ -833,7 +1146,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         narratorBufferSource.start(exportAudioStart + narratorStartOffset);
       }
       if (bgmBufferSource) {
-        // Schedule automatic -10 dB BGM ducking during active timeline narrator segment
         if (bgmGainNode && bgmTrack && narratorAttached && narratorDecodedDur > 0) {
           const duckedVol = Math.max(
             0,
@@ -856,15 +1168,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       }
       if (onSetPlaying) onSetPlaying(true);
 
-      // Safety fallback timeout (VideoCanvas normally triggers exportEndedSignal at the exact final frame)
-      const totalSec = Math.max(1, duration || 15);
+      // Safety fallback timeout synced to trueRenderTotalSec (never cuts off narrator mid-sentence!)
       const startMs = performance.now();
       intervalRef.current = window.setInterval(() => {
         const elapsedSec = (performance.now() - startMs) / 1000;
-        const estProgress = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
+        const estProgress = Math.min(99, Math.round((elapsedSec / trueRenderTotalSec) * 100));
         setExportProgress((prev) => (estProgress > prev ? estProgress : prev));
 
-        if (elapsedSec >= totalSec + 0.45) {
+        if (elapsedSec >= trueRenderTotalSec + 0.5) {
           if (intervalRef.current !== null) {
             window.clearInterval(intervalRef.current);
             intervalRef.current = null;
@@ -1326,21 +1637,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             {/* Format & Framerate Selectors */}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="font-semibold text-zinc-300 block mb-1.5">Format File</label>
+                <label className="font-semibold text-zinc-300 block mb-1.5">
+                  Format File{' '}
+                  {canExportMp4 && (
+                    <span className="text-[10px] font-normal text-emerald-400">(Reels/TikTok)</span>
+                  )}
+                </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    disabled={!mp4Support}
-                    onClick={() => setFormat('mp4')}
+                    disabled={!canExportMp4}
+                    onClick={() => {
+                      userPickedFormatRef.current = true;
+                      setFormat('mp4');
+                    }}
                     className={`py-2 px-2.5 rounded-lg border font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                       format === 'mp4'
                         ? 'bg-cyan-500/15 border-cyan-500 text-cyan-300'
                         : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
                     }`}
                     title={
-                      mp4Support
-                        ? 'MP4 H.264/AAC (Kompatibel WhatsApp, IG, TikTok, iPhone)'
-                        : 'Browser ini belum mendukung rekaman MP4 langsung'
+                      canExportMp4
+                        ? 'MP4 H.264/AAC — Direkomendasikan untuk Instagram Reels, TikTok, WhatsApp & iPhone'
+                        : 'Browser ini belum mendukung rekaman MP4 H.264 langsung'
                     }
                   >
                     MP4
@@ -1348,7 +1667,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <button
                     type="button"
                     disabled={!webmSupport}
-                    onClick={() => setFormat('webm')}
+                    onClick={() => {
+                      userPickedFormatRef.current = true;
+                      setFormat('webm');
+                    }}
                     className={`py-2 px-2.5 rounded-lg border font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                       format === 'webm'
                         ? 'bg-cyan-500/15 border-cyan-500 text-cyan-300'
@@ -1388,6 +1710,78 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {!canExportMp4 && (
+              <p className="text-[10.5px] text-amber-300/95 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 leading-snug">
+                Browser ini belum mendukung rekaman MP4 H.264/AAC langsung, sehingga ekspor otomatis menggunakan WebM. Untuk hasil <strong>.MP4</strong> langsung siap unggah ke Instagram Reels/TikTok, gunakan Chrome, Edge, atau Safari versi terbaru.
+              </p>
+            )}
+
+            {/* Optional Brand Watermark (Safe-Zone 9:16) */}
+            {brandWatermark && onChangeBrandWatermark && (
+              <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-zinc-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={brandWatermark.enabled}
+                      onChange={(e) =>
+                        onChangeBrandWatermark({
+                          ...brandWatermark,
+                          enabled: e.target.checked,
+                        })
+                      }
+                      className="accent-cyan-400 rounded cursor-pointer"
+                    />
+                    <span>Watermark Brand (Area Aman 9:16)</span>
+                  </label>
+                  {brandWatermark.enabled && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeBrandWatermark({ ...brandWatermark, position: 'top' })
+                        }
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                          brandWatermark.position === 'top'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                            : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                        }`}
+                      >
+                        Atas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeBrandWatermark({ ...brandWatermark, position: 'bottom' })
+                        }
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                          brandWatermark.position === 'bottom'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                            : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                        }`}
+                      >
+                        Bawah
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {brandWatermark.enabled && (
+                  <input
+                    type="text"
+                    value={brandWatermark.text}
+                    onChange={(e) =>
+                      onChangeBrandWatermark({
+                        ...brandWatermark,
+                        text: e.target.value.slice(0, 36),
+                      })
+                    }
+                    placeholder="@kaidahkerja"
+                    className="w-full rounded-lg bg-zinc-900 border border-zinc-800 focus:border-cyan-400 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                  />
+                )}
+              </div>
+            )}
 
             {/* Output Filename & Destination Folder Picker */}
             <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
@@ -1498,7 +1892,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div>
                 <span className="text-zinc-500 block text-[10px]">Durasi & Warna</span>
                 <span className="font-mono tabular-nums text-amber-400 text-xs font-semibold">
-                  {formatDurationClock(duration)} · {filterSettings.filter}
+                  {formatDurationClock(effectiveDuration)} · {filterSettings.filter}
                 </span>
               </div>
               <div>
@@ -1528,7 +1922,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
 
             <p className="text-[11px] text-zinc-400 leading-relaxed">
-              Render berjalan real-time sesuai durasi video ({formatDurationClock(duration)}). Pastikan tab browser tetap terbuka selama proses berlangsung agar video dan suara terekam mulus.
+              Render berjalan real-time sesuai durasi penuh ({formatDurationClock(effectiveDuration)}, otomatis sinkron dengan narasi + loop B-Roll mulus). Pastikan tab browser tetap terbuka selama render.
             </p>
           </div>
         )}
@@ -1542,7 +1936,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 Merender Video {resolution} ({downloadExt.toUpperCase()})...
               </div>
               <div className="text-xs text-zinc-400 font-mono tabular-nums mt-1">
-                {exportProgress}% · {formatDurationClock(currentTime)} / {formatDurationClock(duration)}
+                {exportProgress}% · {formatDurationClock(currentTime)} / {formatDurationClock(effectiveDuration)}
               </div>
               {capturedAudioLabel && (
                 <div className="text-[11px] text-emerald-400 mt-1.5 flex items-center justify-center gap-1.5">
@@ -1581,6 +1975,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <p className="text-xs text-zinc-400 mt-1 font-mono tabular-nums">
                 {outputPixelLabel} · {downloadExt.toUpperCase()} · {formatFileSize(downloadSizeBytes)}
               </p>
+              {usedWebmFallback && (
+                <p className="text-[10.5px] text-amber-300 mt-1.5 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+                  Browser ini fallback ke .WebM karena encoder MP4 H.264 langsung belum tersedia. Untuk upload langsung ke Instagram Reels/TikTok, buka di Chrome/Edge/Safari terbaru.
+                </p>
+              )}
             </div>
 
             {/* Editable Filename right before saving */}

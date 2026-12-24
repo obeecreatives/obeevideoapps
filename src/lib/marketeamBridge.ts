@@ -506,18 +506,112 @@ function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] 
 }
 
 /**
- * Splits MARKETEAM `script` and `cta` into sequential HOOK / BODY / CTA timeline clips.
+ * Derives a clean social watermark handle from a brand name (e.g. "Kaidah Kerja" -> "@kaidahkerja").
+ */
+export function deriveBrandWatermarkHandle(brandName?: string): string {
+  const clean = (brandName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9._]+/g, '');
+  return clean ? `@${clean}` : '';
+}
+
+function normalizeSegmentDedupKey(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00C0-\u024F\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function deduplicateParsedEntries(entries: NormalizedScriptEntry[]): NormalizedScriptEntry[] {
+  const out: NormalizedScriptEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const entry of entries) {
+    const key = normalizeSegmentDedupKey(entry.text);
+    if (!key) continue;
+    if (seenKeys.has(key)) continue;
+
+    // Skip if identical or fully contained inside the immediately preceding entry
+    if (out.length > 0) {
+      const prevKey = normalizeSegmentDedupKey(out[out.length - 1].text);
+      if (prevKey === key || (key.length >= 16 && prevKey.includes(key))) {
+        continue;
+      }
+      // If current entry starts with the exact previous entry, strip the repeated prefix
+      if (prevKey.length >= 14 && key.startsWith(`${prevKey} `)) {
+        const escapedPrev = out[out.length - 1].text
+          .trim()
+          .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stripped = entry.text
+          .replace(new RegExp(`^${escapedPrev}[\\s.,!?:;\\-–—]*`, 'i'), '')
+          .trim();
+        if (stripped.length >= 6) {
+          const strippedKey = normalizeSegmentDedupKey(stripped);
+          if (!seenKeys.has(strippedKey)) {
+            out.push({ ...entry, text: stripped });
+            seenKeys.add(strippedKey);
+          }
+          continue;
+        }
+      }
+    }
+
+    out.push(entry);
+    seenKeys.add(key);
+  }
+
+  return out;
+}
+
+function splitCaptionChunkText(text: string, maxWords = 10): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return [clean];
+
+  // Prefer splitting on sentence boundaries first, then balanced word groups
+  const sentences = clean
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  for (const sent of sentences) {
+    const sWords = sent.split(/\s+/).filter(Boolean);
+    if (sWords.length <= maxWords) {
+      chunks.push(sent);
+      continue;
+    }
+    const count = Math.ceil(sWords.length / maxWords);
+    const base = Math.floor(sWords.length / count);
+    const rem = sWords.length % count;
+    let idx = 0;
+    for (let c = 0; c < count; c++) {
+      const size = base + (c < rem ? 1 : 0);
+      const part = sWords.slice(idx, idx + size).join(' ').trim();
+      if (part) chunks.push(part);
+      idx += size;
+    }
+  }
+  return chunks.length > 0 ? chunks : [clean];
+}
+
+/**
+ * Splits MARKETEAM `script` and `cta` into sequential, strictly deduplicated HOOK / BODY / CTA timeline clips.
  */
 export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   scripts: ScriptItem[];
   captions: CaptionItem[];
   totalDuration: number;
 } {
-  const brandAccent = item.brandColor || '#FACC15';
+  const brandAccent = item.brandColor || '#F19A38';
   const rawScript = (item.script || '').trim();
   const cleanExplicitCta = stripSectionPrefixes(item.cta || '');
 
-  const parsedEntries = parseStructuredScriptLines(rawScript);
+  const parsedEntries = deduplicateParsedEntries(parseStructuredScriptLines(rawScript));
   const segments: ParsedSegment[] = [];
 
   if (parsedEntries.length === 0) {
@@ -551,6 +645,9 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       if (promoted) hookEntries.push(promoted);
     }
 
+    // Deduplicate hookEntries internally (prevents HERO HEADLINE + HOOK from duplicating the opening sentence!)
+    const uniqueHookEntries = deduplicateParsedEntries(hookEntries);
+
     // If no explicit CTA was provided and no inline CTA tag existed, detect closing CTA sentence
     if (!cleanExplicitCta && inlineCtaEntries.length === 0 && bodyEntries.length >= 2) {
       const last = bodyEntries[bodyEntries.length - 1];
@@ -560,10 +657,12 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       }
     }
 
-    if (hookEntries.length > 0) {
-      const hookText = hookEntries.map((e) => e.text).join(' ').trim();
-      const hookVisual = hookEntries.find((e) => e.visualCue)?.visualCue;
+    let hookKey = '';
+    if (uniqueHookEntries.length > 0) {
+      const hookText = uniqueHookEntries.map((e) => e.text).join(' ').trim();
+      const hookVisual = uniqueHookEntries.find((e) => e.visualCue)?.visualCue;
       if (hookText) {
+        hookKey = normalizeSegmentDedupKey(hookText);
         segments.push({
           label: '[Script: HOOK]',
           phase: 'hook',
@@ -575,14 +674,24 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       }
     }
 
+    // Filter out any body entry that duplicates the hook text
+    const uniqueBodyEntries = deduplicateParsedEntries(bodyEntries).filter((e) => {
+      const k = normalizeSegmentDedupKey(e.text);
+      if (!k) return false;
+      if (hookKey && (k === hookKey || (k.length >= 16 && hookKey.includes(k)))) {
+        return false;
+      }
+      return true;
+    });
+
     // Group long body lists into max 4 crisp readable BODY segments
     const groupedBody: { text: string; visualCue?: string }[] = [];
-    if (bodyEntries.length <= 4) {
-      bodyEntries.forEach((e) => groupedBody.push({ text: e.text, visualCue: e.visualCue }));
+    if (uniqueBodyEntries.length <= 4) {
+      uniqueBodyEntries.forEach((e) => groupedBody.push({ text: e.text, visualCue: e.visualCue }));
     } else {
-      const groupSize = Math.ceil(bodyEntries.length / 4);
-      for (let i = 0; i < bodyEntries.length; i += groupSize) {
-        const slice = bodyEntries.slice(i, i + groupSize);
+      const groupSize = Math.ceil(uniqueBodyEntries.length / 4);
+      for (let i = 0; i < uniqueBodyEntries.length; i += groupSize) {
+        const slice = uniqueBodyEntries.slice(i, i + groupSize);
         groupedBody.push({
           text: slice.map((e) => e.text).join(' ').trim(),
           visualCue: slice.find((e) => e.visualCue)?.visualCue,
@@ -602,8 +711,9 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       });
     });
 
-    const inlineCtaText = inlineCtaEntries.map((e) => e.text).join(' ').trim();
-    const inlineCtaVisual = inlineCtaEntries.find((e) => e.visualCue)?.visualCue;
+    const uniqueInlineCta = deduplicateParsedEntries(inlineCtaEntries);
+    const inlineCtaText = uniqueInlineCta.map((e) => e.text).join(' ').trim();
+    const inlineCtaVisual = uniqueInlineCta.find((e) => e.visualCue)?.visualCue;
     if (inlineCtaText) {
       segments.push({
         label: '[Script: CTA]',
@@ -619,9 +729,10 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   // Append explicit `item.cta` if provided and not already identical to inline CTA
   if (cleanExplicitCta) {
     const existingCta = segments.find((s) => s.phase === 'cta');
+    const explicitKey = normalizeSegmentDedupKey(cleanExplicitCta);
     const isDuplicate =
       existingCta &&
-      existingCta.text.toLowerCase().includes(cleanExplicitCta.toLowerCase());
+      normalizeSegmentDedupKey(existingCta.text).includes(explicitKey);
     if (!isDuplicate) {
       segments.push({
         label: '[Script: CTA]',
@@ -638,10 +749,15 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   let cursor = 0;
   const scripts: ScriptItem[] = [];
   const captions: CaptionItem[] = [];
+  let capCounter = 0;
+  const emittedSegmentKeys = new Set<string>();
 
   segments.forEach((seg, idx) => {
     const cleanText = stripSectionPrefixes(seg.text);
-    if (!cleanText) return;
+    const segKey = normalizeSegmentDedupKey(cleanText);
+    if (!cleanText || !segKey || emittedSegmentKeys.has(segKey)) return;
+    emittedSegmentKeys.add(segKey);
+
     const dur = estimateSegmentDuration(cleanText);
     const startSec = Number(cursor.toFixed(2));
     const endSec = Number((cursor + dur).toFixed(2));
@@ -659,15 +775,30 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
       color: seg.color,
     });
 
-    // On-screen Caption track displays clean narration text ONLY (no internal `[Script: ...]` prefix)
-    captions.push({
-      id: `mt-cap-${stamp}-${idx}`,
-      text: cleanText.slice(0, 140),
-      startSec,
-      endSec,
-      style: seg.phase === 'cta' ? 'neon-glow' : 'alex-hormozi',
-      color: seg.phase === 'hook' ? '#FACC15' : seg.phase === 'cta' ? '#4ADE80' : brandAccent,
-      highlightWord: pickHighlightWord(cleanText),
+    // Split long segments into crisp 8-10 word on-screen subtitle blocks with proportional timing
+    const capChunks = splitCaptionChunkText(cleanText, 9);
+    const chunkWeights = capChunks.map((ch) => Math.max(2, ch.split(/\s+/).filter(Boolean).length));
+    const totalChunkWeight = chunkWeights.reduce((acc, w) => acc + w, 0) || 1;
+    let subCursor = startSec;
+
+    capChunks.forEach((chunkText, cIdx) => {
+      const isLastChunk = cIdx === capChunks.length - 1;
+      const chunkDur = (chunkWeights[cIdx] / totalChunkWeight) * dur;
+      const cStart = Number(subCursor.toFixed(2));
+      const cEnd = isLastChunk
+        ? endSec
+        : Number(Math.min(endSec, subCursor + Math.max(0.6, chunkDur)).toFixed(2));
+      subCursor = cEnd;
+
+      captions.push({
+        id: `mt-cap-${stamp}-${capCounter++}`,
+        text: chunkText,
+        startSec: cStart,
+        endSec: Math.max(cStart + 0.35, cEnd),
+        style: seg.phase === 'cta' ? 'neon-glow' : 'alex-hormozi',
+        color: seg.phase === 'cta' ? '#4ADE80' : brandAccent,
+        highlightWord: pickHighlightWord(chunkText),
+      });
     });
   });
 

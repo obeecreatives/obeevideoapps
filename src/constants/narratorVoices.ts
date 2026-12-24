@@ -271,17 +271,161 @@ export function cleanCaptionForSpeech(rawText: string): string {
 }
 
 /**
- * Joins all timeline captions ordered by startSec into a clean Indonesian script for TTS.
+ * Normalizes Indonesian text into a comparison key for duplicate segment detection.
+ */
+function normalizeNarrationDedupKey(raw: string): string {
+  return cleanCaptionForSpeech(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00C0-\u024F\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Removes accidentally repeated consecutive sentences inside a single string
+ * (e.g. "Kalimat A. Kalimat A." -> "Kalimat A.").
+ */
+export function deduplicateConsecutiveSentences(rawText: string): string {
+  const cleaned = cleanCaptionForSpeech(rawText);
+  if (!cleaned) return '';
+
+  const sentences = cleaned
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (sentences.length <= 1) return cleaned;
+
+  const unique: string[] = [];
+  let prevKey = '';
+  for (const s of sentences) {
+    const key = normalizeNarrationDedupKey(s);
+    if (!key) continue;
+    if (key === prevKey) continue;
+    unique.push(s);
+    prevKey = key;
+  }
+
+  return unique.join(' ').trim();
+}
+
+/**
+ * Computes word-set overlap ratio between two normalized strings (0..1).
+ */
+function computeTokenOverlapRatio(a: string, b: string): number {
+  const tokensA = a.split(' ').filter((w) => w.length >= 2);
+  const tokensB = b.split(' ').filter((w) => w.length >= 2);
+  if (tokensA.length === 0 || tokensB.length === 0) return 0;
+  const setB = new Set(tokensB);
+  let shared = 0;
+  for (const t of tokensA) {
+    if (setB.has(t)) shared += 1;
+  }
+  return shared / Math.min(tokensA.length, tokensB.length);
+}
+
+/**
+ * Removes duplicate consecutive or overlapping captions so neither timeline subtitles
+ * nor TTS narration ever repeat the opening sentence twice in a row.
+ */
+export function deduplicateCaptionItems(captions: CaptionItem[]): CaptionItem[] {
+  if (!captions || captions.length === 0) return [];
+
+  const ordered = [...captions].sort((a, b) => a.startSec - b.startSec);
+  const result: CaptionItem[] = [];
+  let prevKey = '';
+  const seenOpeningKeys = new Set<string>();
+
+  for (let i = 0; i < ordered.length; i++) {
+    const cap = ordered[i];
+    const dedupedText = deduplicateConsecutiveSentences(cap.text);
+    const key = normalizeNarrationDedupKey(dedupedText);
+    if (!key) continue;
+
+    // Drop exact consecutive duplicate or near-identical consecutive duplicate (>= 88% overlap)
+    if (
+      prevKey &&
+      (key === prevKey ||
+        (key.length >= 16 && prevKey.length >= 16 && computeTokenOverlapRatio(key, prevKey) >= 0.88))
+    ) {
+      continue;
+    }
+
+    // Also guard the first 3 blocks against duplicate opening hook repeated right after intro
+    if (i <= 2 && seenOpeningKeys.has(key)) {
+      continue;
+    }
+
+    // If current caption starts with the exact previous caption text plus extra words, strip duplicated prefix
+    let finalText = cap.text.trim();
+    if (prevKey && prevKey.length >= 12 && key.startsWith(`${prevKey} `) && result.length > 0) {
+      const prevClean = cleanCaptionForSpeech(result[result.length - 1].text);
+      const escapedPrev = prevClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const stripped = finalText
+        .replace(new RegExp(`^${escapedPrev}[\\s.,!?:;\\-–—]*`, 'i'), '')
+        .trim();
+      if (stripped.length >= 6) {
+        finalText = stripped;
+      }
+    } else if (dedupedText && dedupedText.length < cleanCaptionForSpeech(cap.text).length) {
+      finalText = dedupedText;
+    }
+
+    const finalKey = normalizeNarrationDedupKey(finalText);
+    if (!finalKey || finalKey === prevKey) continue;
+
+    result.push(finalText === cap.text ? cap : { ...cap, text: finalText });
+    prevKey = finalKey;
+    if (result.length <= 3) {
+      seenOpeningKeys.add(finalKey);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Joins all unique timeline captions ordered by startSec into a clean Indonesian script for TTS.
+ * Deduplicates consecutive & overlapping opening segments so narration NEVER repeats twice.
  */
 export function buildCleanNarrationFromCaptions(captions: CaptionItem[]): string {
-  const ordered = [...captions].sort((a, b) => a.startSec - b.startSec);
+  const uniqueCaptions = deduplicateCaptionItems(captions);
   const parts: string[] = [];
+  const emittedSentenceKeys: string[] = [];
 
-  for (const cap of ordered) {
-    const cleaned = cleanCaptionForSpeech(cap.text);
+  for (const cap of uniqueCaptions) {
+    const cleaned = deduplicateConsecutiveSentences(cap.text);
     if (!cleaned) continue;
-    const hasEndPunctuation = /[.!?]$/.test(cleaned);
-    parts.push(hasEndPunctuation ? cleaned : `${cleaned}.`);
+
+    const sentences = cleaned
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sentence of sentences) {
+      const key = normalizeNarrationDedupKey(sentence);
+      if (!key) continue;
+      const lastEmitted = emittedSentenceKeys[emittedSentenceKeys.length - 1] || '';
+      const firstEmitted = emittedSentenceKeys[0] || '';
+      // Prevent back-to-back repetition or opening sentence repeating within the first 3 sentences
+      if (
+        key === lastEmitted ||
+        (key.length >= 16 &&
+          lastEmitted.length >= 16 &&
+          computeTokenOverlapRatio(key, lastEmitted) >= 0.88) ||
+        (emittedSentenceKeys.length <= 3 &&
+          firstEmitted &&
+          (key === firstEmitted ||
+            (key.length >= 16 &&
+              firstEmitted.length >= 16 &&
+              computeTokenOverlapRatio(key, firstEmitted) >= 0.88)))
+      ) {
+        continue;
+      }
+      emittedSentenceKeys.push(key);
+      const hasEndPunctuation = /[.!?]$/.test(sentence);
+      parts.push(hasEndPunctuation ? sentence : `${sentence}.`);
+    }
   }
 
   return parts.join(' ').trim();
@@ -289,18 +433,22 @@ export function buildCleanNarrationFromCaptions(captions: CaptionItem[]): string
 
 /**
  * Proportionally aligns all timeline captions' startSec and endSec to match the measured
- * narrator WAV audio duration based on word + punctuation weight.
+ * narrator audio duration based on word + punctuation weight.
  */
 export function alignCaptionsToNarratorDuration(
   captions: CaptionItem[],
-  audioDurationSec: number
+  audioDurationSec: number,
+  startOffsetSec = 0
 ): CaptionItem[] {
   if (!captions.length || !Number.isFinite(audioDurationSec) || audioDurationSec <= 0.2) {
     return captions;
   }
 
-  const ordered = [...captions].sort((a, b) => a.startSec - b.startSec);
+  const ordered = deduplicateCaptionItems(captions);
+  if (!ordered.length) return [];
+
   const totalDur = Math.max(0.5, Number(audioDurationSec.toFixed(2)));
+  const offset = Math.max(0, Number(startOffsetSec) || 0);
 
   // Weight each caption by spoken word count + slight pause weight for sentence breaks
   const weights = ordered.map((cap) => {
@@ -319,30 +467,19 @@ export function alignCaptionsToNarratorDuration(
   const rawSum = rawDurations.reduce((acc, d) => acc + d, 0) || totalDur;
   const scale = totalDur / rawSum;
 
-  let cursor = 0;
-  const alignedById = new Map<string, { startSec: number; endSec: number }>();
-
-  ordered.forEach((cap, idx) => {
+  let cursor = offset;
+  return ordered.map((cap, idx) => {
     const isLast = idx === ordered.length - 1;
     const blockDur = rawDurations[idx] * scale;
     const startSec = Number(cursor.toFixed(2));
     const endSec = isLast
-      ? Number(totalDur.toFixed(2))
-      : Number(Math.min(totalDur, cursor + blockDur).toFixed(2));
-    alignedById.set(cap.id, {
-      startSec,
-      endSec: Math.max(startSec + 0.15, endSec),
-    });
+      ? Number((offset + totalDur).toFixed(2))
+      : Number(Math.min(offset + totalDur, cursor + blockDur).toFixed(2));
     cursor = endSec;
-  });
-
-  return captions.map((cap) => {
-    const timing = alignedById.get(cap.id);
-    if (!timing) return cap;
     return {
       ...cap,
-      startSec: timing.startSec,
-      endSec: timing.endSec,
+      startSec,
+      endSec: Math.max(startSec + 0.15, endSec),
     };
   });
 }
