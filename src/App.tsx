@@ -61,6 +61,8 @@ import {
   CameraMotionConfig,
   DirectorActionLog,
   VideoClip,
+  OverlayVideoTrack,
+  OverlayVideoDisplayMode,
   LayoutSettings,
   PreviewQuality,
   ProjectThemePreset,
@@ -159,6 +161,8 @@ export default function App() {
       muted: false,
     },
   ]);
+  // Additional upper video tracks (V2, V3, ...) stacked above V1 for Overlay / Split Atas-Bawah / PiP
+  const [overlayVideoTracks, setOverlayVideoTracks] = useState<OverlayVideoTrack[]>([]);
 
   // Playback & Preview Quality State (Default: Draft / Ringan for smooth playback)
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -263,6 +267,7 @@ export default function App() {
     brolls: BrollItem[];
     captions: CaptionItem[];
     videoClips: VideoClip[];
+    overlayVideoTracks: OverlayVideoTrack[];
     duration: number;
   };
   const [selectedTimelineItems, setSelectedTimelineItems] = useState<TimelineSelection[]>([]);
@@ -431,12 +436,21 @@ export default function App() {
       computeEffectiveTimelineDuration({
         duration,
         videoClips,
+        overlayVideoTracks,
         narratorTrack: effectiveNarratorTrack,
         explainerProject,
         captions: visibleCaptions,
         brolls: visibleBrolls,
       }),
-    [duration, videoClips, effectiveNarratorTrack, explainerProject, visibleCaptions, visibleBrolls]
+    [
+      duration,
+      videoClips,
+      overlayVideoTracks,
+      effectiveNarratorTrack,
+      explainerProject,
+      visibleCaptions,
+      visibleBrolls,
+    ]
   );
 
   useEffect(() => {
@@ -677,6 +691,7 @@ export default function App() {
     setCaptions(project.defaultCaptions || []);
     setBrolls(project.defaultBroll || []);
     setScripts([]);
+    setOverlayVideoTracks([]);
     setDuration(project.duration || 15);
     setVideoClips([
       {
@@ -822,6 +837,7 @@ export default function App() {
       }
       if (options?.freshProject) {
         setScripts([]);
+        setOverlayVideoTracks([]);
         setStickers([]);
         setBgmTrack(null);
         setNarratorTrack(null);
@@ -866,6 +882,7 @@ export default function App() {
         filterSettings: options?.freshProject ? FILTER_PRESETS.none : filterSettings,
         projectTheme,
         videoClips: newClips,
+        overlayVideoTracks: options?.freshProject ? [] : overlayVideoTracks,
         captions: keepExplainerSplit || keepScriptAndCaptions ? captions : [],
         brolls: [],
         scripts: options?.freshProject ? [] : scripts,
@@ -932,11 +949,15 @@ export default function App() {
       brolls: brolls.map((b) => ({ ...b })),
       captions: captions.map((c) => ({ ...c })),
       videoClips: videoClips.map((v) => ({ ...v })),
+      overlayVideoTracks: overlayVideoTracks.map((tr) => ({
+        ...tr,
+        clips: (tr.clips || []).map((c) => ({ ...c })),
+      })),
       duration,
     };
     setUndoStack((prev) => [...prev.slice(-29), snap]);
     setRedoStack([]);
-  }, [scripts, brolls, captions, videoClips, duration]);
+  }, [scripts, brolls, captions, videoClips, overlayVideoTracks, duration]);
 
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
@@ -949,6 +970,10 @@ export default function App() {
           brolls: brolls.map((b) => ({ ...b })),
           captions: captions.map((c) => ({ ...c })),
           videoClips: videoClips.map((v) => ({ ...v })),
+          overlayVideoTracks: overlayVideoTracks.map((tr) => ({
+            ...tr,
+            clips: (tr.clips || []).map((c) => ({ ...c })),
+          })),
           duration,
         },
       ]);
@@ -956,11 +981,12 @@ export default function App() {
       setBrolls(last.brolls);
       setCaptions(last.captions);
       setVideoClips(last.videoClips);
+      setOverlayVideoTracks(last.overlayVideoTracks || []);
       setDuration(last.duration);
       setSelectedTimelineItem(null);
       return prev.slice(0, -1);
     });
-  }, [scripts, brolls, captions, videoClips, duration]);
+  }, [scripts, brolls, captions, videoClips, overlayVideoTracks, duration]);
 
   const handleRedo = useCallback(() => {
     setRedoStack((prev) => {
@@ -973,6 +999,10 @@ export default function App() {
           brolls: brolls.map((b) => ({ ...b })),
           captions: captions.map((c) => ({ ...c })),
           videoClips: videoClips.map((v) => ({ ...v })),
+          overlayVideoTracks: overlayVideoTracks.map((tr) => ({
+            ...tr,
+            clips: (tr.clips || []).map((c) => ({ ...c })),
+          })),
           duration,
         },
       ]);
@@ -980,11 +1010,221 @@ export default function App() {
       setBrolls(next.brolls);
       setCaptions(next.captions);
       setVideoClips(next.videoClips);
+      setOverlayVideoTracks(next.overlayVideoTracks || []);
       setDuration(next.duration);
       setSelectedTimelineItem(null);
       return prev.slice(0, -1);
     });
-  }, [scripts, brolls, captions, videoClips, duration]);
+  }, [scripts, brolls, captions, videoClips, overlayVideoTracks, duration]);
+
+  // Multi-Track Upper Video (V2, V3, ...) Management Handlers
+  const handleAddOverlayVideoTrack = useCallback(
+    (initialMode: OverlayVideoDisplayMode = 'split-top-bottom') => {
+      if (overlayVideoTracks.length >= 4) {
+        setStatusMessage('Maksimal 4 track video tambahan (V2–V5) agar performa tetap lancar.');
+        setTimeout(() => setStatusMessage(''), 3200);
+        return;
+      }
+      commitTimelineHistory();
+      const nextNum = overlayVideoTracks.length + 2;
+      const newTrack: OverlayVideoTrack = {
+        id: `vtrack-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `V${nextNum} Video`,
+        displayMode: initialMode,
+        visible: true,
+        muted: false,
+        splitRatio: 0.5,
+        swapSplit: false,
+        showDivider: true,
+        pipScale: 0.36,
+        pipPosition: 'top-right',
+        opacity: 1,
+        clips: [],
+      };
+      setOverlayVideoTracks((prev) => [...prev, newTrack]);
+      setStatusMessage(
+        `Track ${newTrack.name} ditambahkan di atas V1. Klik + pada ${newTrack.name} untuk unggah footage (Split Atas-Bawah / Overlay / PiP).`
+      );
+      setTimeout(() => setStatusMessage(''), 4200);
+    },
+    [overlayVideoTracks.length, commitTimelineHistory]
+  );
+
+  const handleRemoveOverlayVideoTrack = useCallback(
+    (trackId: string) => {
+      commitTimelineHistory();
+      setOverlayVideoTracks((prev) =>
+        prev
+          .filter((tr) => tr.id !== trackId)
+          .map((tr, idx) => ({ ...tr, name: `V${idx + 2} Video` }))
+      );
+      setSelectedTimelineItems((prev) =>
+        prev.filter((item) => !(item.track === 'overlay-video' && item.trackId === trackId))
+      );
+      setStatusMessage('Track video tambahan dihapus (Ctrl+Z untuk batal).');
+      setTimeout(() => setStatusMessage(''), 2800);
+    },
+    [commitTimelineHistory]
+  );
+
+  const handleUpdateOverlayVideoTrack = useCallback(
+    (trackId: string, patch: Partial<OverlayVideoTrack>) => {
+      setOverlayVideoTracks((prev) =>
+        prev.map((tr) => (tr.id === trackId ? { ...tr, ...patch } : tr))
+      );
+    },
+    []
+  );
+
+  const handleUpdateOverlayTrackClips = useCallback(
+    (trackId: string, nextClips: VideoClip[]) => {
+      setOverlayVideoTracks((prev) =>
+        prev.map((tr) => (tr.id === trackId ? { ...tr, clips: nextClips } : tr))
+      );
+      const maxEnd = nextClips.reduce((acc, c) => Math.max(acc, c.startSec + c.duration), 0);
+      if (maxEnd > duration) {
+        setDuration(Number(maxEnd.toFixed(2)));
+      }
+    },
+    [duration]
+  );
+
+  const handleDeleteOverlayClip = useCallback(
+    (trackId: string, clipId: string) => {
+      commitTimelineHistory();
+      setOverlayVideoTracks((prev) =>
+        prev.map((tr) =>
+          tr.id === trackId
+            ? { ...tr, clips: tr.clips.filter((c) => c.id !== clipId) }
+            : tr
+        )
+      );
+      setSelectedTimelineItems((prev) =>
+        prev.filter((item) => !(item.track === 'overlay-video' && item.id === clipId))
+      );
+    },
+    [commitTimelineHistory]
+  );
+
+  const handleUploadOverlayTrackVideos = useCallback(
+    async (trackId: string, files: File[], insertAtSec?: number) => {
+      if (!files || files.length === 0) return;
+      const targetTrack = overlayVideoTracks.find((tr) => tr.id === trackId);
+      if (!targetTrack) return;
+
+      setStatusMessage(`Memuat ${files.length} footage ke ${targetTrack.name}...`);
+      setIsProcessingCommand(true);
+      try {
+        const addedClips: VideoClip[] = [];
+        let cursor = Number(Math.max(0, insertAtSec ?? currentTime).toFixed(2));
+
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          const url = URL.createObjectURL(file);
+          const mediaId = `media-ov-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+          await saveMediaBlob(mediaId, file, file.name);
+
+          const metaDur = await new Promise<number>((resolve) => {
+            const tempVid = document.createElement('video');
+            tempVid.preload = 'metadata';
+            tempVid.src = url;
+            tempVid.onloadedmetadata = () => {
+              resolve(tempVid.duration > 0 && Number.isFinite(tempVid.duration) ? tempVid.duration : 8);
+            };
+            tempVid.onerror = () => resolve(8);
+          });
+
+          const clipDur = Number(Math.max(0.5, metaDur).toFixed(2));
+          addedClips.push({
+            id: `ov-clip-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+            mediaId,
+            sourceUrl: url,
+            title: file.name.replace(/\.[^/.]+$/, '').slice(0, 28),
+            startSec: cursor,
+            duration: clipDur,
+            sourceStartSec: 0,
+            sourceDuration: clipDur,
+            speed: 1,
+            volume: 1,
+            muted: false,
+          });
+          cursor = Number((cursor + clipDur).toFixed(2));
+        }
+
+        commitTimelineHistory();
+        setOverlayVideoTracks((prev) =>
+          prev.map((tr) =>
+            tr.id === trackId ? { ...tr, clips: [...tr.clips, ...addedClips] } : tr
+          )
+        );
+        if (cursor > duration) {
+          setDuration(cursor);
+        }
+        if (addedClips[0]) {
+          setSelectedTimelineItem({
+            track: 'overlay-video',
+            id: addedClips[0].id,
+            trackId,
+          });
+        }
+        setStatusMessage(
+          `${addedClips.length} footage ditambahkan ke ${targetTrack.name} (${
+            targetTrack.displayMode === 'split-top-bottom'
+              ? 'Split Atas-Bawah'
+              : targetTrack.displayMode === 'pip'
+              ? 'PiP'
+              : 'Overlay'
+          }).`
+        );
+        setTimeout(() => setStatusMessage(''), 3800);
+      } catch (err) {
+        console.error('[App] Failed to upload overlay track video:', err);
+      } finally {
+        setIsProcessingCommand(false);
+      }
+    },
+    [overlayVideoTracks, currentTime, duration, commitTimelineHistory, setSelectedTimelineItem]
+  );
+
+  const handleDropLibraryMediaToOverlayTrack = useCallback(
+    (
+      trackId: string,
+      payload: Extract<LibraryDragPayload, { kind: 'media' }>,
+      dropTimeSec: number
+    ) => {
+      const targetTrack = overlayVideoTracks.find((tr) => tr.id === trackId);
+      if (!targetTrack) return;
+      const sourceMatch = videoClips.find((c) => c.id === payload.clipId);
+      const clipDur = Number(Math.max(1, payload.sourceDuration || sourceMatch?.duration || 8).toFixed(2));
+      const startAt = Number(Math.max(0, dropTimeSec).toFixed(2));
+      const newClip: VideoClip = {
+        id: `ov-drop-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        mediaId: sourceMatch?.mediaId,
+        sourceUrl: payload.sourceUrl,
+        title: payload.title,
+        startSec: startAt,
+        duration: clipDur,
+        sourceStartSec: 0,
+        sourceDuration: clipDur,
+        speed: 1,
+        volume: 1,
+        muted: false,
+      };
+      commitTimelineHistory();
+      setOverlayVideoTracks((prev) =>
+        prev.map((tr) =>
+          tr.id === trackId ? { ...tr, clips: [...tr.clips, newClip] } : tr
+        )
+      );
+      if (startAt + clipDur > duration) {
+        setDuration(Number((startAt + clipDur).toFixed(2)));
+      }
+      setSelectedTimelineItem({ track: 'overlay-video', id: newClip.id, trackId });
+      setStatusMessage(`"${payload.title}" diletakkan di ${targetTrack.name} (${startAt.toFixed(1)}s).`);
+      setTimeout(() => setStatusMessage(''), 3200);
+    },
+    [overlayVideoTracks, videoClips, duration, commitTimelineHistory, setSelectedTimelineItem]
+  );
 
   // Recalculate contiguous videoClips sequence after trim or split
   const handleUpdateVideoClips = useCallback(
@@ -1137,6 +1377,46 @@ export default function App() {
         return true;
       };
 
+      // Helper to split an upper Overlay Video track clip (V2, V3, ...)
+      const trySplitOverlayVideo = (targetId?: string, targetTrackId?: string): boolean => {
+        for (const tr of overlayVideoTracks) {
+          if (targetTrackId && tr.id !== targetTrackId) continue;
+          const target = targetId
+            ? tr.clips.find((c) => c.id === targetId)
+            : tr.clips.find((c) => t > c.startSec + MIN_PART && t < c.startSec + c.duration - MIN_PART);
+          if (!target) continue;
+          const leftDur = Number((t - target.startSec).toFixed(2));
+          const rightDur = Number((target.startSec + target.duration - t).toFixed(2));
+          if (leftDur < MIN_PART || rightDur < MIN_PART) continue;
+
+          commitTimelineHistory();
+          const splitSourceTime = Number(timelineToClipSourceTime(target, t).toFixed(2));
+          const partA: VideoClip = { ...target, duration: leftDur };
+          const partB: VideoClip = {
+            ...target,
+            id: `${target.id}-split-${Date.now()}`,
+            startSec: t,
+            duration: rightDur,
+            sourceStartSec: splitSourceTime,
+          };
+          setOverlayVideoTracks((prev) =>
+            prev.map((track) =>
+              track.id === tr.id
+                ? {
+                    ...track,
+                    clips: track.clips.flatMap((c) => (c.id === target.id ? [partA, partB] : [c])),
+                  }
+                : track
+            )
+          );
+          setSelectedTimelineItem({ track: 'overlay-video', id: partB.id, trackId: tr.id });
+          setStatusMessage(`${tr.name} "${target.title}" dipotong pada ${t.toFixed(1)}s`);
+          setTimeout(() => setStatusMessage(''), 3000);
+          return true;
+        }
+        return false;
+      };
+
       let didSplit = false;
       if (selection?.track === 'script') {
         didSplit = trySplitScript(selection.id);
@@ -1144,12 +1424,19 @@ export default function App() {
         didSplit = trySplitBroll(selection.id);
       } else if (selection?.track === 'caption') {
         didSplit = trySplitCaption(selection.id);
+      } else if (selection?.track === 'overlay-video') {
+        didSplit = trySplitOverlayVideo(selection.id, selection.trackId);
       } else if (selection?.track === 'video') {
         didSplit = trySplitVideo(selection.id);
       }
 
       if (!didSplit) {
-        didSplit = trySplitScript() || trySplitBroll() || trySplitCaption() || trySplitVideo();
+        didSplit =
+          trySplitScript() ||
+          trySplitBroll() ||
+          trySplitCaption() ||
+          trySplitOverlayVideo() ||
+          trySplitVideo();
       }
 
       if (!didSplit) {
@@ -1157,7 +1444,16 @@ export default function App() {
         setTimeout(() => setStatusMessage(''), 3500);
       }
     },
-    [currentTime, scripts, brolls, captions, videoClips, commitTimelineHistory, handleUpdateVideoClips]
+    [
+      currentTime,
+      scripts,
+      brolls,
+      captions,
+      videoClips,
+      overlayVideoTracks,
+      commitTimelineHistory,
+      handleUpdateVideoClips,
+    ]
   );
 
   // Legacy helper for AI Director CUT_SILENCE action
@@ -1236,12 +1532,50 @@ export default function App() {
           );
           handleUpdateVideoClips(updated);
         }
+      } else if (selection.track === 'overlay-video') {
+        const targetTrack = overlayVideoTracks.find(
+          (tr) => tr.id === selection.trackId || tr.clips.some((c) => c.id === selection.id)
+        );
+        const ov = targetTrack?.clips.find((c) => c.id === selection.id);
+        if (!targetTrack || !ov) return;
+        const end = ov.startSec + ov.duration;
+        if (side === 'left' && t > ov.startSec && t <= end - MIN_DUR) {
+          commitTimelineHistory();
+          const cutAmt = Number((t - ov.startSec).toFixed(2));
+          const updated = targetTrack.clips.map((x) =>
+            x.id === ov.id
+              ? {
+                  ...x,
+                  startSec: t,
+                  sourceStartSec: Number((x.sourceStartSec + cutAmt).toFixed(2)),
+                  duration: Number((end - t).toFixed(2)),
+                }
+              : x
+          );
+          handleUpdateOverlayTrackClips(targetTrack.id, updated);
+        } else if (side === 'right' && t < end && t >= ov.startSec + MIN_DUR) {
+          commitTimelineHistory();
+          const updated = targetTrack.clips.map((x) =>
+            x.id === ov.id ? { ...x, duration: Number((t - ov.startSec).toFixed(2)) } : x
+          );
+          handleUpdateOverlayTrackClips(targetTrack.id, updated);
+        }
       }
     },
-    [currentTime, scripts, brolls, captions, videoClips, commitTimelineHistory, handleUpdateVideoClips]
+    [
+      currentTime,
+      scripts,
+      brolls,
+      captions,
+      videoClips,
+      overlayVideoTracks,
+      commitTimelineHistory,
+      handleUpdateVideoClips,
+      handleUpdateOverlayTrackClips,
+    ]
   );
 
-  // Duplicate Selected Script, B-Roll or Caption right after it
+  // Duplicate Selected Script, B-Roll, Caption, or Upper Video Clip right after it
   const handleDuplicateSelected = useCallback(
     (selection: TimelineSelection | null) => {
       if (!selection) return;
@@ -1288,9 +1622,32 @@ export default function App() {
         };
         setCaptions((prev) => [...prev, clone]);
         setSelectedTimelineItem({ track: 'caption', id: clone.id });
+      } else if (selection.track === 'overlay-video') {
+        const targetTrack = overlayVideoTracks.find(
+          (tr) => tr.id === selection.trackId || tr.clips.some((c) => c.id === selection.id)
+        );
+        const ov = targetTrack?.clips.find((c) => c.id === selection.id);
+        if (!targetTrack || !ov) return;
+        commitTimelineHistory();
+        const nextStart = Number((ov.startSec + ov.duration + 0.2).toFixed(2));
+        const clone: VideoClip = {
+          ...ov,
+          id: `ov-dup-${Date.now()}`,
+          startSec: nextStart,
+        };
+        handleUpdateOverlayTrackClips(targetTrack.id, [...targetTrack.clips, clone]);
+        setSelectedTimelineItem({ track: 'overlay-video', id: clone.id, trackId: targetTrack.id });
       }
     },
-    [scripts, brolls, captions, duration, commitTimelineHistory]
+    [
+      scripts,
+      brolls,
+      captions,
+      overlayVideoTracks,
+      duration,
+      commitTimelineHistory,
+      handleUpdateOverlayTrackClips,
+    ]
   );
 
   // Delete B-Roll item
@@ -1326,11 +1683,25 @@ export default function App() {
         commitTimelineHistory();
         setCaptions((prev) => prev.filter((c) => c.id !== selection.id));
         setSelectedTimelineItem(null);
+      } else if (selection.track === 'overlay-video') {
+        const targetTrack = overlayVideoTracks.find(
+          (tr) => tr.id === selection.trackId || tr.clips.some((c) => c.id === selection.id)
+        );
+        if (targetTrack) {
+          handleDeleteOverlayClip(targetTrack.id, selection.id);
+        }
       } else if (selection.track === 'video' && videoClips.length > 1) {
         handleDeleteClip(selection.id);
       }
     },
-    [videoClips.length, commitTimelineHistory, handleDeleteScript, setSelectedTimelineItem]
+    [
+      videoClips.length,
+      overlayVideoTracks,
+      commitTimelineHistory,
+      handleDeleteScript,
+      handleDeleteOverlayClip,
+      setSelectedTimelineItem,
+    ]
   );
 
   // Bulk Delete Multiple / All Selected Timeline Items at once (single Undo step)
@@ -1342,11 +1713,13 @@ export default function App() {
       const captionIds = new Set<string>();
       const brollIds = new Set<string>();
       const videoIds = new Set<string>();
+      const overlayClipIds = new Set<string>();
 
       items.forEach((it) => {
         if (it.track === 'script') scriptIds.add(it.id);
         else if (it.track === 'caption') captionIds.add(it.id);
         else if (it.track === 'broll') brollIds.add(it.id);
+        else if (it.track === 'overlay-video') overlayClipIds.add(it.id);
         else if (it.track === 'video') videoIds.add(it.id);
       });
 
@@ -1364,7 +1737,11 @@ export default function App() {
       }
 
       const deletedCount =
-        scriptIds.size + captionIds.size + brollIds.size + removableVideoIds.size;
+        scriptIds.size +
+        captionIds.size +
+        brollIds.size +
+        overlayClipIds.size +
+        removableVideoIds.size;
 
       if (deletedCount === 0) {
         if (keptBaseClip) {
@@ -1383,6 +1760,14 @@ export default function App() {
       }
       if (brollIds.size > 0) {
         setBrolls((prev) => prev.filter((b) => !brollIds.has(b.id)));
+      }
+      if (overlayClipIds.size > 0) {
+        setOverlayVideoTracks((prev) =>
+          prev.map((tr) => ({
+            ...tr,
+            clips: tr.clips.filter((c) => !overlayClipIds.has(c.id)),
+          }))
+        );
       }
       if (removableVideoIds.size > 0) {
         const nextVideos = videoClips.filter((v) => !removableVideoIds.has(v.id));
@@ -2486,6 +2871,31 @@ export default function App() {
         ]);
       }
 
+      const restoredOverlayTracks: OverlayVideoTrack[] = [];
+      for (const tr of saved.overlayVideoTracks || []) {
+        const restoredTrackClips: VideoClip[] = [];
+        for (const clip of tr.clips || []) {
+          if (clip.mediaId) {
+            let restoredUrl = urlByMediaId.get(clip.mediaId);
+            if (!restoredUrl) {
+              const mediaRec = await getMediaBlob(clip.mediaId);
+              if (mediaRec?.blob) {
+                restoredUrl = URL.createObjectURL(mediaRec.blob);
+                urlByMediaId.set(clip.mediaId, restoredUrl);
+              }
+            }
+            if (restoredUrl) {
+              restoredTrackClips.push({ ...clip, sourceUrl: restoredUrl });
+            } else {
+              missingLocalFootageCount += 1;
+            }
+          } else if (clip.sourceUrl && !clip.sourceUrl.startsWith('blob:')) {
+            restoredTrackClips.push(clip);
+          }
+        }
+        restoredOverlayTracks.push({ ...tr, clips: restoredTrackClips });
+      }
+
       setVideoUrl(primaryUrl);
       setCurrentProject({
         ...(saved.currentProject || SAMPLE_PROJECTS[0]),
@@ -2498,6 +2908,7 @@ export default function App() {
       setLayoutSettings(saved.layoutSettings || DEFAULT_LAYOUT_SETTINGS);
       setFilterSettings(saved.filterSettings || FILTER_PRESETS.none);
       setProjectTheme(saved.projectTheme || 'viral-retention');
+      setOverlayVideoTracks(restoredOverlayTracks);
       setCaptions(Array.isArray(saved.captions) ? saved.captions : []);
       setBrolls(restoredBrolls);
       setScripts(Array.isArray(saved.scripts) ? saved.scripts : []);
@@ -2595,6 +3006,7 @@ export default function App() {
       filterSettings,
       projectTheme,
       videoClips,
+      overlayVideoTracks,
       captions,
       brolls,
       scripts,
@@ -2618,6 +3030,7 @@ export default function App() {
       filterSettings,
       projectTheme,
       videoClips,
+      overlayVideoTracks,
       captions,
       brolls,
       scripts,
@@ -3076,6 +3489,29 @@ export default function App() {
           ]);
         }
 
+        const restoredOverlayTracks: OverlayVideoTrack[] = [];
+        for (const tr of saved.overlayVideoTracks || []) {
+          const restoredTrackClips: VideoClip[] = [];
+          for (const clip of tr.clips || []) {
+            if (clip.mediaId) {
+              let restoredUrl = urlByMediaId.get(clip.mediaId);
+              if (!restoredUrl) {
+                const mediaRec = await getMediaBlob(clip.mediaId);
+                if (mediaRec?.blob) {
+                  restoredUrl = URL.createObjectURL(mediaRec.blob);
+                  urlByMediaId.set(clip.mediaId, restoredUrl);
+                }
+              }
+              if (restoredUrl) {
+                restoredTrackClips.push({ ...clip, sourceUrl: restoredUrl });
+              }
+            } else if (clip.sourceUrl && !clip.sourceUrl.startsWith('blob:')) {
+              restoredTrackClips.push(clip);
+            }
+          }
+          restoredOverlayTracks.push({ ...tr, clips: restoredTrackClips });
+        }
+
         setVideoUrl(primaryUrl);
         setCurrentProject({
           ...(saved.currentProject || SAMPLE_PROJECTS[0]),
@@ -3088,6 +3524,7 @@ export default function App() {
         if (saved.layoutSettings) setLayoutSettings(saved.layoutSettings);
         if (saved.filterSettings) setFilterSettings(saved.filterSettings);
         setProjectTheme(record.projectTheme || 'viral-retention');
+        setOverlayVideoTracks(restoredOverlayTracks);
         setCaptions(Array.isArray(saved.captions) ? saved.captions : []);
         setBrolls(restoredBrolls);
         setScripts(Array.isArray(saved.scripts) ? saved.scripts : []);
@@ -3673,6 +4110,7 @@ export default function App() {
       setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
       setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
       setVideoClips([freshClip]);
+      setOverlayVideoTracks([]);
       setCaptions(template?.defaultCaptions || []);
       setBrolls(template?.defaultBroll || []);
       setScripts([]);
@@ -3994,6 +4432,7 @@ export default function App() {
       setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
       setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
       setVideoClips([]);
+      setOverlayVideoTracks([]);
       setCaptions(mtCaptions);
       setBrolls([]);
       setScripts(mtScripts);
@@ -4487,6 +4926,7 @@ export default function App() {
           <VideoCanvas
             videoUrl={videoUrl}
             videoClips={videoClips}
+            overlayVideoTracks={overlayVideoTracks}
             isPlaying={isPlaying}
             currentTime={currentTime}
             duration={effectiveDuration}
@@ -4648,6 +5088,7 @@ export default function App() {
             captions={captions}
             brolls={brolls}
             videoClips={videoClips}
+            overlayVideoTracks={overlayVideoTracks}
             bgmTrack={bgmTrack}
             audioDucking={audioDucking}
             trackVisibility={trackVisibility}
@@ -4673,6 +5114,13 @@ export default function App() {
             onUpdateBrolls={setBrolls}
             onUpdateCaptions={setCaptions}
             onUpdateVideoClips={handleUpdateVideoClips}
+            onAddOverlayVideoTrack={handleAddOverlayVideoTrack}
+            onRemoveOverlayVideoTrack={handleRemoveOverlayVideoTrack}
+            onUpdateOverlayVideoTrack={handleUpdateOverlayVideoTrack}
+            onUploadOverlayTrackVideos={handleUploadOverlayTrackVideos}
+            onUpdateOverlayTrackClips={handleUpdateOverlayTrackClips}
+            onDeleteOverlayClip={handleDeleteOverlayClip}
+            onDropLibraryMediaToOverlayTrack={handleDropLibraryMediaToOverlayTrack}
             onUpdateClipSpeed={handleUpdateClipSpeed}
             onQuickAddScript={handleQuickAddScript}
             onQuickAddCaption={handleQuickAddCaption}
@@ -4838,6 +5286,7 @@ export default function App() {
                 captions={captions}
                 brolls={brolls}
                 videoClips={videoClips}
+                overlayVideoTracks={overlayVideoTracks}
                 bgmTrack={bgmTrack}
                 audioDucking={audioDucking}
                 trackVisibility={trackVisibility}
@@ -4863,6 +5312,13 @@ export default function App() {
                 onUpdateBrolls={setBrolls}
                 onUpdateCaptions={setCaptions}
                 onUpdateVideoClips={handleUpdateVideoClips}
+                onAddOverlayVideoTrack={handleAddOverlayVideoTrack}
+                onRemoveOverlayVideoTrack={handleRemoveOverlayVideoTrack}
+                onUpdateOverlayVideoTrack={handleUpdateOverlayVideoTrack}
+                onUploadOverlayTrackVideos={handleUploadOverlayTrackVideos}
+                onUpdateOverlayTrackClips={handleUpdateOverlayTrackClips}
+                onDeleteOverlayClip={handleDeleteOverlayClip}
+                onDropLibraryMediaToOverlayTrack={handleDropLibraryMediaToOverlayTrack}
                 onUpdateClipSpeed={handleUpdateClipSpeed}
                 onQuickAddScript={handleQuickAddScript}
                 onQuickAddCaption={handleQuickAddCaption}
@@ -4902,6 +5358,7 @@ export default function App() {
         filterSettings={filterSettings}
         projectTheme={projectTheme}
         videoClips={videoClips}
+        overlayVideoTracks={overlayVideoTracks}
         brolls={visibleBrolls}
         captions={visibleCaptions}
         scripts={trackVisibility.script ? scripts : []}

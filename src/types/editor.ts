@@ -114,6 +114,23 @@ export interface VideoClip {
   rotation?: 0 | 90 | 180 | 270;
 }
 
+export type OverlayVideoDisplayMode = 'overlay' | 'split-top-bottom' | 'pip';
+
+export interface OverlayVideoTrack {
+  id: string;
+  name: string;
+  displayMode: OverlayVideoDisplayMode;
+  visible: boolean;
+  muted: boolean;
+  splitRatio: number; // 0.25 - 0.75 (default 0.5)
+  swapSplit?: boolean; // false = track atas di atas & V1 di bawah; true = sebaliknya
+  showDivider?: boolean;
+  pipScale?: number; // 0.22 - 0.65 (default 0.36)
+  pipPosition?: PipPosition;
+  opacity?: number; // 0.1 - 1.0 (default 1.0)
+  clips: VideoClip[];
+}
+
 export type DocumentaryBrollTemplate =
   | 'newspaper-highlight'
   | 'chart-trend'

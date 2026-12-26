@@ -33,12 +33,19 @@ import {
   RotateCw,
   Gauge,
   Activity,
+  Rows2,
+  PictureInPicture2,
+  ArrowUpDown,
+  Upload,
 } from 'lucide-react';
 import {
   BgmTrack,
   CaptionItem,
   BrollItem,
   VideoClip,
+  OverlayVideoTrack,
+  OverlayVideoDisplayMode,
+  PipPosition,
   ScriptItem,
   LibraryDragPayload,
   TrackVisibility,
@@ -57,8 +64,9 @@ import {
 } from '../utils/speedCurve';
 
 export interface TimelineSelection {
-  track: 'script' | 'broll' | 'caption' | 'video';
+  track: 'script' | 'broll' | 'caption' | 'video' | 'overlay-video';
   id: string;
+  trackId?: string;
 }
 
 interface TimelineProps {
@@ -69,6 +77,7 @@ interface TimelineProps {
   captions: CaptionItem[];
   brolls: BrollItem[];
   videoClips?: VideoClip[];
+  overlayVideoTracks?: OverlayVideoTrack[];
   bgmTrack?: BgmTrack | null;
   audioDucking: boolean;
   trackVisibility?: TrackVisibility;
@@ -94,6 +103,17 @@ interface TimelineProps {
   onUpdateBrolls: (brolls: BrollItem[]) => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
   onUpdateVideoClips: (clips: VideoClip[]) => void;
+  onAddOverlayVideoTrack?: (initialMode?: OverlayVideoDisplayMode) => void;
+  onRemoveOverlayVideoTrack?: (trackId: string) => void;
+  onUpdateOverlayVideoTrack?: (trackId: string, patch: Partial<OverlayVideoTrack>) => void;
+  onUploadOverlayTrackVideos?: (trackId: string, files: File[], insertAtSec?: number) => void;
+  onUpdateOverlayTrackClips?: (trackId: string, clips: VideoClip[]) => void;
+  onDeleteOverlayClip?: (trackId: string, clipId: string) => void;
+  onDropLibraryMediaToOverlayTrack?: (
+    trackId: string,
+    payload: Extract<LibraryDragPayload, { kind: 'media' }>,
+    dropTimeSec: number
+  ) => void;
   onUpdateClipSpeed?: (target: string | 'all', patch: ClipSpeedPatch) => void;
   onQuickAddScript?: () => void;
   onQuickAddCaption?: () => void;
@@ -113,8 +133,9 @@ interface TimelineProps {
 }
 
 type DragAction = {
-  track: 'script' | 'broll' | 'caption' | 'video';
+  track: 'script' | 'broll' | 'caption' | 'video' | 'overlay-video';
   id: string;
+  trackId?: string;
   mode: 'move' | 'trim-left' | 'trim-right';
   startClientX: number;
   origStartSec: number;
@@ -131,6 +152,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   captions,
   brolls,
   videoClips = [],
+  overlayVideoTracks = [],
   bgmTrack = null,
   audioDucking,
   trackVisibility = { script: true, caption: true, broll: true, video: true, audio: true },
@@ -156,6 +178,13 @@ export const Timeline: React.FC<TimelineProps> = ({
   onUpdateBrolls,
   onUpdateCaptions,
   onUpdateVideoClips,
+  onAddOverlayVideoTrack,
+  onRemoveOverlayVideoTrack,
+  onUpdateOverlayVideoTrack,
+  onUploadOverlayTrackVideos,
+  onUpdateOverlayTrackClips,
+  onDeleteOverlayClip,
+  onDropLibraryMediaToOverlayTrack,
   onUpdateClipSpeed,
   onQuickAddScript,
   onQuickAddCaption,
@@ -174,6 +203,10 @@ export const Timeline: React.FC<TimelineProps> = ({
   onLibraryDragEnd,
 }) => {
   const bgmFileInputRef = useRef<HTMLInputElement>(null);
+  const overlayFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadTrackIdRef = useRef<string | null>(null);
+  const [focusedOverlayTrackId, setFocusedOverlayTrackId] = useState<string | null>(null);
+  const [dropOverlayTrackId, setDropOverlayTrackId] = useState<string | null>(null);
   const timelineRootRef = useRef<HTMLDivElement>(null);
   const timelineViewportRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -261,9 +294,14 @@ export const Timeline: React.FC<TimelineProps> = ({
     scripts.forEach((s) => all.push({ track: 'script', id: s.id }));
     captions.forEach((c) => all.push({ track: 'caption', id: c.id }));
     brolls.forEach((b) => all.push({ track: 'broll', id: b.id }));
+    overlayVideoTracks.forEach((tr) => {
+      (tr.clips || []).forEach((c) =>
+        all.push({ track: 'overlay-video', id: c.id, trackId: tr.id })
+      );
+    });
     videoClips.forEach((v) => all.push({ track: 'video', id: v.id }));
     return all;
-  }, [scripts, captions, brolls, videoClips]);
+  }, [scripts, captions, brolls, overlayVideoTracks, videoClips]);
 
   const totalDuration = Math.max(5, duration || 15);
   const MIN_CLIP_DUR = 0.5;
@@ -472,7 +510,11 @@ export const Timeline: React.FC<TimelineProps> = ({
 
   // Snap helper: magnetically snaps to playhead, 0, totalDuration, and other clip edges
   const applySnap = useCallback(
-    (rawTime: number, excludeId: string, track: 'script' | 'broll' | 'caption' | 'video') => {
+    (
+      rawTime: number,
+      excludeId: string,
+      track: 'script' | 'broll' | 'caption' | 'video' | 'overlay-video'
+    ) => {
       if (!snapEnabled) return rawTime;
       const threshold = Math.max(0.18, (totalDuration / zoomLevel) * 0.012);
       const targets: number[] = [0, currentTime, totalDuration];
@@ -495,6 +537,17 @@ export const Timeline: React.FC<TimelineProps> = ({
             targets.push(c.startSec, c.endSec);
           }
         });
+      } else if (track === 'overlay-video') {
+        videoClips.forEach((v) => {
+          targets.push(v.startSec, v.startSec + v.duration);
+        });
+        overlayVideoTracks.forEach((tr) => {
+          (tr.clips || []).forEach((c) => {
+            if (c.id !== excludeId) {
+              targets.push(c.startSec, c.startSec + c.duration);
+            }
+          });
+        });
       }
 
       let best = rawTime;
@@ -508,7 +561,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
       return best;
     },
-    [snapEnabled, totalDuration, zoomLevel, currentTime, scripts, brolls, captions]
+    [snapEnabled, totalDuration, zoomLevel, currentTime, scripts, brolls, captions, videoClips, overlayVideoTracks]
   );
 
   // Convert pointer clientX to timeline seconds inside the zoomed track canvas
@@ -629,20 +682,21 @@ export const Timeline: React.FC<TimelineProps> = ({
   // Start moving or edge-trimming a clip (works with mouse, touch, and stylus; Ctrl/Shift+Click toggles multi-select)
   const startClipDrag = (
     e: React.PointerEvent,
-    track: 'script' | 'broll' | 'caption' | 'video',
+    track: 'script' | 'broll' | 'caption' | 'video' | 'overlay-video',
     id: string,
     mode: 'move' | 'trim-left' | 'trim-right',
     origStartSec: number,
     origDuration: number,
     origSourceStartSec = 0,
-    origSourceDuration = origDuration
+    origSourceDuration = origDuration,
+    trackId?: string
   ) => {
     e.stopPropagation();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
 
     if (mode === 'move' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
-      toggleItemInSelection({ track, id });
+      toggleItemInSelection({ track, id, trackId });
       return;
     }
 
@@ -652,11 +706,15 @@ export const Timeline: React.FC<TimelineProps> = ({
       // ignore
     }
 
-    applySelectionList([{ track, id }]);
+    applySelectionList([{ track, id, trackId }]);
+    if (track === 'overlay-video' && trackId) {
+      setFocusedOverlayTrackId(trackId);
+    }
     dragCommittedRef.current = false;
     setDragState({
       track,
       id,
+      trackId,
       mode,
       startClientX: e.clientX,
       origStartSec,
@@ -874,6 +932,76 @@ export const Timeline: React.FC<TimelineProps> = ({
             }
           });
           onUpdateVideoClips(updated);
+        } else if (dragState.track === 'overlay-video' && dragState.trackId && onUpdateOverlayTrackClips) {
+          const targetTrack = overlayVideoTracks.find((tr) => tr.id === dragState.trackId);
+          if (targetTrack) {
+            const updated = (targetTrack.clips || []).map((clip) => {
+              if (clip.id !== dragState.id) return clip;
+              const clipSpeed = getClipEffectiveSpeed(clip);
+              if (dragState.mode === 'move') {
+                const rawStart = Math.max(
+                  0,
+                  Math.min(
+                    Math.max(0, totalDuration - dragState.origDuration + 15),
+                    dragState.origStartSec + deltaSec
+                  )
+                );
+                const snappedStart = applySnap(rawStart, clip.id, 'overlay-video');
+                const finalStart = Number(Math.max(0, snappedStart).toFixed(2));
+                setDragTooltip(
+                  `${targetTrack.name}: ${finalStart.toFixed(1)}s – ${(
+                    finalStart + dragState.origDuration
+                  ).toFixed(1)}s`
+                );
+                return { ...clip, startSec: finalStart };
+              }
+              if (dragState.mode === 'trim-left') {
+                const origEnd = dragState.origStartSec + dragState.origDuration;
+                const maxDelta = dragState.origDuration - MIN_CLIP_DUR;
+                const minDelta = Math.max(
+                  -dragState.origStartSec,
+                  -dragState.origSourceStartSec / clipSpeed
+                );
+                const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
+                const rawStart = dragState.origStartSec + clampedDelta;
+                const snappedStart = applySnap(rawStart, clip.id, 'overlay-video');
+                const finalStart = Number(
+                  Math.max(
+                    dragState.origStartSec + minDelta,
+                    Math.min(origEnd - MIN_CLIP_DUR, snappedStart)
+                  ).toFixed(2)
+                );
+                const actualDelta = finalStart - dragState.origStartSec;
+                const newSourceStart = Number(
+                  Math.max(0, dragState.origSourceStartSec + actualDelta * clipSpeed).toFixed(2)
+                );
+                const newDur = Number((origEnd - finalStart).toFixed(2));
+                setDragTooltip(`Trim ${targetTrack.name} In: ${newDur.toFixed(1)}s`);
+                return {
+                  ...clip,
+                  startSec: finalStart,
+                  sourceStartSec: newSourceStart,
+                  duration: newDur,
+                };
+              }
+              // trim-right
+              const maxAvailableDur = Math.max(
+                MIN_CLIP_DUR,
+                (dragState.origSourceDuration - dragState.origSourceStartSec) / clipSpeed
+              );
+              const rawEnd = dragState.origStartSec + dragState.origDuration + deltaSec;
+              const snappedEnd = applySnap(rawEnd, clip.id, 'overlay-video');
+              const newDur = Number(
+                Math.max(
+                  MIN_CLIP_DUR,
+                  Math.min(maxAvailableDur, snappedEnd - dragState.origStartSec)
+                ).toFixed(2)
+              );
+              setDragTooltip(`Trim ${targetTrack.name} Out: ${newDur.toFixed(1)}s`);
+              return { ...clip, duration: newDur };
+            });
+            onUpdateOverlayTrackClips(targetTrack.id, updated);
+          }
         }
       }
     };
@@ -902,6 +1030,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     brolls,
     captions,
     videoClips,
+    overlayVideoTracks,
     applySnap,
     onSeek,
     onCommitHistory,
@@ -909,6 +1038,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     onUpdateBrolls,
     onUpdateCaptions,
     onUpdateVideoClips,
+    onUpdateOverlayTrackClips,
   ]);
 
   // Global pointermove / pointerup listeners for marquee drag-box multi-selection
@@ -960,8 +1090,9 @@ export const Timeline: React.FC<TimelineProps> = ({
         if (intersects) {
           const track = node.dataset.track as TimelineSelection['track'] | undefined;
           const id = node.dataset.id;
+          const trackId = node.dataset.trackId;
           if (track && id) {
-            hits.push({ track, id });
+            hits.push({ track, id, ...(trackId ? { trackId } : {}) });
           }
         }
       });
@@ -1054,6 +1185,13 @@ export const Timeline: React.FC<TimelineProps> = ({
       const v = videoClips.find((x) => x.id === selectedItem.id);
       return v ? `Video: ${v.title} (${v.duration.toFixed(1)}s)` : null;
     }
+    if (selectedItem.track === 'overlay-video') {
+      const tr = overlayVideoTracks.find(
+        (t) => t.id === selectedItem.trackId || (t.clips || []).some((c) => c.id === selectedItem.id)
+      );
+      const ov = tr?.clips.find((c) => c.id === selectedItem.id);
+      return ov && tr ? `${tr.name}: ${ov.title} (${ov.duration.toFixed(1)}s)` : null;
+    }
     return null;
   })();
 
@@ -1061,10 +1199,49 @@ export const Timeline: React.FC<TimelineProps> = ({
     (item) => item.track !== 'video' || videoClips.length > 1
   );
   const canDeleteCurrent = hasDeletableSelection;
+  const totalOverlayClipsCount = overlayVideoTracks.reduce(
+    (sum, tr) => sum + (tr.clips?.length || 0),
+    0
+  );
   const totalSelectableCount =
-    scripts.length + captions.length + brolls.length + videoClips.length;
+    scripts.length + captions.length + brolls.length + videoClips.length + totalOverlayClipsCount;
   const isAllSelected =
     totalSelectableCount > 0 && effectiveSelectedItems.length >= totalSelectableCount;
+
+  // Active overlay track for the compact contextual mode bar (Split Atas-Bawah / Overlay / PiP)
+  const activeControlOverlayTrack: OverlayVideoTrack | null = (() => {
+    if (overlayVideoTracks.length === 0) return null;
+    if (selectedItem?.track === 'overlay-video') {
+      const match = overlayVideoTracks.find(
+        (t) => t.id === selectedItem.trackId || t.clips.some((c) => c.id === selectedItem.id)
+      );
+      if (match) return match;
+    }
+    if (focusedOverlayTrackId) {
+      const match = overlayVideoTracks.find((t) => t.id === focusedOverlayTrackId);
+      if (match) return match;
+    }
+    return overlayVideoTracks[overlayVideoTracks.length - 1] || null;
+  })();
+
+  const selectedOverlayClip: VideoClip | null =
+    selectedItem?.track === 'overlay-video' && activeControlOverlayTrack
+      ? activeControlOverlayTrack.clips.find((c) => c.id === selectedItem.id) || null
+      : null;
+
+  const cycleOverlayDisplayMode = (track: OverlayVideoTrack) => {
+    if (!onUpdateOverlayVideoTrack) return;
+    const order: OverlayVideoDisplayMode[] = ['split-top-bottom', 'overlay', 'pip'];
+    const nextIdx = (order.indexOf(track.displayMode) + 1) % order.length;
+    onUpdateOverlayVideoTrack(track.id, { displayMode: order[nextIdx] });
+    setFocusedOverlayTrackId(track.id);
+  };
+
+  const triggerOverlayTrackUpload = (trackId: string) => {
+    pendingUploadTrackIdRef.current = trackId;
+    setFocusedOverlayTrackId(trackId);
+    overlayFileInputRef.current?.click();
+  };
 
   const isDropActive = dropIndicatorSec !== null;
   const dropHighlightTrack: 'script' | 'caption' | 'broll' | 'video' | null = isDropActive
@@ -1076,6 +1253,35 @@ export const Timeline: React.FC<TimelineProps> = ({
       ? 'video'
       : 'broll'
     : null;
+
+  // Render extra video tracks stacked above V1 (V3 -> V2 -> V1)
+  const stackedOverlayTracks = [...overlayVideoTracks].reverse();
+  const OVERLAY_ACCENTS = [
+    {
+      badge: 'text-violet-300',
+      clip: 'bg-violet-900/50 border-violet-500/70 hover:border-violet-300 text-violet-50',
+      clipSelected: 'bg-violet-700/65 border-white ring-1 ring-white/80 text-white',
+      dot: 'bg-violet-400',
+    },
+    {
+      badge: 'text-sky-300',
+      clip: 'bg-sky-900/50 border-sky-500/70 hover:border-sky-300 text-sky-50',
+      clipSelected: 'bg-sky-700/65 border-white ring-1 ring-white/80 text-white',
+      dot: 'bg-sky-400',
+    },
+    {
+      badge: 'text-amber-300',
+      clip: 'bg-amber-900/45 border-amber-500/70 hover:border-amber-300 text-amber-50',
+      clipSelected: 'bg-amber-700/65 border-white ring-1 ring-white/80 text-white',
+      dot: 'bg-amber-400',
+    },
+    {
+      badge: 'text-emerald-300',
+      clip: 'bg-emerald-900/45 border-emerald-500/70 hover:border-emerald-300 text-emerald-50',
+      clipSelected: 'bg-emerald-700/65 border-white ring-1 ring-white/80 text-white',
+      dot: 'bg-emerald-400',
+    },
+  ];
 
   return (
     <div
@@ -1134,9 +1340,15 @@ export const Timeline: React.FC<TimelineProps> = ({
                 if (target) onEditScript?.(target);
               }
             }}
-            disabled={!selectedItem || selectedItem.track === 'video'}
+            disabled={
+              !selectedItem ||
+              selectedItem.track === 'video' ||
+              selectedItem.track === 'overlay-video'
+            }
             className={`px-2 py-1 rounded border flex items-center gap-1 transition-colors whitespace-nowrap ${
-              selectedItem && selectedItem.track !== 'video'
+              selectedItem &&
+              selectedItem.track !== 'video' &&
+              selectedItem.track !== 'overlay-video'
                 ? 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-400/50 text-amber-200 cursor-pointer'
                 : 'bg-[#1c1f26] border-zinc-800 text-zinc-400 opacity-35 cursor-not-allowed'
             }`}
@@ -1145,6 +1357,20 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Pencil className="w-3 h-3" />
             <span className="hidden sm:inline">Edit Detail</span>
           </button>
+
+          {/* Add Upper Video Track (+ V2 / + V3) */}
+          {onAddOverlayVideoTrack && (
+            <button
+              type="button"
+              onClick={() => onAddOverlayVideoTrack('split-top-bottom')}
+              disabled={overlayVideoTracks.length >= 4}
+              className="px-2 py-1 rounded bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-35 disabled:cursor-not-allowed text-violet-200 border border-violet-500/45 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+              title="Tambah track footage video baru di atas V1 (mendukung Split Atas-Bawah, Overlay Menimpa, & PiP)"
+            >
+              <Plus className="w-3 h-3 text-violet-300" />
+              <span>Track V{overlayVideoTracks.length + 2}</span>
+            </button>
+          )}
 
           {/* Trim Left to Playhead */}
           <button
@@ -1438,6 +1664,274 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
       </div>
 
+      {/* Hidden shared file input for uploading footage directly into any V2+ upper video track */}
+      {onUploadOverlayTrackVideos && (
+        <input
+          ref={overlayFileInputRef}
+          type="file"
+          accept="video/*,.mp4,.mov,.webm,.mkv"
+          multiple
+          onChange={(e) => {
+            const targetId = pendingUploadTrackIdRef.current;
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            if (targetId && files.length > 0) {
+              onUploadOverlayTrackVideos(targetId, files, currentTime);
+            }
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+      )}
+
+      {/* Contextual Multi-Track Video Control Strip (appears cleanly whenever V2+ track exists) */}
+      {activeControlOverlayTrack && onUpdateOverlayVideoTrack && (
+        <div className="px-2.5 sm:px-3 py-1 border-b border-zinc-800/80 bg-[#12151c] flex items-center justify-between gap-2 text-[11px] shrink-0 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="inline-flex items-center gap-1 font-semibold text-violet-300">
+              <Film className="w-3 h-3" />
+              {activeControlOverlayTrack.name}
+            </span>
+            <div className="inline-flex items-center rounded bg-[#1b1f29] border border-zinc-800 p-0.5 gap-0.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                    displayMode: 'split-top-bottom',
+                  })
+                }
+                className={`px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer ${
+                  activeControlOverlayTrack.displayMode === 'split-top-bottom'
+                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+                title="Bagi layar atas (track ini) & bawah (V1)"
+              >
+                <Rows2 className="w-3 h-3" />
+                <span>Split Atas-Bawah</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                    displayMode: 'overlay',
+                  })
+                }
+                className={`px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer ${
+                  activeControlOverlayTrack.displayMode === 'overlay'
+                    ? 'bg-violet-500/25 text-violet-200 border border-violet-400/50'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+                title="Layer penuh menimpa V1 di bawahnya"
+              >
+                <Layers className="w-3 h-3" />
+                <span>Overlay (Menimpa)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                    displayMode: 'pip',
+                  })
+                }
+                className={`px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer ${
+                  activeControlOverlayTrack.displayMode === 'pip'
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+                title="Kotak Picture-in-Picture di atas V1"
+              >
+                <PictureInPicture2 className="w-3 h-3" />
+                <span>PiP</span>
+              </button>
+            </div>
+
+            {activeControlOverlayTrack.displayMode === 'split-top-bottom' && (
+              <>
+                <div className="w-px h-3.5 bg-zinc-800 mx-0.5" />
+                <label className="flex items-center gap-1 text-zinc-400">
+                  <span>Rasio</span>
+                  <input
+                    type="range"
+                    min={0.25}
+                    max={0.75}
+                    step={0.05}
+                    value={activeControlOverlayTrack.splitRatio || 0.5}
+                    onChange={(e) =>
+                      onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                        splitRatio: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-14 accent-cyan-400 cursor-pointer h-1"
+                  />
+                  <span className="font-mono text-[10px] text-cyan-300 tabular-nums w-8">
+                    {Math.round((activeControlOverlayTrack.splitRatio || 0.5) * 100)}%
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                      swapSplit: !activeControlOverlayTrack.swapSplit,
+                    })
+                  }
+                  className={`px-1.5 py-0.5 rounded border flex items-center gap-1 cursor-pointer transition-colors ${
+                    activeControlOverlayTrack.swapSplit
+                      ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                      : 'bg-[#1c1f26] border-zinc-800 text-zinc-300 hover:text-white'
+                  }`}
+                  title="Tukar posisi layar Atas & Bawah antara V1 dan track ini"
+                >
+                  <ArrowUpDown className="w-3 h-3" />
+                  <span>{activeControlOverlayTrack.swapSplit ? 'V1 Atas' : 'V2 Atas'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                      showDivider: activeControlOverlayTrack.showDivider === false,
+                    })
+                  }
+                  className={`px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
+                    activeControlOverlayTrack.showDivider !== false
+                      ? 'bg-zinc-800 border-zinc-700 text-zinc-200'
+                      : 'bg-[#1c1f26] border-zinc-800 text-zinc-500'
+                  }`}
+                  title="Tampilkan/sembunyikan garis pemisah tengah"
+                >
+                  Garis
+                </button>
+              </>
+            )}
+
+            {activeControlOverlayTrack.displayMode === 'overlay' && (
+              <>
+                <div className="w-px h-3.5 bg-zinc-800 mx-0.5" />
+                <label className="flex items-center gap-1 text-zinc-400">
+                  <span>Opasitas</span>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={1}
+                    step={0.05}
+                    value={activeControlOverlayTrack.opacity ?? 1}
+                    onChange={(e) =>
+                      onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                        opacity: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-16 accent-violet-400 cursor-pointer h-1"
+                  />
+                  <span className="font-mono text-[10px] text-violet-300 tabular-nums w-8">
+                    {Math.round((activeControlOverlayTrack.opacity ?? 1) * 100)}%
+                  </span>
+                </label>
+              </>
+            )}
+
+            {activeControlOverlayTrack.displayMode === 'pip' && (
+              <>
+                <div className="w-px h-3.5 bg-zinc-800 mx-0.5" />
+                <label className="flex items-center gap-1 text-zinc-400">
+                  <span>Ukuran</span>
+                  <input
+                    type="range"
+                    min={0.22}
+                    max={0.62}
+                    step={0.02}
+                    value={activeControlOverlayTrack.pipScale ?? 0.36}
+                    onChange={(e) =>
+                      onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                        pipScale: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-14 accent-amber-400 cursor-pointer h-1"
+                  />
+                  <span className="font-mono text-[10px] text-amber-300 tabular-nums w-7">
+                    {Math.round((activeControlOverlayTrack.pipScale ?? 0.36) * 100)}%
+                  </span>
+                </label>
+                <select
+                  value={activeControlOverlayTrack.pipPosition || 'top-right'}
+                  onChange={(e) =>
+                    onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                      pipPosition: e.target.value as PipPosition,
+                    })
+                  }
+                  className="bg-[#1c1f26] border border-zinc-800 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-200 outline-none cursor-pointer"
+                  aria-label="Posisi PiP"
+                >
+                  <option value="top-right">Kanan Atas</option>
+                  <option value="top-left">Kiri Atas</option>
+                  <option value="bottom-right">Kanan Bawah</option>
+                  <option value="bottom-left">Kiri Bawah</option>
+                  <option value="center">Tengah</option>
+                </select>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateOverlayVideoTrack(activeControlOverlayTrack.id, {
+                  muted: !activeControlOverlayTrack.muted,
+                })
+              }
+              className={`px-1.5 py-0.5 rounded border flex items-center gap-1 cursor-pointer transition-colors ${
+                activeControlOverlayTrack.muted
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  : 'bg-[#1c1f26] border-zinc-800 text-zinc-300 hover:text-white'
+              }`}
+              title={activeControlOverlayTrack.muted ? 'Aktifkan suara track ini' : 'Bisukan suara track ini'}
+            >
+              {activeControlOverlayTrack.muted ? (
+                <VolumeX className="w-3 h-3" />
+              ) : (
+                <Volume2 className="w-3 h-3 text-emerald-400" />
+              )}
+              <span className="hidden sm:inline">
+                {activeControlOverlayTrack.muted ? 'Bisu' : 'Suara'}
+              </span>
+            </button>
+            {selectedOverlayClip && onUpdateOverlayTrackClips && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextRot = (((selectedOverlayClip.rotation || 0) + 90) % 360) as
+                    | 0
+                    | 90
+                    | 180
+                    | 270;
+                  onUpdateOverlayTrackClips(
+                    activeControlOverlayTrack.id,
+                    activeControlOverlayTrack.clips.map((c) =>
+                      c.id === selectedOverlayClip.id ? { ...c, rotation: nextRot } : c
+                    )
+                  );
+                }}
+                className="px-1.5 py-0.5 rounded border bg-[#1c1f26] border-zinc-800 text-zinc-300 hover:text-cyan-300 flex items-center gap-1 cursor-pointer transition-colors"
+                title="Putar klip terpilih 90°"
+              >
+                <RotateCw className="w-3 h-3" />
+                <span className="hidden md:inline">Putar</span>
+              </button>
+            )}
+            {onUploadOverlayTrackVideos && (
+              <button
+                type="button"
+                onClick={() => triggerOverlayTrackUpload(activeControlOverlayTrack.id)}
+                className="px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/50 text-violet-200 flex items-center gap-1 cursor-pointer transition-colors"
+                title={`Unggah footage video ke ${activeControlOverlayTrack.name} di posisi playhead`}
+              >
+                <Upload className="w-3 h-3" />
+                <span>+ Video</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Multitrack Rows (Vertical Scroll syncs headers + tracks cleanly; Ctrl+Scroll zooms, Shift+Scroll pans horizontally) */}
       <div
         ref={timelineViewportRef}
@@ -1575,6 +2069,103 @@ export const Timeline: React.FC<TimelineProps> = ({
                 )}
               </div>
             </div>
+            {/* Extra Upper Video Track Headers (V4 -> V3 -> V2, stacked visually above V1) */}
+            {stackedOverlayTracks.map((track) => {
+              const origIndex = overlayVideoTracks.findIndex((t) => t.id === track.id);
+              const accent = OVERLAY_ACCENTS[origIndex % OVERLAY_ACCENTS.length];
+              const isFocused = activeControlOverlayTrack?.id === track.id;
+              const modeShortLabel =
+                track.displayMode === 'split-top-bottom'
+                  ? 'Split'
+                  : track.displayMode === 'pip'
+                  ? 'PiP'
+                  : 'Layer';
+              return (
+                <div
+                  key={track.id}
+                  onClick={() => setFocusedOverlayTrackId(track.id)}
+                  className={`h-9 border-b border-zinc-800/60 px-1.5 sm:px-2 flex items-center justify-between gap-1 font-medium transition-colors cursor-pointer ${
+                    dropOverlayTrackId === track.id
+                      ? 'bg-violet-500/20 text-violet-100'
+                      : !track.visible
+                      ? 'text-zinc-500 bg-zinc-950/50'
+                      : isFocused
+                      ? 'bg-violet-500/10 text-zinc-100'
+                      : 'text-zinc-200 hover:bg-zinc-900/60'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-1 min-w-0 ${
+                      !track.visible ? 'opacity-50' : ''
+                    }`}
+                  >
+                    <Film className={`w-3 h-3 shrink-0 ${accent.badge}`} />
+                    <span className="truncate text-[10.5px]">{track.name.replace(' Video', '')}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        cycleOverlayDisplayMode(track);
+                      }}
+                      className="px-1 py-0.5 rounded bg-zinc-800/90 hover:bg-violet-500/30 border border-zinc-700/80 text-[8.5px] font-semibold text-zinc-200 cursor-pointer shrink-0"
+                      title="Klik untuk ganti mode: Split Atas-Bawah / Overlay Menimpa / PiP"
+                    >
+                      {modeShortLabel}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {onUpdateOverlayVideoTrack && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateOverlayVideoTrack(track.id, { visible: !track.visible });
+                        }}
+                        className={`p-0.5 rounded transition-colors cursor-pointer ${
+                          track.visible
+                            ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                            : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                        }`}
+                        title={
+                          track.visible
+                            ? `Sembunyikan ${track.name}`
+                            : `Tampilkan ${track.name}`
+                        }
+                      >
+                        {track.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                      </button>
+                    )}
+                    {onUploadOverlayTrackVideos && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerOverlayTrackUpload(track.id);
+                        }}
+                        className="p-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-violet-300 cursor-pointer shrink-0"
+                        title={`Tambah footage video ke ${track.name} di posisi playhead`}
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onRemoveOverlayVideoTrack && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveOverlayVideoTrack(track.id);
+                        }}
+                        className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
+                        title={`Hapus track ${track.name}`}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
             {/* V1 Video Track Header */}
             <div
               className={`h-9 border-b border-zinc-800/60 px-1.5 sm:px-2 flex items-center justify-between gap-1 font-medium transition-colors ${
@@ -1589,21 +2180,34 @@ export const Timeline: React.FC<TimelineProps> = ({
                 <Film className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                 <span className="truncate">V1 Video</span>
               </div>
-              {onToggleTrackVisibility && (
-                <button
-                  type="button"
-                  onClick={() => onToggleTrackVisibility('video')}
-                  className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
-                    trackVisibility.video
-                      ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
-                      : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
-                  }`}
-                  title={trackVisibility.video ? 'Sembunyikan tampilan V1 Video' : 'Tampilkan V1 Video'}
-                  aria-label={trackVisibility.video ? 'Sembunyikan tampilan V1 Video' : 'Tampilkan V1 Video'}
-                >
-                  {trackVisibility.video ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                </button>
-              )}
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onToggleTrackVisibility && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleTrackVisibility('video')}
+                    className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                      trackVisibility.video
+                        ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                        : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/25'
+                    }`}
+                    title={trackVisibility.video ? 'Sembunyikan tampilan V1 Video' : 'Tampilkan V1 Video'}
+                    aria-label={trackVisibility.video ? 'Sembunyikan tampilan V1 Video' : 'Tampilkan V1 Video'}
+                  >
+                    {trackVisibility.video ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  </button>
+                )}
+                {onAddOverlayVideoTrack && (
+                  <button
+                    type="button"
+                    onClick={() => onAddOverlayVideoTrack('split-top-bottom')}
+                    disabled={overlayVideoTracks.length >= 4}
+                    className="p-0.5 rounded hover:bg-zinc-800 disabled:opacity-30 text-zinc-400 hover:text-violet-300 cursor-pointer shrink-0"
+                    title={`Tambah track footage di atas V1 (V${overlayVideoTracks.length + 2})`}
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             </div>
             {/* A1 Audio Track Header */}
             <div
@@ -2022,6 +2626,217 @@ export const Timeline: React.FC<TimelineProps> = ({
                   );
                 })}
               </div>
+
+              {/* EXTRA UPPER VIDEO TRACKS (V4 -> V3 -> V2, stacked visually above V1) */}
+              {stackedOverlayTracks.map((track) => {
+                const origIndex = overlayVideoTracks.findIndex((t) => t.id === track.id);
+                const accent = OVERLAY_ACCENTS[origIndex % OVERLAY_ACCENTS.length];
+                return (
+                  <div
+                    key={track.id}
+                    onDragOver={(e) => {
+                      const hasFiles = Array.from(e.dataTransfer.types || []).includes('Files');
+                      if (hasFiles || activeDragKind === 'media') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'copy';
+                        setDropOverlayTrackId(track.id);
+                        const rawSec = clientXToTime(e.clientX);
+                        const snappedSec = applySnap(rawSec, '__drop__', 'overlay-video');
+                        setDropIndicatorSec(
+                          Number(Math.max(0, Math.min(totalDuration, snappedSec)).toFixed(2))
+                        );
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDropOverlayTrackId((prev) => (prev === track.id ? null : prev));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      const files = Array.from(e.dataTransfer.files || []).filter((f) =>
+                        f.type.startsWith('video/')
+                      );
+                      const finalSec =
+                        dropIndicatorSec !== null ? dropIndicatorSec : clientXToTime(e.clientX);
+                      if (files.length > 0 && onUploadOverlayTrackVideos) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDropOverlayTrackId(null);
+                        setDropIndicatorSec(null);
+                        onUploadOverlayTrackVideos(track.id, files, finalSec);
+                        setFocusedOverlayTrackId(track.id);
+                        return;
+                      }
+                      const raw =
+                        e.dataTransfer.getData(LIBRARY_DRAG_MIME) ||
+                        e.dataTransfer.getData('text/plain');
+                      if (raw && onDropLibraryMediaToOverlayTrack) {
+                        try {
+                          const payload = JSON.parse(raw) as LibraryDragPayload;
+                          if (payload && payload.kind === 'media') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDropOverlayTrackId(null);
+                            setDropIndicatorSec(null);
+                            onLibraryDragEnd?.();
+                            onDropLibraryMediaToOverlayTrack(track.id, payload, finalSec);
+                            setFocusedOverlayTrackId(track.id);
+                          }
+                        } catch {
+                          // ignore non-JSON
+                        }
+                      }
+                    }}
+                    className={`h-9 w-full border-b border-zinc-800/50 relative transition-all ${
+                      dropOverlayTrackId === track.id
+                        ? 'bg-violet-500/15 ring-1 ring-inset ring-violet-400/70'
+                        : 'bg-[#13151c]/70'
+                    } ${!track.visible ? 'opacity-25 saturate-0' : ''}`}
+                  >
+                    {track.clips.length > 0 ? (
+                      track.clips.map((clip, idx) => {
+                        const leftPercent = (clip.startSec / totalDuration) * 100;
+                        const widthPercent = (clip.duration / totalDuration) * 100;
+                        const isSelected = isItemSelected('overlay-video', clip.id);
+
+                        return (
+                          <div
+                            key={clip.id}
+                            data-timeline-item="true"
+                            data-track="overlay-video"
+                            data-track-id={track.id}
+                            data-id={clip.id}
+                            onPointerDown={(e) =>
+                              startClipDrag(
+                                e,
+                                'overlay-video',
+                                clip.id,
+                                'move',
+                                clip.startSec,
+                                clip.duration,
+                                clip.sourceStartSec,
+                                clip.sourceDuration,
+                                track.id
+                              )
+                            }
+                            className={`absolute top-1 bottom-1 rounded border px-2.5 flex items-center justify-between overflow-hidden group cursor-grab active:cursor-grabbing transition-colors ${
+                              isSelected ? `${accent.clipSelected} z-20` : `${accent.clip} z-10`
+                            }`}
+                            style={{
+                              left: `${leftPercent}%`,
+                              width: `${Math.max(1.5, widthPercent)}%`,
+                            }}
+                            title={`${track.name} · ${clip.title} (${clip.duration.toFixed(
+                              1
+                            )}s) · Geser kiri/kanan untuk pindah posisi, tarik tepi untuk trim, tekan S untuk Split`}
+                          >
+                            {/* Left Trim Handle */}
+                            <div
+                              onPointerDown={(e) =>
+                                startClipDrag(
+                                  e,
+                                  'overlay-video',
+                                  clip.id,
+                                  'trim-left',
+                                  clip.startSec,
+                                  clip.duration,
+                                  clip.sourceStartSec,
+                                  clip.sourceDuration,
+                                  track.id
+                                )
+                              }
+                              className={`absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                                isSelected
+                                  ? 'bg-white/95'
+                                  : 'bg-transparent group-hover:bg-violet-300/80'
+                              }`}
+                              title="Tarik tepi kiri untuk trim awal video"
+                            />
+
+                            <div className="flex items-center gap-1.5 truncate text-[11px] pointer-events-none">
+                              <span className="font-mono text-[9.5px] opacity-80">
+                                {track.name.replace(' Video', '')}#{idx + 1}
+                              </span>
+                              <span className="font-medium truncate">{clip.title}</span>
+                              {Boolean(clip.rotation) && (
+                                <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-black/55 border border-cyan-400/50 text-[8px] font-bold text-cyan-200 shrink-0">
+                                  <RotateCw className="w-2 h-2 text-cyan-300" />
+                                  {clip.rotation}°
+                                </span>
+                              )}
+                              <span className="text-[10px] text-zinc-200/80 font-mono tabular-nums hidden md:inline">
+                                {clip.duration.toFixed(1)}s
+                              </span>
+                            </div>
+
+                            {onDeleteOverlayClip && (
+                              <button
+                                type="button"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteOverlayClip(track.id, clip.id);
+                                }}
+                                className="opacity-0 group-hover:opacity-100 p-0.5 mr-1 text-zinc-200 hover:text-rose-400 cursor-pointer shrink-0 z-10"
+                                title="Hapus klip footage ini"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+
+                            {/* Right Trim Handle */}
+                            <div
+                              onPointerDown={(e) =>
+                                startClipDrag(
+                                  e,
+                                  'overlay-video',
+                                  clip.id,
+                                  'trim-right',
+                                  clip.startSec,
+                                  clip.duration,
+                                  clip.sourceStartSec,
+                                  clip.sourceDuration,
+                                  track.id
+                                )
+                              }
+                              className={`absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize transition-colors ${
+                                isSelected
+                                  ? 'bg-white/95'
+                                  : 'bg-transparent group-hover:bg-violet-300/80'
+                              }`}
+                              title="Tarik tepi kanan untuk trim akhir video"
+                            />
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="h-full flex items-center px-3">
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerOverlayTrackUpload(track.id);
+                          }}
+                          className="text-[10.5px] text-zinc-400 hover:text-violet-300 flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3 h-3 text-violet-400" />
+                          <span>
+                            Klik + atau seret footage video ke {track.name} (
+                            {track.displayMode === 'split-top-bottom'
+                              ? 'Split Atas-Bawah'
+                              : track.displayMode === 'pip'
+                              ? 'Picture-in-Picture'
+                              : 'Overlay Menimpa V1'}
+                            )
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
               {/* TRACK 4: V1 VIDEO (Selectable + Split + Left/Right Trim Handles) */}
               <div

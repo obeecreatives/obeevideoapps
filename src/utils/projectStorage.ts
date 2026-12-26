@@ -6,6 +6,7 @@ import {
   ExplainerProject,
   LayoutSettings,
   NarratorTrack,
+  OverlayVideoTrack,
   PreviewQuality,
   ProjectThemePreset,
   SampleProject,
@@ -44,6 +45,7 @@ export interface PersistedProjectData {
   filterSettings: VideoFilterSettings;
   projectTheme?: ProjectThemePreset;
   videoClips: VideoClip[];
+  overlayVideoTracks?: OverlayVideoTrack[];
   captions: CaptionItem[];
   brolls: BrollItem[];
   scripts: ScriptItem[];
@@ -302,10 +304,19 @@ function sanitizeProjectData(data: PersistedProjectData): PersistedProjectData {
     url: b.url && b.url.startsWith('blob:') ? '' : b.url,
   }));
 
+  const sanitizedOverlayTracks: OverlayVideoTrack[] = (data.overlayVideoTracks || []).map((track) => ({
+    ...track,
+    clips: (track.clips || []).map((clip) => ({
+      ...clip,
+      sourceUrl: clip.sourceUrl && clip.sourceUrl.startsWith('blob:') ? '' : clip.sourceUrl,
+    })),
+  }));
+
   return {
     ...data,
     currentProject: sanitizedProject,
     videoClips: sanitizedClips,
+    overlayVideoTracks: sanitizedOverlayTracks,
     brolls: sanitizedBrolls,
     bgmTrack: sanitizedBgm,
     narratorTrack: sanitizedNarrator,
@@ -651,6 +662,11 @@ export function collectProjectMediaIds(data: PersistedProjectData | undefined | 
   if (!data) return ids;
   (data.videoClips || []).forEach((c) => {
     if (c.mediaId) ids.add(c.mediaId);
+  });
+  (data.overlayVideoTracks || []).forEach((track) => {
+    (track.clips || []).forEach((c) => {
+      if (c.mediaId) ids.add(c.mediaId);
+    });
   });
   (data.brolls || []).forEach((b) => {
     if (b.mediaId) ids.add(b.mediaId);

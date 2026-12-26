@@ -25,6 +25,7 @@ import {
   CaptionItem,
   ExplainerProject,
   NarratorTrack,
+  OverlayVideoTrack,
   PreviewQuality,
   ProjectThemePreset,
   ScriptItem,
@@ -78,6 +79,7 @@ interface ExportModalProps {
   filterSettings: VideoFilterSettings;
   projectTheme?: ProjectThemePreset;
   videoClips?: VideoClip[];
+  overlayVideoTracks?: OverlayVideoTrack[];
   brolls?: BrollItem[];
   captions?: CaptionItem[];
   scripts?: ScriptItem[];
@@ -233,6 +235,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   filterSettings,
   projectTheme = 'viral-retention',
   videoClips = [],
+  overlayVideoTracks = [],
   brolls = [],
   captions = [],
   scripts = [],
@@ -257,12 +260,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       computeEffectiveTimelineDuration({
         duration,
         videoClips,
+        overlayVideoTracks,
         narratorTrack,
         explainerProject,
         captions,
         brolls,
       }),
-    [duration, videoClips, narratorTrack, explainerProject, captions, brolls]
+    [duration, videoClips, overlayVideoTracks, narratorTrack, explainerProject, captions, brolls]
   );
 
   const sfxCues = useMemo(() => {
@@ -897,9 +901,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         return false;
       };
 
-      // Attach audio from original video footage (skip if solo AI Explainer or all V1 clips muted)
-      if (!isSoloExplainerWithAudio && !allV1Muted) {
+      // Attach audio from original video footage & unmuted V2+ overlay tracks (skip if solo AI Explainer)
+      const hasUnmutedOverlayAudio = overlayVideoTracks.some(
+        (tr) => tr.visible && !tr.muted && (tr.clips || []).some((c) => !c.muted && (c.volume ?? 1) > 0)
+      );
+      if (!isSoloExplainerWithAudio && (!allV1Muted || hasUnmutedOverlayAudio)) {
         for (const vidEl of videoElements) {
+          if (allV1Muted && vidEl === masterVideo) continue;
           const hasSrc = Boolean(vidEl.getAttribute('src')?.trim() || vidEl.currentSrc);
           if (!hasSrc) continue;
           const attached = await attachVideoAudio(vidEl);

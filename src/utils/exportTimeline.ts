@@ -3,6 +3,7 @@ import {
   CaptionItem,
   ExplainerProject,
   NarratorTrack,
+  OverlayVideoTrack,
   VideoClip,
 } from '../types/editor';
 import {
@@ -13,6 +14,7 @@ import {
 export interface EffectiveDurationInput {
   duration: number;
   videoClips?: VideoClip[];
+  overlayVideoTracks?: OverlayVideoTrack[];
   narratorTrack?: NarratorTrack | null;
   explainerProject?: ExplainerProject | null;
   captions?: CaptionItem[];
@@ -27,6 +29,7 @@ export interface EffectiveDurationInput {
 export function computeEffectiveTimelineDuration({
   duration,
   videoClips = [],
+  overlayVideoTracks = [],
   narratorTrack = null,
   explainerProject = null,
   captions = [],
@@ -38,6 +41,14 @@ export function computeEffectiveTimelineDuration({
   for (const clip of videoClips) {
     const end = (Number(clip.startSec) || 0) + Math.max(0, Number(clip.duration) || 0);
     if (end > videoEnd) videoEnd = end;
+  }
+
+  let overlayVideoEnd = 0;
+  for (const track of overlayVideoTracks) {
+    for (const clip of track.clips || []) {
+      const end = (Number(clip.startSec) || 0) + Math.max(0, Number(clip.duration) || 0);
+      if (end > overlayVideoEnd) overlayVideoEnd = end;
+    }
   }
 
   let narratorEndWithPad = 0;
@@ -75,6 +86,7 @@ export function computeEffectiveTimelineDuration({
     1,
     baseDur,
     videoEnd,
+    overlayVideoEnd,
     narratorEndWithPad,
     explainerEnd,
     captionEnd,

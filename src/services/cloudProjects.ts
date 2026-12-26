@@ -147,6 +147,19 @@ export function prepareCloudPayload(data: PersistedProjectData): {
     };
   });
 
+  const overlayVideoTracks = (data.overlayVideoTracks || []).slice(0, 8).map((track) => ({
+    ...track,
+    clips: (track.clips || []).slice(0, 200).map((clip) => {
+      if (clip.mediaId || clip.sourceUrl?.startsWith('blob:')) {
+        hasLocalMedia = true;
+      }
+      return {
+        ...clip,
+        sourceUrl: sanitizeMediaUrl(clip.sourceUrl),
+      };
+    }),
+  }));
+
   const brolls = (data.brolls || []).slice(0, 500).map((b) => {
     if (b.mediaId || b.url?.startsWith('blob:')) {
       hasLocalMedia = true;
@@ -209,6 +222,7 @@ export function prepareCloudPayload(data: PersistedProjectData): {
     filterSettings: data.filterSettings,
     projectTheme: data.projectTheme || 'viral-retention',
     videoClips,
+    overlayVideoTracks,
     captions: (data.captions || []).slice(0, 2000),
     brolls,
     scripts: (data.scripts || []).slice(0, 500),

@@ -13,6 +13,7 @@ import {
   ExplainerProject,
   BgmTrack,
   NarratorTrack,
+  OverlayVideoTrack,
   ProjectThemePreset,
 } from '../types/editor';
 import { applyCaptionTextCase } from '../constants/narratorVoices';
@@ -96,6 +97,7 @@ function applyClipPlaybackSpeed(
 interface VideoCanvasProps {
   videoUrl: string;
   videoClips?: VideoClip[];
+  overlayVideoTracks?: OverlayVideoTrack[];
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -144,6 +146,7 @@ interface VideoCanvasProps {
 export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   videoUrl,
   videoClips,
+  overlayVideoTracks = [],
   isPlaying,
   currentTime,
   duration,
@@ -247,6 +250,10 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
   const clipVideosMap = useRef<Map<string, HTMLVideoElement>>(new Map());
   // Cached muted looping video elements for uploaded custom B-Roll video clips (MP4/WebM)
   const brollVideosMap = useRef<Map<string, HTMLVideoElement>>(new Map());
+  // Cached independent video elements for upper video tracks (V2, V3, ...) keyed by clip.id
+  const overlayVideosMap = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const overlayTracksRef = useRef<OverlayVideoTrack[]>(overlayVideoTracks);
+  overlayTracksRef.current = overlayVideoTracks;
   const currentTimeRef = useRef<number>(currentTime);
   const lastEmittedTimeRef = useRef<number>(currentTime);
   const emittedPlaybackTimesRef = useRef<Set<number>>(new Set());
@@ -413,7 +420,63 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     });
   }, [clipsToUse, secondaryClip, videoUrl, isMuted, isExporting]);
 
-  // Expose active video elements to ExportModal for single & multi-clip audio capture
+  // Pre-instantiate independent video elements for upper video tracks (V2, V3, ...) keyed by clip.id
+  useEffect(() => {
+    const activeClipIds = new Set<string>();
+    const triggerDraw = () => drawFrameRef.current();
+
+    overlayVideoTracks.forEach((track) => {
+      (track.clips || []).forEach((clip) => {
+        if (!clip.sourceUrl || !clip.sourceUrl.trim()) return;
+        activeClipIds.add(clip.id);
+        const shouldMute = isExporting
+          ? Boolean(track.muted || clip.muted || !track.visible)
+          : Boolean(isMuted || track.muted || clip.muted || !track.visible);
+
+        const existing = overlayVideosMap.current.get(clip.id);
+        if (!existing) {
+          const ov = document.createElement('video');
+          if (!clip.sourceUrl.startsWith('blob:') && !clip.sourceUrl.startsWith('data:')) {
+            ov.crossOrigin = 'anonymous';
+          }
+          ov.playsInline = true;
+          ov.muted = shouldMute;
+          ov.volume = Math.max(0, Math.min(1, clip.volume ?? 1));
+          ov.preload = 'auto';
+          ov.src = clip.sourceUrl;
+          ov.className = 'w-full h-full object-cover';
+          ov.addEventListener('loadeddata', triggerDraw);
+          ov.addEventListener('seeked', triggerDraw);
+          if (offscreenVideosHostRef.current) {
+            offscreenVideosHostRef.current.appendChild(ov);
+          }
+          overlayVideosMap.current.set(clip.id, ov);
+        } else {
+          if (existing.getAttribute('src') !== clip.sourceUrl) {
+            existing.src = clip.sourceUrl;
+            existing.load();
+          }
+          existing.muted = shouldMute;
+          existing.volume = Math.max(0, Math.min(1, clip.volume ?? 1));
+          if (!existing.isConnected && offscreenVideosHostRef.current) {
+            offscreenVideosHostRef.current.appendChild(existing);
+          }
+        }
+      });
+    });
+
+    overlayVideosMap.current.forEach((ov, clipId) => {
+      if (!activeClipIds.has(clipId)) {
+        ov.pause();
+        ov.removeAttribute('src');
+        ov.load();
+        ov.remove();
+        overlayVideosMap.current.delete(clipId);
+      }
+    });
+  }, [overlayVideoTracks, isMuted, isExporting]);
+
+  // Expose active video elements (V1 + unmuted V2+ overlay clips) to ExportModal for audio capture
   useEffect(() => {
     if (!getExportVideoElementsRef) return;
     getExportVideoElementsRef.current = () => {
@@ -433,12 +496,23 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           seen.add(v);
         }
       });
+      overlayTracksRef.current.forEach((track) => {
+        if (!track.visible || track.muted) return;
+        (track.clips || []).forEach((clip) => {
+          if (clip.muted) return;
+          const ov = overlayVideosMap.current.get(clip.id);
+          if (ov && !seen.has(ov)) {
+            elements.push(ov);
+            seen.add(ov);
+          }
+        });
+      });
       return elements;
     };
     return () => {
       getExportVideoElementsRef.current = null;
     };
-  }, [getExportVideoElementsRef, clipsToUse, videoUrl, videoRef]);
+  }, [getExportVideoElementsRef, clipsToUse, overlayVideoTracks, videoUrl, videoRef]);
 
   // Helper to get the video element for a specific clip (always reuse videoRef for primary URL!)
   const getVideoForClip = useCallback(
@@ -564,7 +638,100 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         }
       }
     });
+
+    overlayVideosMap.current.forEach((ov) => {
+      ov.preload = 'auto';
+      if (ov.readyState === 0 && ov.src) {
+        try {
+          ov.load();
+        } catch {
+          // ignore
+        }
+      }
+    });
   }, [isExporting, videoUrl]);
+
+  // Sync V2+ overlay video track clips with timeline playhead & play/pause state (with 1.0s lookahead pre-roll)
+  const syncOverlayVideos = useCallback((t: number, playing: boolean) => {
+    const activeIds = new Set<string>();
+    const preRollIds = new Set<string>();
+
+    for (const track of overlayTracksRef.current) {
+      if (!track.visible) continue;
+      for (const clip of track.clips || []) {
+        if (!clip.sourceUrl) continue;
+        const ov = overlayVideosMap.current.get(clip.id);
+        if (!ov) continue;
+
+        const clipEnd = clip.startSec + clip.duration;
+        const isInWindow = t >= clip.startSec && t < clipEnd;
+        const isPreRoll = !isInWindow && t >= clip.startSec - 1.0 && t < clip.startSec;
+
+        if (isInWindow) {
+          activeIds.add(clip.id);
+          const localTime = Math.max(0, t - clip.startSec);
+          applyClipPlaybackSpeed(ov, clip, localTime);
+          const rawTarget = timelineToClipSourceTime(clip, t);
+          const hasDur = Number.isFinite(ov.duration) && ov.duration > 0.1;
+          const targetT = hasDur ? ((rawTarget % ov.duration) + ov.duration) % ov.duration : Math.max(0, rawTarget);
+
+          if (playing) {
+            const nearLoopSeam =
+              hasDur &&
+              ((ov.currentTime > ov.duration - 0.25 && targetT < 0.25) ||
+                (targetT > ov.duration - 0.25 && ov.currentTime < 0.25));
+            if (
+              !nearLoopSeam &&
+              ov.readyState >= 1 &&
+              Math.abs(ov.currentTime - targetT) > 0.35 &&
+              !ov.seeking
+            ) {
+              try {
+                ov.currentTime = targetT;
+              } catch {
+                // ignore
+              }
+            }
+            if (ov.paused) {
+              ov.play().catch(() => {});
+            }
+          } else {
+            if (!ov.paused) ov.pause();
+            if (ov.readyState >= 1 && Math.abs(ov.currentTime - targetT) > 0.06 && !ov.seeking) {
+              try {
+                ov.currentTime = targetT;
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } else if (isPreRoll) {
+          preRollIds.add(clip.id);
+          if (!ov.paused) ov.pause();
+          const startTarget = Math.max(0, clip.sourceStartSec || 0);
+          if (ov.readyState === 0 && ov.src) {
+            try {
+              ov.load();
+            } catch {
+              // ignore
+            }
+          } else if (ov.readyState >= 1 && Math.abs(ov.currentTime - startTarget) > 0.08 && !ov.seeking) {
+            try {
+              ov.currentTime = startTarget;
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    }
+
+    overlayVideosMap.current.forEach((ov, clipId) => {
+      if (!activeIds.has(clipId) && !preRollIds.has(clipId)) {
+        if (!ov.paused) ov.pause();
+      }
+    });
+  }, []);
 
   // Sync custom Video B-Roll elements with current timeline time & play state (with 1.0s lookahead pre-roll + seamless loop!)
   const syncBrollVideos = useCallback((t: number, playing: boolean) => {
@@ -894,6 +1061,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
 
       syncBrollVideos(currentTimeRef.current, true);
+      syncOverlayVideos(currentTimeRef.current, true);
     } else {
       triggeredSfxKeysRef.current.clear();
       lastSfxTimeRef.current = currentTimeRef.current;
@@ -904,6 +1072,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         if (!v.paused) v.pause();
       });
       syncBrollVideos(currentTimeRef.current, false);
+      syncOverlayVideos(currentTimeRef.current, false);
     }
   }, [
     isPlaying,
@@ -917,6 +1086,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     getVideoForClip,
     getSecondaryVideo,
     syncBrollVideos,
+    syncOverlayVideos,
     wakeUpVideoElement,
     videoRef,
     audioRef,
@@ -1019,8 +1189,9 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       }
     }
 
-    // Keep header B-Roll label & custom Video B-Roll elements in sync on explicit seek/pause
+    // Keep header B-Roll label, custom Video B-Roll & V2+ overlay video clips in sync on explicit seek/pause
     syncBrollVideos(currentTime, isPlaying);
+    syncOverlayVideos(currentTime, isPlaying);
     const brollResolved = resolveActiveBrollAtTime(
       brollsRef.current,
       currentTime,
@@ -1045,6 +1216,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     getVideoForClip,
     getSecondaryVideo,
     syncBrollVideos,
+    syncOverlayVideos,
     audioRef,
   ]);
 
@@ -1274,9 +1446,35 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
     const activeClipRotation: 0 | 90 | 180 | 270 = activeClipNow.rotation || 0;
 
+    // Resolve active upper video track clips (V2, V3, ...) at currTime
+    const activeOverlayEntries: Array<{
+      track: OverlayVideoTrack;
+      clip: VideoClip;
+      videoEl: HTMLVideoElement | null;
+    }> = [];
+    for (const track of overlayVideoTracks) {
+      if (!track.visible) continue;
+      const clipNow = (track.clips || []).find(
+        (c) => currTime >= c.startSec && currTime < c.startSec + c.duration
+      );
+      if (clipNow) {
+        activeOverlayEntries.push({
+          track,
+          clip: clipNow,
+          videoEl: overlayVideosMap.current.get(clipNow.id) || null,
+        });
+      }
+    }
+    const activeSplitOverlayEntry =
+      [...activeOverlayEntries]
+        .reverse()
+        .find((entry) => entry.track.displayMode === 'split-top-bottom') || null;
+    const hasAnyActiveOverlayVideo = activeOverlayEntries.length > 0;
+
     const useDirectHardwareLayer =
       !isExporting &&
       !isExplainerActive &&
+      !hasAnyActiveOverlayVideo &&
       layoutSettings.type === 'solo' &&
       Boolean(videoUrl) &&
       primaryVideo === videoRef.current &&
@@ -1421,9 +1619,48 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
       );
     };
 
-    // RENDER TEMPLATE LAYOUTS (skipped cleanly when user toggles V1 Video eye icon OFF)
-    if (isVideoTrackHidden) {
-      // Leave clean dark backdrop so visible B-Roll / Teks tracks can be inspected or exported isolated
+    // RENDER TEMPLATE LAYOUTS (or V2+ Multi-Track Split Atas-Bawah when active)
+    if (activeSplitOverlayEntry && !isExplainerActive) {
+      // Multi-Track Split Atas-Bawah: upper track (V2+) on TOP, base track (V1) on BOTTOM (or swapped)
+      const splitRatio = Math.max(0.25, Math.min(0.75, activeSplitOverlayEntry.track.splitRatio || 0.5));
+      const splitY = Math.round(height * splitRatio);
+      const isSwapped = Boolean(activeSplitOverlayEntry.track.swapSplit);
+      const upperVid = activeSplitOverlayEntry.videoEl;
+      const upperRot: 0 | 90 | 180 | 270 = activeSplitOverlayEntry.clip.rotation || 0;
+
+      const drawBaseV1InRect = (dx: number, dy: number, dw: number, dh: number) => {
+        if (!isVideoTrackHidden) {
+          drawVideoCover(ctx, primaryVideo, dx, dy, dw, dh, 0, activeClipRotation);
+        }
+      };
+      const drawUpperInRect = (dx: number, dy: number, dw: number, dh: number) => {
+        const op = Math.max(0.1, Math.min(1, activeSplitOverlayEntry.track.opacity ?? 1));
+        ctx.save();
+        ctx.globalAlpha = op;
+        drawVideoCover(ctx, upperVid, dx, dy, dw, dh, 0, upperRot);
+        ctx.restore();
+      };
+
+      if (!isSwapped) {
+        drawUpperInRect(0, 0, width, splitY);
+        drawBaseV1InRect(0, splitY, width, height - splitY);
+      } else {
+        drawBaseV1InRect(0, 0, width, splitY);
+        drawUpperInRect(0, splitY, width, height - splitY);
+      }
+
+      if (activeSplitOverlayEntry.track.showDivider !== false) {
+        ctx.save();
+        ctx.strokeStyle = layoutSettings.dividerColor || '#22d3ee';
+        ctx.lineWidth = Math.max(2, Math.round(width * 0.004));
+        ctx.beginPath();
+        ctx.moveTo(0, splitY);
+        ctx.lineTo(width, splitY);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (isVideoTrackHidden) {
+      // Leave clean dark backdrop so visible B-Roll / Teks / V2+ tracks can be inspected or exported isolated
     } else if (layoutSettings.type === 'split-vertical') {
       const splitRatio = layoutSettings.splitRatio || 0.5;
       const splitY = Math.round(height * splitRatio);
@@ -1641,6 +1878,72 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     // V1 Entrance Transition Visual Accent Overlay (Flash, Whip Streaks, Zoom Speed-Lines, Glitch RGB)
     if (!isVideoTrackHidden && v1Transition.active) {
       drawTransitionOverlay(ctx, activeClipNow.transitionIn, v1LocalTime, v1TransDur, width, height);
+    }
+
+    // LAYER 1.5: UPPER VIDEO TRACKS (V2, V3, ...) in Overlay / PiP modes (stacked above V1 / Split)
+    if (activeOverlayEntries.length > 0) {
+      for (const entry of activeOverlayEntries) {
+        if (entry === activeSplitOverlayEntry && !isExplainerActive) {
+          continue; // Already composited in Split Atas-Bawah layout
+        }
+        const { track, clip: ovClip, videoEl: ovVid } = entry;
+        if (!ovVid) continue;
+        const ovRot: 0 | 90 | 180 | 270 = ovClip.rotation || 0;
+        const ovAlpha = Math.max(0.1, Math.min(1, track.opacity ?? 1));
+
+        ctx.save();
+        ctx.globalAlpha = ovAlpha;
+        ctx.filter = 'none';
+
+        if (track.displayMode === 'pip') {
+          const pipScale = Math.max(0.2, Math.min(0.68, track.pipScale ?? 0.36));
+          const pipW = Math.round(width * pipScale);
+          const pipH = Math.round(pipW * (aspectRatio === '9:16' ? 1.35 : 0.65));
+          const margin = Math.round(width * 0.045);
+          const pos = track.pipPosition || 'top-right';
+
+          let pipX = width - pipW - margin;
+          let pipY = margin + Math.round(height * 0.04);
+          if (pos === 'top-left') {
+            pipX = margin;
+            pipY = margin + Math.round(height * 0.04);
+          } else if (pos === 'bottom-left') {
+            pipX = margin;
+            pipY = height - pipH - margin - Math.round(height * 0.06);
+          } else if (pos === 'bottom-right') {
+            pipX = width - pipW - margin;
+            pipY = height - pipH - margin - Math.round(height * 0.06);
+          } else if (pos === 'center') {
+            pipX = Math.round((width - pipW) / 2);
+            pipY = Math.round((height - pipH) / 2);
+          }
+
+          ctx.save();
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+          ctx.shadowBlur = 18;
+          ctx.shadowOffsetY = 6;
+          ctx.fillStyle = '#000000';
+          ctx.beginPath();
+          ctx.roundRect(pipX, pipY, pipW, pipH, 12);
+          ctx.fill();
+          ctx.restore();
+
+          drawVideoCover(ctx, ovVid, pipX, pipY, pipW, pipH, 12, ovRot);
+
+          ctx.save();
+          ctx.strokeStyle = 'rgba(167, 139, 250, 0.9)';
+          ctx.lineWidth = Math.max(2, Math.round(width * 0.003));
+          ctx.beginPath();
+          ctx.roundRect(pipX, pipY, pipW, pipH, 12);
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          // Full Overlay mode (or fallback when Split track overlaps Explainer)
+          drawVideoCover(ctx, ovVid, 0, 0, width, height, 0, ovRot);
+        }
+
+        ctx.restore();
+      }
     }
 
     // LAYER 2: B-ROLL OVERLAYS (with seamless loop + gentle Ken Burns slow zoom on static/held frames)
@@ -2175,6 +2478,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     brandWatermark,
     previewQuality,
     videoUrl,
+    overlayVideoTracks,
     isExplainerActive,
     explainerProject,
     getCanvasDimensions,
@@ -2507,6 +2811,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
 
       currentTimeRef.current = nextTime;
       syncBrollVideos(nextTime, true);
+      syncOverlayVideos(nextTime, true);
 
       // Paint synchronized video/overlay frame (cap animated draft B-Roll overlay to ~33fps so hardware video never stalls)
       const isAnimatedBrollNow = brollsRef.current.some(
@@ -2515,8 +2820,14 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           nextTime >= b.startSec &&
           nextTime <= b.startSec + b.duration
       );
+      const hasOverlayVideoNow = overlayTracksRef.current.some(
+        (tr) =>
+          tr.visible &&
+          (tr.clips || []).some((c) => nextTime >= c.startSec && nextTime < c.startSec + c.duration)
+      );
       if (
         isExporting ||
+        hasOverlayVideoNow ||
         !isAnimatedBrollNow ||
         draftBrollIntervalMs === 0 ||
         now - lastBrollDrawAt >= draftBrollIntervalMs
@@ -2551,6 +2862,11 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
           t >= b.startSec - 0.15 &&
           t <= b.startSec + b.duration + 0.15
       );
+      const hasActiveOverlayVideoNow = overlayTracksRef.current.some(
+        (tr) =>
+          tr.visible &&
+          (tr.clips || []).some((c) => t >= c.startSec - 0.15 && t <= c.startSec + c.duration + 0.15)
+      );
       const { clip: clipNow } = findClipAtTime(t);
       const hasActiveV1Transition = Boolean(
         clipNow.transitionIn &&
@@ -2566,6 +2882,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
         !isExporting &&
         !isExplainerActive &&
         !hasAnimatedBrollNow &&
+        !hasActiveOverlayVideoNow &&
         !hasActiveV1Transition &&
         !hasActiveV1CameraMotion &&
         now >= Math.max(forceRafUntil, forceRafUntilRef.current)
@@ -2713,6 +3030,7 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     findClipAtTime,
     getVideoForClip,
     syncBrollVideos,
+    syncOverlayVideos,
     wakeUpVideoElement,
     recordEmittedPlaybackTime,
     audioRef,
@@ -3024,10 +3342,15 @@ export const VideoCanvas: React.FC<VideoCanvasProps> = ({
     ? isExplainerActive && layoutSettings.type === 'solo' && Boolean(explainerProject?.audioUrl)
     : isMuted || (isExplainerActive && Boolean(explainerProject?.audioUrl));
 
-  // Hardware Direct Video Preview is active whenever solo primary video is previewing unrotated (never during Export/Split/PIP/Explainer/Rotation)
+  const hasVisibleOverlayClips = overlayVideoTracks.some(
+    (tr) => tr.visible && (tr.clips || []).length > 0
+  );
+
+  // Hardware Direct Video Preview is active whenever solo primary video is previewing unrotated (never during Export/Split/PIP/Explainer/Rotation/Multi-Track Video)
   const isDirectHardwarePreview =
     !isExporting &&
     !isExplainerActive &&
+    !hasVisibleOverlayClips &&
     layoutSettings.type === 'solo' &&
     Boolean(videoUrl) &&
     (!activeClip || (activeClip.sourceUrl === videoUrl && (activeClip.rotation || 0) === 0));
