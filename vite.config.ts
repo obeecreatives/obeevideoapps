@@ -20,6 +20,7 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
+          lang: 'id',
           name: 'obeeMotion - AI Video & Motion B-Roll Studio',
           short_name: 'obeeMotion',
           description:

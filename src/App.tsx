@@ -32,6 +32,8 @@ import {
   buildMarketeamProjectTitle,
   inferAspectRatioFromMarketeam,
   buildMarketeamTimelineClips,
+  alignMarketeamScriptsToDuration,
+  getMarketeamPayloadKey,
   deriveBrandWatermarkHandle,
 } from './lib/marketeamBridge';
 import { SAMPLE_PROJECTS, FILTER_PRESETS, DEFAULT_LAYOUT_SETTINGS } from './constants/presets';
@@ -73,6 +75,7 @@ import {
   TrackVisibility,
 } from './types/editor';
 import {
+  NARRATOR_PERSONAS,
   alignCaptionsToNarratorDuration,
   buildCleanNarrationFromCaptions,
   cleanCaptionForSpeech,
@@ -138,7 +141,16 @@ import {
   saveCloudProject,
   upsertUserProfile,
 } from './services/cloudProjects';
-import { FolderOpen, Sparkles, Layers } from 'lucide-react';
+import {
+  FolderOpen,
+  Sparkles,
+  Layers,
+  Loader2,
+  AlertCircle,
+  RotateCcw,
+  CheckCircle2,
+  X,
+} from 'lucide-react';
 
 export default function App() {
   // Active Project & Media State
@@ -216,9 +228,95 @@ export default function App() {
   const [audioDucking, setAudioDucking] = useState<boolean>(false);
   const [bgmTrack, setBgmTrack] = useState<BgmTrack | null>(null);
   const [narratorTrack, setNarratorTrack] = useState<NarratorTrack | null>(null);
-  const [narratorVoiceId, setNarratorVoiceId] = useState<NarratorVoiceId>('nadia');
+  const [narratorVoiceId, setNarratorVoiceIdState] = useState<NarratorVoiceId>(() => {
+    try {
+      const saved = localStorage.getItem('obeemotion_narrator_voice_id');
+      if (saved && NARRATOR_PERSONAS.some((p) => p.id === saved)) {
+        return saved as NarratorVoiceId;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'nadia';
+  });
+  const setNarratorVoiceId = useCallback((voiceId: NarratorVoiceId) => {
+    setNarratorVoiceIdState(voiceId);
+    try {
+      localStorage.setItem('obeemotion_narrator_voice_id', voiceId);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [marketeamAutoVoEnabled, setMarketeamAutoVoEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('obeemotion_marketeam_auto_vo');
+      if (saved === 'false') return false;
+      if (saved === 'true') return true;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
+  const handleToggleMarketeamAutoVo = useCallback((enabled: boolean) => {
+    setMarketeamAutoVoEnabled(enabled);
+    try {
+      localStorage.setItem('obeemotion_marketeam_auto_vo', enabled ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [isGeneratingNarrator, setIsGeneratingNarrator] = useState<boolean>(false);
   const [narratorError, setNarratorError] = useState<string | null>(null);
+  const [marketeamAutoVoState, setMarketeamAutoVoState] = useState<{
+    status: 'idle' | 'generating' | 'error' | 'fallback';
+    targetProjectId: string | null;
+    targetLocalProjectId: string | null;
+    voiceId?: NarratorVoiceId;
+    voiceName?: string;
+    message?: string;
+    retryPayload?: {
+      targetProjectId: string;
+      targetLocalProjectId: string;
+      scriptText: string;
+      captions: CaptionItem[];
+      scripts: ScriptItem[];
+      voiceId: NarratorVoiceId;
+      title: string;
+    };
+  }>({
+    status: 'idle',
+    targetProjectId: null,
+    targetLocalProjectId: null,
+  });
+  const marketeamAutoVoAbortRef = useRef<AbortController | null>(null);
+  const marketeamAutoVoActiveJobRef = useRef<{
+    projectId: string;
+    localProjectId: string;
+    packageKey?: string;
+  } | null>(null);
+  const lastMarketeamAutoVoKeyRef = useRef<{
+    packageKey: string;
+    projectId: string;
+    localProjectId: string;
+  } | null>(null);
+  const isCreatingMarketeamProjectRef = useRef<boolean>(false);
+  const fallbackNoticeTimerRef = useRef<number | null>(null);
+
+  // Live refs so background non-blocking async tasks (auto-VO) never read stale closures
+  const currentProjectIdRef = useRef<string>(currentProject.id);
+  currentProjectIdRef.current = currentProject.id;
+  const narratorTrackRef = useRef<NarratorTrack | null>(narratorTrack);
+  narratorTrackRef.current = narratorTrack;
+  const videoUrlRef = useRef<string>(videoUrl);
+  videoUrlRef.current = videoUrl;
+  const videoClipsRef = useRef<VideoClip[]>(videoClips);
+  videoClipsRef.current = videoClips;
+  const captionsRef = useRef<CaptionItem[]>(captions);
+  captionsRef.current = captions;
+  const scriptsRef = useRef<ScriptItem[]>(scripts);
+  scriptsRef.current = scripts;
+  const durationRef = useRef<number>(duration);
+  durationRef.current = duration;
   const [trackVisibility, setTrackVisibility] = useState<TrackVisibility>({
     script: true,
     caption: true,
@@ -683,6 +781,16 @@ export default function App() {
 
   // Switch Project
   const handleSelectProject = (project: SampleProject) => {
+    if (marketeamAutoVoAbortRef.current) {
+      marketeamAutoVoAbortRef.current.abort();
+      marketeamAutoVoAbortRef.current = null;
+      marketeamAutoVoActiveJobRef.current = null;
+      setMarketeamAutoVoState({
+        status: 'idle',
+        targetProjectId: null,
+        targetLocalProjectId: null,
+      });
+    }
     setExplainerProject(null);
     setCurrentProject(project);
     setVideoUrl(project.videoUrl);
@@ -851,7 +959,10 @@ export default function App() {
       setZoomKeyframes([]);
 
       const nextProject: SampleProject = {
-        id: `custom-multi-${Date.now()}`,
+        id:
+          !options?.freshProject && currentProject.id.startsWith('proj-mt-')
+            ? currentProject.id
+            : `custom-multi-${Date.now()}`,
         title: projectTitle,
         category: 'Proyek Lokal',
         aspectRatio: nextRatio,
@@ -2298,6 +2409,8 @@ export default function App() {
           text: scriptText,
           voiceId: options.voiceId,
           styleHint: persona.styleHint,
+          enableRetry: true,
+          enableEdgeFallback: true,
         });
 
         if (!res.ok || !res.audioUrl || !res.blob) {
@@ -2307,9 +2420,10 @@ export default function App() {
           return;
         }
 
+        const actualPersona = res.voiceId ? getNarratorPersona(res.voiceId) : persona;
         const audioDur = Number(Math.max(0.5, res.durationSec || 3).toFixed(2));
         const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}.${persona.audioExtension}`);
+        await saveMediaBlob(mediaId, res.blob, `narator-${actualPersona.id}.${actualPersona.audioExtension}`);
 
         // Revoke old object URL safely
         if (narratorTrack?.url && narratorTrack.url.startsWith('blob:')) {
@@ -2324,10 +2438,10 @@ export default function App() {
           id: `narrator-track-${Date.now()}`,
           mediaId,
           url: res.audioUrl,
-          title: `Narator AI (${persona.shortName})`,
-          voiceId: persona.id,
-          voiceLabel: persona.label,
-          provider: res.provider || persona.provider,
+          title: `Narator AI (${actualPersona.shortName})`,
+          voiceId: actualPersona.id,
+          voiceLabel: actualPersona.label,
+          provider: res.provider || actualPersona.provider,
           startSec: 0,
           duration: audioDur,
           volume: narratorTrack?.volume ?? 1.0,
@@ -2337,31 +2451,43 @@ export default function App() {
         };
         setNarratorTrack(nextTrack);
 
-        const requiredDur = Number((audioDur + 0.5).toFixed(2));
+        const requiredDur = Number(Math.max(1, audioDur + 0.5).toFixed(2));
+        const hasActiveMainVideo =
+          Boolean(videoUrlRef.current?.trim()) ||
+          videoClipsRef.current.some((c) => Boolean(c.sourceUrl?.trim()));
         if (options.alignTiming && dedupedCaptions.length > 0) {
           commitTimelineHistory();
           const alignedCaptions = alignCaptionsToNarratorDuration(dedupedCaptions, audioDur, 0);
           setCaptions(alignedCaptions);
-        } else if (dedupedCaptions.length < captions.length) {
-          commitTimelineHistory();
-          setCaptions(dedupedCaptions);
-        }
-        if (requiredDur > duration) {
-          setDuration(requiredDur);
+          if (!hasActiveMainVideo) {
+            setDuration(requiredDur);
+          } else if (requiredDur > duration) {
+            setDuration(requiredDur);
+          }
+        } else {
+          if (dedupedCaptions.length < captions.length) {
+            commitTimelineHistory();
+            setCaptions(dedupedCaptions);
+          }
+          if (requiredDur > duration) {
+            setDuration(requiredDur);
+          }
         }
 
         setCurrentTime(0);
         setStatusMessage(
-          options.alignTiming
-            ? `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap & timing ${dedupedCaptions.length} caption otomatis diselaraskan!`
-            : `Suara narator ${persona.shortName} (${audioDur.toFixed(1)}d) siap diputar & di-export!`
+          res.usedFallback && res.fallbackNotice
+            ? `${res.fallbackNotice} (${audioDur.toFixed(1)}d)`
+            : options.alignTiming
+            ? `Suara narator ${actualPersona.shortName} (${audioDur.toFixed(1)}d) siap & timing ${dedupedCaptions.length} caption otomatis diselaraskan!`
+            : `Suara narator ${actualPersona.shortName} (${audioDur.toFixed(1)}d) siap diputar & di-export!`
         );
-        setTimeout(() => setStatusMessage(''), 4200);
+        setTimeout(() => setStatusMessage(''), res.usedFallback ? 6500 : 4200);
       } finally {
         setIsGeneratingNarrator(false);
       }
     },
-    [captions, duration, isGeneratingNarrator, narratorTrack, commitTimelineHistory]
+    [captions, duration, isGeneratingNarrator, narratorTrack, commitTimelineHistory, setNarratorVoiceId]
   );
 
   const handleGenerateSingleCaptionNarrator = useCallback(
@@ -2387,6 +2513,8 @@ export default function App() {
           text: cleaned,
           voiceId: options.voiceId,
           styleHint: persona.styleHint,
+          enableRetry: true,
+          enableEdgeFallback: true,
         });
 
         if (!res.ok || !res.audioUrl || !res.blob) {
@@ -2396,9 +2524,10 @@ export default function App() {
           return;
         }
 
+        const actualPersona = res.voiceId ? getNarratorPersona(res.voiceId) : persona;
         const audioDur = Number(Math.max(0.4, res.durationSec || 2).toFixed(2));
         const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await saveMediaBlob(mediaId, res.blob, `narator-${persona.id}-single.${persona.audioExtension}`);
+        await saveMediaBlob(mediaId, res.blob, `narator-${actualPersona.id}-single.${actualPersona.audioExtension}`);
 
         if (narratorTrack?.url && narratorTrack.url.startsWith('blob:')) {
           try {
@@ -2413,10 +2542,10 @@ export default function App() {
           id: `narrator-track-${Date.now()}`,
           mediaId,
           url: res.audioUrl,
-          title: `Narator ${persona.shortName} (1 Blok)`,
-          voiceId: persona.id,
-          voiceLabel: persona.label,
-          provider: res.provider || persona.provider,
+          title: `Narator ${actualPersona.shortName} (1 Blok)`,
+          voiceId: actualPersona.id,
+          voiceLabel: actualPersona.label,
+          provider: res.provider || actualPersona.provider,
           startSec: startAt,
           duration: audioDur,
           volume: narratorTrack?.volume ?? 1.0,
@@ -2431,14 +2560,16 @@ export default function App() {
         }
         setCurrentTime(startAt);
         setStatusMessage(
-          `Suara blok terpilih oleh ${persona.shortName} (${audioDur.toFixed(1)}d) siap di ${startAt.toFixed(1)}d!`
+          res.usedFallback && res.fallbackNotice
+            ? `${res.fallbackNotice} (${audioDur.toFixed(1)}d)`
+            : `Suara blok terpilih oleh ${actualPersona.shortName} (${audioDur.toFixed(1)}d) siap di ${startAt.toFixed(1)}d!`
         );
-        setTimeout(() => setStatusMessage(''), 3800);
+        setTimeout(() => setStatusMessage(''), res.usedFallback ? 6000 : 3800);
       } finally {
         setIsGeneratingNarrator(false);
       }
     },
-    [duration, isGeneratingNarrator, narratorTrack]
+    [duration, isGeneratingNarrator, narratorTrack, setNarratorVoiceId]
   );
 
   const handleUpdateNarratorTrack = useCallback((updates: Partial<NarratorTrack>) => {
@@ -4385,129 +4516,541 @@ export default function App() {
     ]
   );
 
+  // Cancel any in-flight MARKETEAM background auto-VO safely
+  const cancelMarketeamAutoVo = useCallback((reason: 'user' | 'switch' = 'user') => {
+    if (fallbackNoticeTimerRef.current) {
+      window.clearTimeout(fallbackNoticeTimerRef.current);
+      fallbackNoticeTimerRef.current = null;
+    }
+    if (marketeamAutoVoAbortRef.current) {
+      marketeamAutoVoAbortRef.current.abort();
+      marketeamAutoVoAbortRef.current = null;
+    }
+    marketeamAutoVoActiveJobRef.current = null;
+    setMarketeamAutoVoState({
+      status: 'idle',
+      targetProjectId: null,
+      targetLocalProjectId: null,
+    });
+    if (reason === 'user') {
+      setStatusMessage('Pembuatan suara narator otomatis dibatalkan.');
+      setTimeout(() => setStatusMessage(''), 3200);
+    }
+  }, []);
+
+  // Automatically isolate & cancel auto-VO if user switches away to another project
+  useEffect(() => {
+    const activeJob = marketeamAutoVoActiveJobRef.current;
+    const stateSyncedWithRefs =
+      activeLocalProjectIdRef.current === activeLocalProjectId &&
+      currentProjectIdRef.current === currentProject.id;
+    if (
+      activeJob &&
+      stateSyncedWithRefs &&
+      (activeJob.localProjectId !== activeLocalProjectId ||
+        activeJob.projectId !== currentProject.id)
+    ) {
+      cancelMarketeamAutoVo('switch');
+      return;
+    }
+    if (
+      stateSyncedWithRefs &&
+      marketeamAutoVoState.status !== 'idle' &&
+      marketeamAutoVoState.targetLocalProjectId &&
+      marketeamAutoVoState.targetLocalProjectId !== activeLocalProjectId
+    ) {
+      setMarketeamAutoVoState({
+        status: 'idle',
+        targetProjectId: null,
+        targetLocalProjectId: null,
+      });
+    }
+  }, [activeLocalProjectId, currentProject.id, cancelMarketeamAutoVo, marketeamAutoVoState.status, marketeamAutoVoState.targetLocalProjectId]);
+
+  // Abort any background auto-VO on unmount
+  useEffect(() => {
+    return () => {
+      if (fallbackNoticeTimerRef.current) {
+        window.clearTimeout(fallbackNoticeTimerRef.current);
+      }
+      if (marketeamAutoVoAbortRef.current) {
+        marketeamAutoVoAbortRef.current.abort();
+      }
+    };
+  }, []);
+
+  // Non-blocking background auto-VO generator for newly created MARKETEAM draft projects
+  const runMarketeamAutoVoiceover = useCallback(
+    async (params: {
+      targetProjectId: string;
+      targetLocalProjectId: string;
+      scriptText: string;
+      captions: CaptionItem[];
+      scripts: ScriptItem[];
+      voiceId: NarratorVoiceId;
+      title: string;
+      packageKey?: string;
+      forceOverwrite?: boolean;
+    }) => {
+      const cleanScript = (params.scriptText || '').trim();
+      if (!cleanScript) return;
+
+      // Non-destructive guard: never automatically overwrite an existing narrator track
+      if (!params.forceOverwrite && narratorTrackRef.current?.url) {
+        return;
+      }
+
+      // Prevent duplicate concurrent auto-VO for the exact same target project
+      if (
+        marketeamAutoVoActiveJobRef.current &&
+        marketeamAutoVoActiveJobRef.current.projectId === params.targetProjectId &&
+        marketeamAutoVoActiveJobRef.current.localProjectId === params.targetLocalProjectId &&
+        !params.forceOverwrite
+      ) {
+        return;
+      }
+
+      if (fallbackNoticeTimerRef.current) {
+        window.clearTimeout(fallbackNoticeTimerRef.current);
+        fallbackNoticeTimerRef.current = null;
+      }
+      if (marketeamAutoVoAbortRef.current) {
+        marketeamAutoVoAbortRef.current.abort();
+      }
+
+      const controller = new AbortController();
+      marketeamAutoVoAbortRef.current = controller;
+      marketeamAutoVoActiveJobRef.current = {
+        projectId: params.targetProjectId,
+        localProjectId: params.targetLocalProjectId,
+        packageKey: params.packageKey,
+      };
+
+      const requestedPersona = getNarratorPersona(params.voiceId);
+      setMarketeamAutoVoState({
+        status: 'generating',
+        targetProjectId: params.targetProjectId,
+        targetLocalProjectId: params.targetLocalProjectId,
+        voiceId: requestedPersona.id,
+        voiceName: requestedPersona.shortName,
+        message: `AI sedang membuat suara narator (${requestedPersona.shortName})...`,
+      });
+
+      const res = await requestCaptionVoiceover({
+        text: cleanScript,
+        voiceId: requestedPersona.id,
+        styleHint: requestedPersona.styleHint,
+        signal: controller.signal,
+        enableRetry: true,
+        enableEdgeFallback: true,
+      });
+
+      const isStillTargetProject =
+        activeLocalProjectIdRef.current === params.targetLocalProjectId &&
+        currentProjectIdRef.current === params.targetProjectId;
+
+      if (marketeamAutoVoAbortRef.current === controller) {
+        marketeamAutoVoAbortRef.current = null;
+        marketeamAutoVoActiveJobRef.current = null;
+      }
+
+      // Abort or project switch guard: discard audio safely without touching current workspace
+      if (controller.signal.aborted || res.aborted || !isStillTargetProject) {
+        if (res.audioUrl && res.audioUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(res.audioUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      if (!res.ok || !res.audioUrl || !res.blob) {
+        const errMsg = res.error || 'Gagal membuat suara narator AI secara otomatis.';
+        setMarketeamAutoVoState({
+          status: 'error',
+          targetProjectId: params.targetProjectId,
+          targetLocalProjectId: params.targetLocalProjectId,
+          voiceId: requestedPersona.id,
+          voiceName: requestedPersona.shortName,
+          message: errMsg,
+          retryPayload: {
+            targetProjectId: params.targetProjectId,
+            targetLocalProjectId: params.targetLocalProjectId,
+            scriptText: cleanScript,
+            captions: params.captions,
+            scripts: params.scripts,
+            voiceId: requestedPersona.id,
+            title: params.title,
+          },
+        });
+        return;
+      }
+
+      // Re-check non-destructive guard in case user manually added a narrator track while auto-VO was running
+      if (!params.forceOverwrite && narratorTrackRef.current?.url) {
+        if (res.audioUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(res.audioUrl);
+          } catch {
+            // ignore
+          }
+        }
+        setMarketeamAutoVoState({
+          status: 'idle',
+          targetProjectId: null,
+          targetLocalProjectId: null,
+        });
+        return;
+      }
+
+      const actualPersona = res.voiceId ? getNarratorPersona(res.voiceId) : requestedPersona;
+      const audioDur = Number(Math.max(0.5, res.durationSec || 3).toFixed(2));
+      const mediaId = `narrator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      try {
+        await saveMediaBlob(
+          mediaId,
+          res.blob,
+          `narator-${actualPersona.id}.${actualPersona.audioExtension}`
+        );
+      } catch (storageErr) {
+        console.warn('Gagal menyimpan blob auto-VO ke IndexedDB:', storageErr);
+      }
+
+      // Re-verify project isolation after async IndexedDB write
+      const stillSameAfterSave =
+        !controller.signal.aborted &&
+        activeLocalProjectIdRef.current === params.targetLocalProjectId &&
+        currentProjectIdRef.current === params.targetProjectId;
+      if (!stillSameAfterSave) {
+        if (res.audioUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(res.audioUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      // Safely revoke previous narrator blob URL before replacing
+      if (narratorTrackRef.current?.url && narratorTrackRef.current.url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(narratorTrackRef.current.url);
+        } catch {
+          // ignore
+        }
+      }
+
+      const nextTrack: NarratorTrack = {
+        id: `narrator-track-${Date.now()}`,
+        mediaId,
+        url: res.audioUrl,
+        title: `Narator AI (${actualPersona.shortName})`,
+        voiceId: actualPersona.id,
+        voiceLabel: actualPersona.label,
+        provider: res.provider || actualPersona.provider,
+        startSec: 0,
+        duration: audioDur,
+        volume: narratorTrackRef.current?.volume ?? 1.0,
+        muted: false,
+        sourceText: cleanScript,
+        mode: 'all',
+      };
+
+      // Strict sync: align all captions (and scripts) to actual measured VO audio duration
+      const liveCaptions =
+        captionsRef.current.length > 0
+          ? deduplicateCaptionItems(captionsRef.current)
+          : deduplicateCaptionItems(params.captions);
+      const alignedCaptions = alignCaptionsToNarratorDuration(liveCaptions, audioDur, 0);
+
+      const liveScripts = scriptsRef.current.length > 0 ? scriptsRef.current : params.scripts;
+      const alignedScripts = alignMarketeamScriptsToDuration(liveScripts, audioDur, 0);
+
+      // Tighten project duration to `audioDuration + 0.5s` ONLY when project has no active main video
+      const hasActiveMainVideo =
+        Boolean(videoUrlRef.current?.trim()) ||
+        videoClipsRef.current.some((c) => Boolean(c.sourceUrl?.trim()));
+      const tightenedDur = Number(Math.max(1, audioDur + 0.5).toFixed(2));
+      const nextDuration = hasActiveMainVideo
+        ? Math.max(durationRef.current, tightenedDur)
+        : tightenedDur;
+
+      setNarratorTrack(nextTrack);
+      setNarratorError(null);
+      if (alignedCaptions.length > 0) {
+        setCaptions(alignedCaptions);
+      }
+      if (alignedScripts.length > 0) {
+        setScripts(alignedScripts);
+      }
+      setDuration(nextDuration);
+      if (!hasActiveMainVideo) {
+        setCurrentProject((prev) =>
+          prev.id === params.targetProjectId ? { ...prev, duration: nextDuration } : prev
+        );
+      }
+
+      // Immediately persist updated snapshot to IndexedDB so refresh keeps audio without re-triggering
+      const baseSnapshot = latestPersistedDataRef.current;
+      if (baseSnapshot) {
+        const updatedSnapshot: PersistedProjectData = {
+          ...baseSnapshot,
+          currentProject: !hasActiveMainVideo
+            ? { ...baseSnapshot.currentProject, duration: nextDuration }
+            : baseSnapshot.currentProject,
+          duration: nextDuration,
+          captions: alignedCaptions.length > 0 ? alignedCaptions : baseSnapshot.captions,
+          scripts: alignedScripts.length > 0 ? alignedScripts : baseSnapshot.scripts,
+          narratorTrack: nextTrack,
+        };
+        saveProjectShadowSync(updatedSnapshot);
+        const saved = await saveLocalProject(params.targetLocalProjectId, updatedSnapshot, {
+          title: params.title,
+          cloudProjectId: null,
+        });
+        if (saved.ok) {
+          setLastSavedAt(saved.savedAt);
+          setSaveStatus('saved');
+          refreshLocalProjectsList().catch(() => {});
+        }
+      }
+
+      if (res.usedFallback && res.fallbackNotice) {
+        setMarketeamAutoVoState({
+          status: 'fallback',
+          targetProjectId: params.targetProjectId,
+          targetLocalProjectId: params.targetLocalProjectId,
+          voiceId: actualPersona.id,
+          voiceName: actualPersona.shortName,
+          message: `${res.fallbackNotice} Durasi disinkronkan ke ${audioDur.toFixed(1)}d.`,
+        });
+        fallbackNoticeTimerRef.current = window.setTimeout(() => {
+          setMarketeamAutoVoState((prev) =>
+            prev.status === 'fallback' && prev.targetProjectId === params.targetProjectId
+              ? { status: 'idle', targetProjectId: null, targetLocalProjectId: null }
+              : prev
+          );
+        }, 8000);
+      } else {
+        setMarketeamAutoVoState({
+          status: 'idle',
+          targetProjectId: null,
+          targetLocalProjectId: null,
+        });
+        setStatusMessage(
+          `Suara narator ${actualPersona.shortName} (${audioDur.toFixed(1)}d) siap & durasi proyek tersinkron!`
+        );
+        setTimeout(() => setStatusMessage(''), 4400);
+      }
+    },
+    [refreshLocalProjectsList]
+  );
+
+  const handleRetryMarketeamAutoVo = useCallback(() => {
+    const retry = marketeamAutoVoState.retryPayload;
+    if (!retry) return;
+    void runMarketeamAutoVoiceover({
+      ...retry,
+      voiceId: narratorVoiceId,
+      forceOverwrite: true,
+    });
+  }, [marketeamAutoVoState.retryPayload, narratorVoiceId, runMarketeamAutoVoiceover]);
+
   // Safe 1-click MARKETEAM Action C: Saves current project first, creates a SEPARATE new project with HOOK/BODY/CTA clips
   const handleCreateProjectFromMarketeam = useCallback(
     async (item: MarketeamPayload) => {
-      setIsPlaying(false);
-      if (hasHydratedRef.current) {
-        await persistWorkspaceNow(false, true);
-      }
-      hasHydratedRef.current = false;
+      if (isCreatingMarketeamProjectRef.current) return;
+      isCreatingMarketeamProjectRef.current = true;
 
-      const starter = SAMPLE_PROJECTS[0];
-      const nextTitle = buildMarketeamProjectTitle(item);
-      const nextRatio = inferAspectRatioFromMarketeam(item);
-      const { scripts: mtScripts, captions: mtCaptions, totalDuration } =
-        buildMarketeamTimelineClips(item);
-      const freshLocalId = createLocalProjectId();
-      setActiveLocalProject(freshLocalId);
+      try {
+        // Prevent duplicate auto-VO trigger if the exact same MARKETEAM package is already open & active
+        const packageKey = getMarketeamPayloadKey(item);
+        const existingForKey = lastMarketeamAutoVoKeyRef.current;
+        if (
+          existingForKey &&
+          existingForKey.packageKey === packageKey &&
+          activeLocalProjectIdRef.current === existingForKey.localProjectId &&
+          currentProjectIdRef.current === existingForKey.projectId &&
+          (marketeamAutoVoActiveJobRef.current?.projectId === existingForKey.projectId ||
+            Boolean(narratorTrackRef.current?.url))
+        ) {
+          setStatusMessage(
+            'Proyek untuk paket MARKETEAM ini sudah aktif (gunakan panel Narator AI jika ingin buat ulang suara).'
+          );
+          setTimeout(() => setStatusMessage(''), 3800);
+          return;
+        }
 
-      // Detach Cloud link so edits never overwrite previous cloud project
-      setActiveCloudProjectId(null);
-      setActiveCloudProjectVersion(1);
-      setCloudConflictInfo(null);
-      setCloudSyncStatus('idle');
-      lastSyncedCloudFingerprintRef.current = '';
-      if (cloudUser) {
-        rememberActiveCloudLink(cloudUser.uid, null, 1);
-      }
+        setIsPlaying(false);
+        window.dispatchEvent(new CustomEvent('obeemotion:stop-audition'));
+        cancelMarketeamAutoVo('switch');
 
-      const freshProject: SampleProject = {
-        ...starter,
-        id: `proj-mt-${Date.now()}`,
-        title: nextTitle,
-        videoUrl: '',
-        aspectRatio: nextRatio,
-        duration: totalDuration,
-      };
+        if (hasHydratedRef.current) {
+          await persistWorkspaceNow(false, true);
+        }
+        hasHydratedRef.current = false;
 
-      const combinedTranscript = [item.script, item.cta].filter(Boolean).join('\n\n').trim();
+        const starter = SAMPLE_PROJECTS[0];
+        const nextTitle = buildMarketeamProjectTitle(item);
+        const nextRatio = inferAspectRatioFromMarketeam(item);
+        const {
+          scripts: mtScripts,
+          captions: mtCaptions,
+          totalDuration,
+          cleanNarrationText,
+        } = buildMarketeamTimelineClips(item);
+        const freshLocalId = createLocalProjectId();
+        setActiveLocalProject(freshLocalId);
 
-      explainerAudioMediaIdRef.current = undefined;
-      setCurrentProject(freshProject);
-      setVideoUrl('');
-      setAspectRatio(nextRatio);
-      setDuration(totalDuration);
-      setCurrentTime(0);
-      setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
-      setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
-      setVideoClips([]);
-      setOverlayVideoTracks([]);
-      setCaptions(mtCaptions);
-      setBrolls([]);
-      setScripts(mtScripts);
-      setStickers([]);
-      setZoomKeyframes([]);
-      setAudioDucking(false);
-      setBgmTrack(null);
-      setNarratorTrack(null);
-      setNarratorError(null);
-      setExplainerProject(null);
-      setRawTranscript(combinedTranscript);
-      setTranscriptSpan(null);
-      setBrollModalInitialScript(buildMarketeamBrollInput(item));
-      setBrollModalInitialAccent(item.brandColor || '');
-      setTrackVisibility({
-        script: true,
-        caption: true,
-        broll: true,
-        video: true,
-        audio: true,
-      });
-      setSelectedTimelineItem(
-        mtScripts[0] ? { track: 'script', id: mtScripts[0].id } : null
-      );
-      setUndoStack([]);
-      setRedoStack([]);
+        // Detach Cloud link so edits never overwrite previous cloud project
+        setActiveCloudProjectId(null);
+        setActiveCloudProjectVersion(1);
+        setCloudConflictInfo(null);
+        setCloudSyncStatus('idle');
+        lastSyncedCloudFingerprintRef.current = '';
+        if (cloudUser) {
+          rememberActiveCloudLink(cloudUser.uid, null, 1);
+        }
 
-      const initialPayload: PersistedProjectData = {
-        currentProject: freshProject,
-        aspectRatio: nextRatio,
-        duration: totalDuration,
-        previewQuality,
-        layoutSettings: DEFAULT_LAYOUT_SETTINGS,
-        filterSettings: starter.defaultFilter || FILTER_PRESETS['cinematic-teal'],
-        projectTheme,
-        videoClips: [],
-        captions: mtCaptions,
-        brolls: [],
-        scripts: mtScripts,
-        stickers: [],
-        zoomKeyframes: [],
-        audioDucking: false,
-        bgmTrack: null,
-        narratorTrack: null,
-        explainerProject: null,
-        rawTranscript: combinedTranscript,
-        transcriptSpan: null,
-        trackVisibility: {
+        const freshProject: SampleProject = {
+          ...starter,
+          id: `proj-mt-${Date.now()}`,
+          title: nextTitle,
+          videoUrl: '',
+          aspectRatio: nextRatio,
+          duration: totalDuration,
+        };
+
+        // Sync live refs immediately so non-blocking auto-VO sees exact target project right away
+        currentProjectIdRef.current = freshProject.id;
+        activeLocalProjectIdRef.current = freshLocalId;
+        narratorTrackRef.current = null;
+        videoUrlRef.current = '';
+        videoClipsRef.current = [];
+        captionsRef.current = mtCaptions;
+        scriptsRef.current = mtScripts;
+        durationRef.current = totalDuration;
+
+        explainerAudioMediaIdRef.current = undefined;
+        setCurrentProject(freshProject);
+        setVideoUrl('');
+        setAspectRatio(nextRatio);
+        setDuration(totalDuration);
+        setCurrentTime(0);
+        setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
+        setFilterSettings(starter.defaultFilter || FILTER_PRESETS['cinematic-teal']);
+        setVideoClips([]);
+        setOverlayVideoTracks([]);
+        setCaptions(mtCaptions);
+        setBrolls([]);
+        setScripts(mtScripts);
+        setStickers([]);
+        setZoomKeyframes([]);
+        setAudioDucking(false);
+        setBgmTrack(null);
+        setNarratorTrack(null);
+        setNarratorError(null);
+        setExplainerProject(null);
+        // Use the exact same clean narration text for rawTranscript, captions, scripts & TTS sourceText
+        setRawTranscript(cleanNarrationText);
+        setTranscriptSpan(null);
+        setBrollModalInitialScript(buildMarketeamBrollInput(item));
+        setBrollModalInitialAccent(item.brandColor || '');
+        setTrackVisibility({
           script: true,
           caption: true,
           broll: true,
           video: true,
           audio: true,
-        },
-      };
+        });
+        setSelectedTimelineItem(
+          mtScripts[0] ? { track: 'script', id: mtScripts[0].id } : null
+        );
+        setUndoStack([]);
+        setRedoStack([]);
 
-      const savedNew = await saveLocalProject(freshLocalId, initialPayload, {
-        title: nextTitle,
-        cloudProjectId: null,
-      });
-      if (savedNew.ok) {
-        setLastSavedAt(savedNew.savedAt);
-        setSaveStatus('saved');
+        const initialPayload: PersistedProjectData = {
+          currentProject: freshProject,
+          aspectRatio: nextRatio,
+          duration: totalDuration,
+          previewQuality,
+          layoutSettings: DEFAULT_LAYOUT_SETTINGS,
+          filterSettings: starter.defaultFilter || FILTER_PRESETS['cinematic-teal'],
+          projectTheme,
+          videoClips: [],
+          overlayVideoTracks: [],
+          captions: mtCaptions,
+          brolls: [],
+          scripts: mtScripts,
+          stickers: [],
+          zoomKeyframes: [],
+          audioDucking: false,
+          bgmTrack: null,
+          narratorTrack: null,
+          explainerProject: null,
+          rawTranscript: cleanNarrationText,
+          transcriptSpan: null,
+          trackVisibility: {
+            script: true,
+            caption: true,
+            broll: true,
+            video: true,
+            audio: true,
+          },
+        };
+
+        latestPersistedDataRef.current = initialPayload;
+        const savedNew = await saveLocalProject(freshLocalId, initialPayload, {
+          title: nextTitle,
+          cloudProjectId: null,
+        });
+        if (savedNew.ok) {
+          setLastSavedAt(savedNew.savedAt);
+          setSaveStatus('saved');
+        }
+        await refreshLocalProjectsList();
+        lastMarketeamAutoVoKeyRef.current = {
+          packageKey,
+          projectId: freshProject.id,
+          localProjectId: freshLocalId,
+        };
+
+        const shouldAutoGenerateVo = marketeamAutoVoEnabled && Boolean(cleanNarrationText);
+        setStatusMessage(
+          shouldAutoGenerateVo
+            ? `Proyek baru "${nextTitle}" dibuat (${mtScripts.length} blok). AI sedang membuat suara narator di latar belakang...`
+            : `Proyek baru "${nextTitle}" dibuat (${mtScripts.length} blok HOOK/BODY/CTA). Proyek lama tetap aman di Projects Hub.`
+        );
+        setTimeout(() => setStatusMessage(''), 4400);
+
+        window.requestAnimationFrame(() => {
+          hasHydratedRef.current = true;
+        });
+
+        // Fire non-blocking background auto-VO immediately so user can keep editing/uploading B-Roll
+        if (shouldAutoGenerateVo) {
+          void runMarketeamAutoVoiceover({
+            targetProjectId: freshProject.id,
+            targetLocalProjectId: freshLocalId,
+            scriptText: cleanNarrationText,
+            captions: mtCaptions,
+            scripts: mtScripts,
+            voiceId: narratorVoiceId,
+            title: nextTitle,
+            packageKey,
+            forceOverwrite: false,
+          });
+        }
+      } finally {
+        isCreatingMarketeamProjectRef.current = false;
       }
-      await refreshLocalProjectsList();
-      setStatusMessage(
-        `Proyek baru "${nextTitle}" dibuat (${mtScripts.length} blok HOOK/BODY/CTA). Proyek lama tetap aman di Projects Hub.`
-      );
-      setTimeout(() => setStatusMessage(''), 4400);
-
-      window.requestAnimationFrame(() => {
-        hasHydratedRef.current = true;
-      });
     },
     [
+      cancelMarketeamAutoVo,
       persistWorkspaceNow,
       setActiveLocalProject,
       cloudUser,
@@ -4515,6 +5058,9 @@ export default function App() {
       previewQuality,
       projectTheme,
       refreshLocalProjectsList,
+      marketeamAutoVoEnabled,
+      narratorVoiceId,
+      runMarketeamAutoVoiceover,
     ]
   );
 
@@ -4824,12 +5370,89 @@ export default function App() {
         onUseInExplainer={handleUseMarketeamInExplainer}
         onUseInBrollStudio={handleUseMarketeamInBrollStudio}
         onCreateNewProjectWithScript={handleCreateProjectFromMarketeam}
+        autoGenerateVo={marketeamAutoVoEnabled}
+        onToggleAutoGenerateVo={handleToggleMarketeamAutoVo}
+        narratorVoiceId={narratorVoiceId}
+        onChangeNarratorVoiceId={setNarratorVoiceId}
         onEnableSafeZone={() => {
           setAspectRatio('9:16');
           setShowSafeZone916(true);
         }}
         onDismiss={handleDismissMarketeam}
       />
+
+      {/* Compact Non-Blocking Auto-VO Status Strip (visible while generating / on error / on fallback for active project) */}
+      {marketeamAutoVoState.status !== 'idle' &&
+        marketeamAutoVoState.targetLocalProjectId === activeLocalProjectId && (
+          <div
+            className={`w-full border-b px-3 py-1.5 flex items-center justify-between gap-2 text-xs shrink-0 z-20 ${
+              marketeamAutoVoState.status === 'error'
+                ? 'bg-rose-950/75 border-rose-500/40 text-rose-100'
+                : marketeamAutoVoState.status === 'fallback'
+                ? 'bg-amber-950/65 border-amber-500/40 text-amber-100'
+                : 'bg-[#121828] border-indigo-500/40 text-indigo-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {marketeamAutoVoState.status === 'generating' && (
+                <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" />
+              )}
+              {marketeamAutoVoState.status === 'error' && (
+                <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              )}
+              {marketeamAutoVoState.status === 'fallback' && (
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              )}
+              <span className="truncate font-medium text-[11px]">
+                {marketeamAutoVoState.message ||
+                  `AI sedang membuat suara narator (${marketeamAutoVoState.voiceName || 'Narator'})...`}
+              </span>
+              {marketeamAutoVoState.status === 'generating' && (
+                <span className="hidden md:inline text-[10px] text-indigo-300/80 shrink-0">
+                  (Anda tetap bisa mengedit visual / unggah B-Roll)
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {marketeamAutoVoState.status === 'generating' && (
+                <button
+                  type="button"
+                  onClick={() => cancelMarketeamAutoVo('user')}
+                  className="px-2 py-0.5 rounded bg-zinc-900/90 hover:bg-rose-950 border border-zinc-700 hover:border-rose-500/50 text-[11px] font-semibold text-zinc-200 hover:text-rose-200 transition-colors cursor-pointer"
+                >
+                  Batal
+                </button>
+              )}
+              {marketeamAutoVoState.status === 'error' && marketeamAutoVoState.retryPayload && (
+                <button
+                  type="button"
+                  onClick={handleRetryMarketeamAutoVo}
+                  className="px-2.5 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-[11px] font-semibold text-rose-100 flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Coba Lagi</span>
+                </button>
+              )}
+              {marketeamAutoVoState.status !== 'generating' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMarketeamAutoVoState({
+                      status: 'idle',
+                      targetProjectId: null,
+                      targetLocalProjectId: null,
+                    })
+                  }
+                  className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  aria-label="Tutup notifikasi suara narator"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
       {/* 2. CapCut Floating-Card Resizable Workspace Grid (Default & Vertical share one unified VideoCanvas) */}
       <div

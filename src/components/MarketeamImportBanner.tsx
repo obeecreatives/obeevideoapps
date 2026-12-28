@@ -13,8 +13,15 @@ import {
   Link2,
   FileJson,
   Shield,
+  Mic,
 } from 'lucide-react';
 import { MarketeamPayload } from '../lib/marketeamBridge';
+import { NarratorVoiceId } from '../types/editor';
+import {
+  NARRATOR_PERSONAS,
+  NARRATOR_PROVIDER_META,
+  NARRATOR_PROVIDER_ORDER,
+} from '../constants/narratorVoices';
 
 interface MarketeamImportBannerProps {
   items: MarketeamPayload[];
@@ -23,6 +30,10 @@ interface MarketeamImportBannerProps {
   onUseInExplainer: (item: MarketeamPayload) => void;
   onUseInBrollStudio: (item: MarketeamPayload) => void;
   onCreateNewProjectWithScript: (item: MarketeamPayload) => Promise<void> | void;
+  autoGenerateVo: boolean;
+  onToggleAutoGenerateVo: (enabled: boolean) => void;
+  narratorVoiceId: NarratorVoiceId;
+  onChangeNarratorVoiceId: (voiceId: NarratorVoiceId) => void;
   onEnableSafeZone?: () => void;
   onDismiss: () => void;
 }
@@ -34,6 +45,10 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
   onUseInExplainer,
   onUseInBrollStudio,
   onCreateNewProjectWithScript,
+  autoGenerateVo,
+  onToggleAutoGenerateVo,
+  narratorVoiceId,
+  onChangeNarratorVoiceId,
   onEnableSafeZone,
   onDismiss,
 }) => {
@@ -284,12 +299,61 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
           </div>
         </div>
 
-        {/* Bottom Row: 3 Safe 1-Click Action Buttons (Non-destructive) */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 pt-0.5">
-          <span className="hidden sm:inline text-[10px] text-zinc-400">
-            Proyek aktifmu aman (tidak ditimpa otomatis). Pilih aksi 1-klik:
-          </span>
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:flex-wrap w-full sm:w-auto">
+        {/* Bottom Row: Auto-VO Controls + 3 Safe 1-Click Action Buttons (Non-destructive) */}
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2 pt-0.5">
+          {/* Quick Auto-VO Toggle + Narrator Persona Picker (connected to shared project voice list) */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <label
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#0c0f15] border border-cyan-500/30 hover:border-cyan-400/55 cursor-pointer select-none transition-colors shrink-0"
+              title="Otomatis menghasilkan audio narator (VO) di latar belakang saat membuat proyek baru dari MARKETEAM"
+            >
+              <input
+                type="checkbox"
+                checked={autoGenerateVo}
+                onChange={(e) => onToggleAutoGenerateVo(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-cyan-400 cursor-pointer"
+              />
+              <span className="text-[11px] font-semibold text-cyan-100 whitespace-nowrap">
+                Buat suara VO otomatis
+              </span>
+            </label>
+
+            <div className="inline-flex items-center gap-1.5 bg-[#0c0f15] border border-zinc-800 rounded-md px-2 py-0.5 min-w-0 max-w-full">
+              <Mic className="w-3 h-3 text-indigo-300 shrink-0" />
+              <span className="text-[10px] text-zinc-400 whitespace-nowrap hidden sm:inline">
+                Suara Narator:
+              </span>
+              <select
+                value={narratorVoiceId}
+                onChange={(e) => onChangeNarratorVoiceId(e.target.value as NarratorVoiceId)}
+                aria-label="Pilih Suara Narator untuk VO Otomatis"
+                className="bg-transparent text-[11px] font-medium text-zinc-100 focus:outline-none cursor-pointer py-0.5 max-w-[205px] sm:max-w-[240px] truncate"
+              >
+                {NARRATOR_PROVIDER_ORDER.map((provider) => {
+                  const groupVoices = NARRATOR_PERSONAS.filter((p) => p.provider === provider);
+                  return (
+                    <optgroup
+                      key={provider}
+                      label={NARRATOR_PROVIDER_META[provider].groupLabel}
+                      className="bg-slate-950 text-slate-300"
+                    >
+                      {groupVoices.map((persona) => (
+                        <option
+                          key={persona.id}
+                          value={persona.id}
+                          className="bg-slate-900 text-slate-100"
+                        >
+                          {persona.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:flex-wrap w-full xl:w-auto">
             <button
               type="button"
               onClick={() => onUseInExplainer(activeItem)}
@@ -317,7 +381,11 @@ export const MarketeamImportBanner: React.FC<MarketeamImportBannerProps> = ({
               onClick={handleCreateProjectClick}
               disabled={isCreatingProject}
               className="col-span-2 sm:col-span-1 px-2.5 py-1.5 rounded-lg bg-[#192231] hover:bg-[#223047] border border-cyan-500/45 text-cyan-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-              title="Simpan proyek aktif terlebih dahulu, lalu buat proyek baru terpisah berisi urutan [Script: HOOK], [Script: BODY], [Script: CTA]"
+              title={
+                autoGenerateVo
+                  ? 'Simpan proyek aktif, buat proyek baru berisi [Script: HOOK/BODY/CTA] + caption, lalu buat suara VO otomatis di latar belakang'
+                  : 'Simpan proyek aktif terlebih dahulu, lalu buat proyek baru terpisah berisi urutan [Script: HOOK], [Script: BODY], [Script: CTA]'
+              }
             >
               <FilePlus2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <span className="truncate">

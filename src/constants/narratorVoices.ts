@@ -210,6 +210,26 @@ export function getNarratorPersona(voiceId: NarratorVoiceId): NarratorPersona {
   );
 }
 
+const MALE_NARRATOR_VOICE_IDS = new Set<NarratorVoiceId>([
+  'edge_ardi',
+  'edge_ardi_berat',
+  'el_roger',
+  'el_adam',
+  'arya',
+  'bima',
+  'raka',
+]);
+
+/**
+ * Returns the matching free native Indonesian Edge Neural fallback persona (`edge_ardi` or `edge_gadis`)
+ * matching the gender of the requested voiceId.
+ */
+export function getEdgeFallbackVoiceId(voiceId: NarratorVoiceId): NarratorVoiceId {
+  if (voiceId === 'edge_ardi' || voiceId === 'edge_ardi_berat') return voiceId;
+  if (voiceId === 'edge_gadis' || voiceId === 'edge_gadis_ceria') return voiceId;
+  return MALE_NARRATOR_VOICE_IDS.has(voiceId) ? 'edge_ardi' : 'edge_gadis';
+}
+
 export const CAPTION_TEXT_CASE_OPTIONS: Array<{
   id: CaptionTextCase;
   label: string;

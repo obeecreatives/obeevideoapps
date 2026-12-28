@@ -1,4 +1,5 @@
 import { AspectRatio, CaptionItem, ScriptItem, ScriptPhase } from '../types/editor';
+import { buildCleanNarrationFromCaptions } from '../constants/narratorVoices';
 
 export interface MarketeamPayload {
   id?: string;
@@ -48,6 +49,33 @@ function sanitizeText(raw: unknown, maxLen: number, preserveNewlines = false): s
   return cleaned.trim().slice(0, maxLen);
 }
 
+/**
+ * Cleans internal MARKETEAM queue prefixes from titles
+ * (e.g. `#1 [REELS · Kaidah Kerja] · Judul Konten` -> `Judul Konten`).
+ */
+export function cleanMarketeamTitle(rawTitle: string): string {
+  let out = (rawTitle || '').trim();
+  if (!out) return '';
+  for (let i = 0; i < 4; i++) {
+    const prev = out;
+    out = out
+      .replace(/^#\d+\s*(?:[·•|:\-–—]\s*)?/, '')
+      .replace(/^\[[^\]]+\]\s*(?:[·•|:\-–—]\s*)?/, '')
+      .replace(/^[·•|:\-–—]+\s*/, '')
+      .trim();
+    if (out === prev) break;
+  }
+  out = out
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/[*`~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return out || (rawTitle || '').trim();
+}
+
 export function sanitizeHexColor(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
@@ -80,7 +108,8 @@ export function normalizeMarketeamRecord(
   const rec = raw as Record<string, unknown>;
 
   const brand = sanitizeText(getOwnString(rec, ['brand', 'brandName', 'brand_name']), 120);
-  const title = sanitizeText(getOwnString(rec, ['title', 'judul', 'headline', 'topic']), 220);
+  const rawTitle = sanitizeText(getOwnString(rec, ['title', 'judul', 'headline', 'topic']), 220);
+  const title = cleanMarketeamTitle(rawTitle);
   const script = sanitizeText(
     getOwnString(rec, ['script', 'naskah', 'caption', 'body', 'content']),
     12_000,
@@ -278,11 +307,23 @@ export async function parseMarketeamJsonFile(
 
 export function buildMarketeamProjectTitle(item: MarketeamPayload): string {
   const brand = item.brand.trim();
-  const title = item.title.trim();
+  const title = cleanMarketeamTitle(item.title || '').trim();
   if (brand && title && title.toLowerCase() !== 'konten tanpa judul') {
     return `${brand} - ${title}`.slice(0, 100);
   }
   return (title || brand || 'Proyek MARKETEAM').slice(0, 100);
+}
+
+/**
+ * Deterministic key for a MARKETEAM payload item (used to prevent duplicate auto-VO triggers).
+ */
+export function getMarketeamPayloadKey(item: MarketeamPayload): string {
+  const idPart = (item.id || '').trim();
+  if (idPart) return `id:${idPart}`;
+  const brand = (item.brand || '').trim().toLowerCase();
+  const title = cleanMarketeamTitle(item.title || '').toLowerCase();
+  const scriptSnippet = (item.script || '').trim().slice(0, 140).toLowerCase();
+  return `sig:${brand}|${title}|${scriptSnippet}`;
 }
 
 export function inferAspectRatioFromMarketeam(item: MarketeamPayload): AspectRatio {
@@ -374,10 +415,23 @@ function pickHighlightWord(text: string): string | undefined {
 type DetectedSectionTag = 'hook' | 'body' | 'cta' | 'visual';
 
 const KNOWN_SECTION_KEYWORDS =
-  'hook|pembuka|opening|intro|hero\\s+headline|headline|subheadline|sub\\s+headline|body|isi|poin\\s*\\d*|narasi|voiceover|vo|cta|penutup|closing|call\\s*to\\s*action|visual\\s+direction|visual|b-?roll|audio|sfx|scene\\s*\\d*|slide\\s*\\d*';
+  'hook|pembuka|opening|intro|hero\\s+headline|headline|subheadline|sub\\s+headline|body|isi(?:\\s*\\d+)?|poin\\s*\\d*|teks\\s+layar|on[-\\s]?screen\\s+text|narasi|narrator|voice\\s*over|voiceover|vo|dialog|cta|penutup|closing|call\\s*to\\s*action|visual\\s*(?:\\/\\s*shot|direction)?|shot|kamera|camera|b-?roll|audio|sfx|scene\\s*\\d*|slide\\s*\\d*';
+
+const SPOKEN_CHANNEL_LABEL_RE =
+  /^(?:teks\s+layar|on[-\s]?screen\s+text|narasi|narrator|voice\s*over|voiceover|vo|dialog)$/i;
+
+// Matches bracketed structural tags including time ranges with hyphen/en-dash/em-dash:
+// e.g. `[HOOK — 0:00–0:03]`, `[ISI 1 - 00:05-00:12]`, `[CTA]`, `[Script: HOOK]`
+const BRACKETED_SECTION_TAG_RE = new RegExp(
+  `^[\\s*#]*\\[\\s*(?:script\\s*:\\s*)?(${KNOWN_SECTION_KEYWORDS})(?:\\s*\\d+)?(?:\\s*(?:[-–—:|•·]|\\()[^\\]]*)?\\][\\s*#]*[:\\-–—]?\\s*`,
+  'i'
+);
+
+// Matches any standalone bracketed block such as `[0:00–0:03]` or `[TRANSISI — 0:05]`
+const GENERIC_STANDALONE_BRACKET_RE = /^[\s*#]*\[[^\]]+\][\s*#]*[:\-–—]?\s*$/;
 
 const STANDALONE_SECTION_LABEL_RE = new RegExp(
-  `^[\\[*#\\s]*(?:script\\s*:\\s*)?(${KNOWN_SECTION_KEYWORDS})(?:\\s*\\d+)?(?:\\s*\\([^)]*\\))?[\\]*#\\s]*[:\\-–—]?\\s*$`,
+  `^[\\[*#\\s]*(?:script\\s*:\\s*)?(${KNOWN_SECTION_KEYWORDS})(?:\\s*\\d+)?(?:\\s*\\([^)]*\\))?(?:\\s*[-–—]\\s*\\d{1,2}:\\d{2}(?:\\s*[-–—]\\s*\\d{1,2}:\\d{2})?)?[\\]*#\\s]*[:\\-–—]?\\s*$`,
   'i'
 );
 
@@ -390,30 +444,93 @@ const INLINE_SECTION_PREFIX_RE = new RegExp(
 const GENERIC_STANDALONE_HEADER_RE =
   /^[\[*#\s]*[A-Za-z][A-Za-z0-9/-]*(?:\s+[A-Za-z0-9/-]+){0,2}[\]*#\s]*:\s*$/;
 
+/**
+ * Cuts off everything below a `--- CAPTION` / `--- HASHTAG` divider and removes standalone hashtag lines.
+ */
+export function stripMarketeamCaptionFooter(rawScript: string): string {
+  const normalized = (rawScript || '').replace(/\r\n/g, '\n');
+  const cutMatch = normalized.match(
+    /(?:^|\n)\s*[-—–=_*]{2,}\s*(?:caption|deskripsi|hashtag|hashtags|ig\s+caption|tiktok\s+caption)\b[\s\S]*$/i
+  );
+  const body =
+    cutMatch && typeof cutMatch.index === 'number'
+      ? normalized.slice(0, cutMatch.index)
+      : normalized;
+
+  const filteredLines = body.split('\n').filter((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return true;
+    // Drop pure separator lines like `---` or `===`
+    if (/^[-—–=_*]{3,}$/.test(trimmed)) return false;
+    // Drop standalone hashtag-only lines (e.g. `#kaidahkerja #leadership`)
+    if (/^(?:#[\p{L}\p{N}_-]+\s*)+$/u.test(trimmed)) return false;
+    return true;
+  });
+
+  return filteredLines.join('\n').trim();
+}
+
+/**
+ * Strips light markdown (`**bold**`, `*italic*`, `` `code` ``), inline bracket tags,
+ * bullet prefixes, and inline `#hashtags` so TTS never spells awkward symbols.
+ */
+export function stripMarkdownAndNoise(raw: string): string {
+  let out = (raw || '').trim();
+  if (!out) return '';
+
+  // Remove any remaining inline bracketed tags like `[HOOK — 0:00–0:03]`, `[CTA]`, `[0:05-0:10]`
+  out = out.replace(/\[[^\]]*\]/g, ' ');
+
+  // Remove markdown wrappers while preserving inner text
+  out = out
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/(^|[\s([{"'“‘])\*([^*\n]+)\*(?=[\s)\]}"'”’.,!?;:]|$)/g, '$1$2')
+    .replace(/(^|[\s([{"'“‘])_([^_\n]+)_(?=[\s)\]}"'”’.,!?;:]|$)/g, '$1$2');
+
+  // Remove leading markdown bullets/headings, stray formatting symbols, and inline hashtags
+  out = out
+    .replace(/^\s*#{1,6}\s+/, '')
+    .replace(/^\s*[-•*]+\s+/, '')
+    .replace(/[*`~|>]+/g, '')
+    .replace(/(^|\s)#[\p{L}][\p{L}\p{N}_-]*/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return out;
+}
+
 function classifySectionTag(rawKeyword: string): DetectedSectionTag {
   const k = rawKeyword.toLowerCase().trim();
   if (/^(hook|pembuka|opening|intro|hero\s+headline|headline)/.test(k)) return 'hook';
   if (/^(cta|penutup|closing|call\s*to\s*action)/.test(k)) return 'cta';
-  if (/^(visual|b-?roll|audio|sfx)/.test(k)) return 'visual';
+  if (/^(visual|shot|kamera|camera|b-?roll|audio|sfx)/.test(k)) return 'visual';
   return 'body';
 }
 
 function stripSectionPrefixes(raw: string): string {
-  let out = raw.trim();
-  // Strip repeated leading labels like `[Script: HOOK]`, `HOOK:`, `HERO HEADLINE:`, `VISUAL DIRECTION:`
-  for (let i = 0; i < 4; i++) {
+  let out = (raw || '').trim();
+  // Strip repeated leading labels like `[HOOK — 0:00–0:03]`, `Teks Layar:`, `Narasi:`, `Voice Over:`, `Visual / Shot:`
+  for (let i = 0; i < 5; i++) {
     const prev = out;
     out = out
+      .replace(BRACKETED_SECTION_TAG_RE, '')
       .replace(/^\[script\s*:\s*[^\]]+\]\s*/i, '')
       .replace(INLINE_SECTION_PREFIX_RE, '')
       .trim();
     if (out === prev) break;
   }
   // If after stripping it's only a bare label / standalone short header with no sentence content, return empty
-  if (STANDALONE_SECTION_LABEL_RE.test(out) || GENERIC_STANDALONE_HEADER_RE.test(out)) {
+  if (
+    STANDALONE_SECTION_LABEL_RE.test(out) ||
+    GENERIC_STANDALONE_HEADER_RE.test(out) ||
+    GENERIC_STANDALONE_BRACKET_RE.test(out)
+  ) {
     return '';
   }
-  return out;
+  return stripMarkdownAndNoise(out);
 }
 
 interface NormalizedScriptEntry {
@@ -423,7 +540,8 @@ interface NormalizedScriptEntry {
 }
 
 function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] {
-  const rawLines = rawScript
+  const withoutFooter = stripMarketeamCaptionFooter(rawScript);
+  const rawLines = withoutFooter
     .split(/\n/)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -432,8 +550,10 @@ function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] 
 
   // Single block without line breaks: split by sentences if long enough
   if (rawLines.length === 1) {
+    const bracketMatch = rawLines[0].match(BRACKETED_SECTION_TAG_RE);
     const inlineMatch = rawLines[0].match(INLINE_SECTION_PREFIX_RE);
-    const detected = inlineMatch ? classifySectionTag(inlineMatch[1]) : null;
+    const matchedKeyword = bracketMatch?.[1] || inlineMatch?.[1] || '';
+    const detected = matchedKeyword ? classifySectionTag(matchedKeyword) : null;
     const cleaned = stripSectionPrefixes(rawLines[0]);
     if (!cleaned) return [];
     const sentences = cleaned
@@ -450,34 +570,95 @@ function parseStructuredScriptLines(rawScript: string): NormalizedScriptEntry[] 
   }
 
   const entries: NormalizedScriptEntry[] = [];
-  let pendingSection: DetectedSectionTag | null = null;
+  let currentSection: DetectedSectionTag | null = null;
   let pendingVisualCue = '';
 
-  for (const line of rawLines) {
-    // 1. Standalone section label line (e.g. `HOOK:`, `BODY:`, `ISI:`, `CTA:`, `VISUAL DIRECTION:`, `HERO HEADLINE:`, `SUBHEADLINE:`)
-    const standaloneMatch = line.match(STANDALONE_SECTION_LABEL_RE);
-    if (standaloneMatch) {
-      pendingSection = classifySectionTag(standaloneMatch[1]);
+  for (const rawLine of rawLines) {
+    // Strip light markdown emphasis around standalone labels (e.g. `**HOOK:**` or `**[HOOK — 0:00–0:03]**`)
+    const line = rawLine.replace(/^\*{1,2}([^*]+)\*{1,2}$/, '$1').trim();
+    if (!line) continue;
+
+    // 1. Bracketed structural tag at line start (e.g. `[HOOK — 0:00–0:03]`, `[ISI 1 - 00:05-00:12]`, `[CTA]`)
+    const bracketMatch = line.match(BRACKETED_SECTION_TAG_RE);
+    if (bracketMatch) {
+      const tagClass = classifySectionTag(bracketMatch[1]);
+      const remainder = line.slice(bracketMatch[0].length).trim();
+      if (!remainder) {
+        if (tagClass !== 'visual') {
+          currentSection = tagClass;
+        }
+        continue;
+      }
+      // Inline text after bracketed tag
+      const cleanAfterBracket = stripSectionPrefixes(remainder);
+      if (tagClass === 'visual') {
+        if (cleanAfterBracket) {
+          if (entries.length > 0 && !entries[entries.length - 1].visualCue) {
+            entries[entries.length - 1].visualCue = cleanAfterBracket;
+          } else {
+            pendingVisualCue = pendingVisualCue
+              ? `${pendingVisualCue}; ${cleanAfterBracket}`
+              : cleanAfterBracket;
+          }
+        }
+        continue;
+      }
+      currentSection = tagClass;
+      if (cleanAfterBracket) {
+        entries.push({
+          section: tagClass,
+          text: cleanAfterBracket,
+          visualCue: pendingVisualCue || undefined,
+        });
+        pendingVisualCue = '';
+      }
       continue;
     }
 
-    // 1b. Generic 1–2 word standalone header ending with `:` (drop header, let next line carry content)
+    // 1b. Any other standalone bracket line (e.g. `[0:00–0:03]`, `[TRANSISI]`)
+    if (GENERIC_STANDALONE_BRACKET_RE.test(line)) {
+      continue;
+    }
+
+    // 2. Standalone section label line (e.g. `HOOK:`, `BODY:`, `ISI:`, `CTA:`, `VISUAL DIRECTION:`)
+    const standaloneMatch = line.match(STANDALONE_SECTION_LABEL_RE);
+    if (standaloneMatch) {
+      const keyword = standaloneMatch[1];
+      if (!SPOKEN_CHANNEL_LABEL_RE.test(keyword)) {
+        const tagClass = classifySectionTag(keyword);
+        if (tagClass !== 'visual') {
+          currentSection = tagClass;
+        }
+      }
+      continue;
+    }
+
+    // 2b. Generic 1–2 word standalone header ending with `:` (drop header, let next line carry content)
     if (GENERIC_STANDALONE_HEADER_RE.test(line)) {
       continue;
     }
 
-    // 2. Inline labeled line (e.g. `HOOK: Pernah merasa...` or `VISUAL DIRECTION: Tampilkan grafik`)
+    // 3. Inline labeled line (e.g. `Visual / Shot: ...`, `Teks Layar: ...`, `Narasi: ...`, `VO: ...`, `CTA: ...`)
     const inlineMatch = line.match(INLINE_SECTION_PREFIX_RE);
-    let lineSection: DetectedSectionTag | null = pendingSection;
+    let lineSection: DetectedSectionTag | null = currentSection;
     if (inlineMatch) {
-      lineSection = classifySectionTag(inlineMatch[1]);
+      const keyword = inlineMatch[1];
+      if (SPOKEN_CHANNEL_LABEL_RE.test(keyword)) {
+        // Channel marker (Teks Layar / Narasi / VO / Voice Over): inherit active structural section
+        lineSection = currentSection;
+      } else {
+        const classified = classifySectionTag(keyword);
+        lineSection = classified;
+        if (classified !== 'visual') {
+          currentSection = classified;
+        }
+      }
     }
-    pendingSection = null;
 
     const cleanText = stripSectionPrefixes(line);
     if (!cleanText) continue;
 
-    // 3. Visual cue lines attach to previous or next spoken segment instead of becoming caption text
+    // 4. Visual/production cue lines attach to previous or next spoken segment instead of becoming caption/TTS text
     if (lineSection === 'visual') {
       if (entries.length > 0 && !entries[entries.length - 1].visualCue) {
         entries[entries.length - 1].visualCue = cleanText;
@@ -606,10 +787,11 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   scripts: ScriptItem[];
   captions: CaptionItem[];
   totalDuration: number;
+  cleanNarrationText: string;
 } {
   const brandAccent = item.brandColor || '#F19A38';
   const rawScript = (item.script || '').trim();
-  const cleanExplicitCta = stripSectionPrefixes(item.cta || '');
+  const cleanExplicitCta = stripSectionPrefixes(stripMarketeamCaptionFooter(item.cta || ''));
 
   const parsedEntries = deduplicateParsedEntries(parseStructuredScriptLines(rawScript));
   const segments: ParsedSegment[] = [];
@@ -618,7 +800,7 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
     segments.push({
       label: '[Script: HOOK]',
       phase: 'hook',
-      text: stripSectionPrefixes(item.title || '') || 'Hook Pembuka',
+      text: stripSectionPrefixes(cleanMarketeamTitle(item.title || '')) || 'Hook Pembuka',
       color: '#F59E0B',
       visualCue: 'Opening hook close-up & judul besar di area aman 9:16',
       audioCue: 'Riser + Whoosh pembuka',
@@ -803,6 +985,58 @@ export function buildMarketeamTimelineClips(item: MarketeamPayload): {
   });
 
   const totalDuration = Number(Math.max(15, Math.ceil(cursor + 1)).toFixed(2));
+  const cleanNarrationText =
+    scripts.length > 0
+      ? scripts
+          .map((s) => {
+            const t = stripMarkdownAndNoise(s.narration || '');
+            if (!t) return '';
+            return /[.!?]$/.test(t) ? t : `${t}.`;
+          })
+          .filter(Boolean)
+          .join(' ')
+          .trim()
+      : buildCleanNarrationFromCaptions(captions);
 
-  return { scripts, captions, totalDuration };
+  return { scripts, captions, totalDuration, cleanNarrationText };
+}
+
+/**
+ * Proportionally aligns script blocks to match the actual measured VO audio duration
+ * so Script, Caption, and Narrator tracks end in tight lockstep.
+ */
+export function alignMarketeamScriptsToDuration(
+  scripts: ScriptItem[],
+  audioDurationSec: number,
+  startOffsetSec = 0
+): ScriptItem[] {
+  if (!scripts.length || !Number.isFinite(audioDurationSec) || audioDurationSec <= 0.2) {
+    return scripts;
+  }
+  const ordered = [...scripts].sort((a, b) => a.startSec - b.startSec);
+  const totalDur = Math.max(0.5, Number(audioDurationSec.toFixed(2)));
+  const offset = Math.max(0, Number(startOffsetSec) || 0);
+
+  const weights = ordered.map((s) => {
+    const cleaned = stripMarkdownAndNoise(s.narration || '');
+    const words = cleaned ? cleaned.split(/\s+/).filter(Boolean).length : 0;
+    return Math.max(1.5, words + cleaned.length * 0.02);
+  });
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0) || 1;
+
+  let cursor = offset;
+  return ordered.map((seg, idx) => {
+    const isLast = idx === ordered.length - 1;
+    const dur = (weights[idx] / totalWeight) * totalDur;
+    const startSec = Number(cursor.toFixed(2));
+    const endSec = isLast
+      ? Number((offset + totalDur).toFixed(2))
+      : Number(Math.min(offset + totalDur, cursor + Math.max(0.35, dur)).toFixed(2));
+    cursor = endSec;
+    return {
+      ...seg,
+      startSec,
+      endSec: Math.max(startSec + 0.2, endSec),
+    };
+  });
 }
