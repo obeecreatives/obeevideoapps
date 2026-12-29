@@ -311,9 +311,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       resolution === '1080p'
         ? aspectRatio === '9:16'
           ? { w: 1080, h: 1920 }
+          : aspectRatio === '1:1'
+          ? { w: 1080, h: 1080 }
+          : aspectRatio === '4:5'
+          ? { w: 1080, h: 1350 }
           : { w: 1920, h: 1080 }
         : aspectRatio === '9:16'
         ? { w: 720, h: 1280 }
+        : aspectRatio === '1:1'
+        ? { w: 720, h: 720 }
+        : aspectRatio === '4:5'
+        ? { w: 720, h: 900 }
         : { w: 1280, h: 720 };
     probeWebCodecsMp4Support(dims.w, dims.h, fps).then((res) => {
       if (cancelled) return;
@@ -501,6 +509,44 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     };
   }, [cleanupExportResources]);
 
+  const finalizeExportBlob = useCallback(
+    (blob: Blob, ext: 'mp4' | 'webm') => {
+      const url = URL.createObjectURL(blob);
+      setRenderedBlob(blob);
+      setDownloadUrl(url);
+      setDownloadExt(ext);
+      setDownloadSizeBytes(blob.size);
+      setIsExporting(false);
+      setExportProgress(100);
+      if (onSeek) onSeek(0);
+
+      // Auto-save directly into the user's chosen destination folder if permission is granted
+      const dir = exportDirHandleRef.current;
+      if (dir && autoSaveToFolderRef.current) {
+        const targetName = downloadFilenameRef.current.replace(/\.(mp4|webm)$/i, `.${ext}`);
+        setIsSavingToFolder(true);
+        writeBlobToDirectory(dir, targetName, blob, false)
+          .then((res) => {
+            if (res.ok && res.savedLabel) {
+              setSavedFolderPathLabel(res.savedLabel);
+              setFolderNotice(null);
+            } else if (res.permissionDenied) {
+              setFolderNotice(
+                `Klik "Simpan ke Folder ${dir.name}" untuk menyetujui izin penyimpanan ke folder tersebut.`
+              );
+            } else if (res.error) {
+              setFolderNotice(res.error);
+            }
+          })
+          .finally(() => {
+            setIsSavingToFolder(false);
+          });
+      }
+    },
+    [onSeek]
+  );
+
+  // IMPORTANT: Keep all hooks strictly above this early return to prevent React Error #310
   if (!isOpen) return null;
 
   const handleCancelExport = () => {
@@ -560,43 +606,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     a.click();
     document.body.removeChild(a);
   };
-
-  const finalizeExportBlob = useCallback(
-    (blob: Blob, ext: 'mp4' | 'webm') => {
-      const url = URL.createObjectURL(blob);
-      setRenderedBlob(blob);
-      setDownloadUrl(url);
-      setDownloadExt(ext);
-      setDownloadSizeBytes(blob.size);
-      setIsExporting(false);
-      setExportProgress(100);
-      if (onSeek) onSeek(0);
-
-      // Auto-save directly into the user's chosen destination folder if permission is granted
-      const dir = exportDirHandleRef.current;
-      if (dir && autoSaveToFolderRef.current) {
-        const targetName = downloadFilenameRef.current.replace(/\.(mp4|webm)$/i, `.${ext}`);
-        setIsSavingToFolder(true);
-        writeBlobToDirectory(dir, targetName, blob, false)
-          .then((res) => {
-            if (res.ok && res.savedLabel) {
-              setSavedFolderPathLabel(res.savedLabel);
-              setFolderNotice(null);
-            } else if (res.permissionDenied) {
-              setFolderNotice(
-                `Klik "Simpan ke Folder ${dir.name}" untuk menyetujui izin penyimpanan ke folder tersebut.`
-              );
-            } else if (res.error) {
-              setFolderNotice(res.error);
-            }
-          })
-          .finally(() => {
-            setIsSavingToFolder(false);
-          });
-      }
-    },
-    [onSeek]
-  );
 
   const handleStartExport = async () => {
     if (isExporting) return;
@@ -761,71 +770,86 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           }
         }
 
-        const session = createWebCodecsMp4Session({
-          canvas,
-          width: canvas.width,
-          height: canvas.height,
-          fps,
-          videoBps,
-          videoCodec: webCodecsMp4.videoCodec,
-          includeAudio: Boolean(mixedOfflineAudio),
-          audioSampleRate: mixedOfflineAudio?.sampleRate || sampleRate,
-          audioChannels: Math.min(2, Math.max(1, mixedOfflineAudio?.numberOfChannels || 2)),
-        });
-        webCodecsSessionRef.current = session;
+        let session: WebCodecsMp4Session | null = null;
+        try {
+          session = createWebCodecsMp4Session({
+            canvas,
+            width: canvas.width,
+            height: canvas.height,
+            fps,
+            videoBps,
+            videoCodec: webCodecsMp4.videoCodec,
+            includeAudio: Boolean(mixedOfflineAudio),
+            audioSampleRate: mixedOfflineAudio?.sampleRate || sampleRate,
+            audioChannels: Math.min(2, Math.max(1, mixedOfflineAudio?.numberOfChannels || 2)),
+          });
+        } catch (wcInitErr) {
+          console.warn(
+            '[ExportModal] WebCodecs MP4 init failed, falling back to MediaRecorder:',
+            wcInitErr
+          );
+          session = null;
+        }
 
-        let finalized = false;
-        const doFinalize = async () => {
-          if (finalized) return;
-          finalized = true;
-          if (onExportFrameRenderedRef) onExportFrameRenderedRef.current = null;
-          if (intervalRef.current !== null) {
-            window.clearInterval(intervalRef.current);
-            intervalRef.current = null;
-          }
-          if (isCancelledRef.current) {
-            session.abort();
-            webCodecsSessionRef.current = null;
-            cleanupExportResources();
-            setIsExporting(false);
-            setExportProgress(0);
-            return;
-          }
-          try {
-            setCapturedAudioLabel('Menyelesaikan kemasan MP4 (H.264/AAC)...');
-            const mp4Blob = await session.finish(mixedOfflineAudio);
-            webCodecsSessionRef.current = null;
-            cleanupExportResources();
-            finalizeExportBlob(mp4Blob, 'mp4');
-          } catch (finErr) {
-            console.error('[ExportModal] WebCodecs MP4 finalize error:', finErr);
-            webCodecsSessionRef.current = null;
-            cleanupExportResources();
-            setIsExporting(false);
-            setErrorMessage('Gagal mengemas MP4 via WebCodecs. Coba pilih format WebM atau resolusi 720p.');
-          }
-        };
+        if (session) {
+          const activeSession = session;
+          webCodecsSessionRef.current = activeSession;
 
-        webCodecsFinalizeRef.current = doFinalize;
-        onExportFrameRenderedRef.current = (elapsedSec: number) => {
-          session.captureFrame(elapsedSec);
-        };
+          let finalized = false;
+          const doFinalize = async () => {
+            if (finalized) return;
+            finalized = true;
+            if (onExportFrameRenderedRef) onExportFrameRenderedRef.current = null;
+            if (intervalRef.current !== null) {
+              window.clearInterval(intervalRef.current);
+              intervalRef.current = null;
+            }
+            if (isCancelledRef.current) {
+              activeSession.abort();
+              webCodecsSessionRef.current = null;
+              cleanupExportResources();
+              setIsExporting(false);
+              setExportProgress(0);
+              return;
+            }
+            try {
+              setCapturedAudioLabel('Menyelesaikan kemasan MP4 (H.264/AAC)...');
+              const mp4Blob = await activeSession.finish(mixedOfflineAudio);
+              webCodecsSessionRef.current = null;
+              cleanupExportResources();
+              finalizeExportBlob(mp4Blob, 'mp4');
+            } catch (finErr) {
+              console.error('[ExportModal] WebCodecs MP4 finalize error:', finErr);
+              webCodecsSessionRef.current = null;
+              cleanupExportResources();
+              setIsExporting(false);
+              setErrorMessage(
+                'Gagal mengemas MP4 via WebCodecs. Coba pilih format WebM atau resolusi 720p.'
+              );
+            }
+          };
 
-        if (onSeek) onSeek(0);
-        await waitAnimationFrames(2);
-        session.captureFrame(0);
-        if (onSetPlaying) onSetPlaying(true);
+          webCodecsFinalizeRef.current = doFinalize;
+          onExportFrameRenderedRef.current = (elapsedSec: number) => {
+            activeSession.captureFrame(elapsedSec);
+          };
 
-        const startMs = performance.now();
-        intervalRef.current = window.setInterval(() => {
-          const elapsedSec = (performance.now() - startMs) / 1000;
-          const estProgress = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
-          setExportProgress((prev) => (estProgress > prev ? estProgress : prev));
-          if (elapsedSec >= totalSec + 0.5) {
-            void doFinalize();
-          }
-        }, 200);
-        return;
+          if (onSeek) onSeek(0);
+          await waitAnimationFrames(2);
+          activeSession.captureFrame(0);
+          if (onSetPlaying) onSetPlaying(true);
+
+          const startMs = performance.now();
+          intervalRef.current = window.setInterval(() => {
+            const elapsedSec = (performance.now() - startMs) / 1000;
+            const estProgress = Math.min(99, Math.round((elapsedSec / totalSec) * 100));
+            setExportProgress((prev) => (estProgress > prev ? estProgress : prev));
+            if (elapsedSec >= totalSec + 0.5) {
+              void doFinalize();
+            }
+          }, 200);
+          return;
+        }
       }
 
       // PATH B: Native MediaRecorder (prioritizes MP4 H.264/AAC, falls back to WebM only when unsupported)
@@ -1076,20 +1100,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
       for (const candidate of orderedCandidates) {
         try {
-          recorder = new MediaRecorder(combinedStream, {
+          const opts: MediaRecorderOptions = {
             mimeType: candidate.mimeType,
             videoBitsPerSecond: videoBps,
-            audioBitsPerSecond: 128_000,
-          });
+          };
+          if (hasRecordedAudioTrack) {
+            opts.audioBitsPerSecond = 128_000;
+          }
+          recorder = new MediaRecorder(combinedStream, opts);
           chosen = candidate;
           break;
         } catch {
-          // try next codec profile candidate
+          // Retry without explicit bitrate options (helps strict Android hardware encoders)
+          try {
+            recorder = new MediaRecorder(combinedStream, { mimeType: candidate.mimeType });
+            chosen = candidate;
+            break;
+          } catch {
+            // try next codec profile candidate
+          }
         }
       }
 
       if (!recorder || !chosen) {
-        throw new Error('MediaRecorder failed to initialize for all supported MIME types.');
+        try {
+          recorder = new MediaRecorder(combinedStream);
+          const inferredMime = recorder.mimeType || 'video/webm';
+          chosen = {
+            mimeType: inferredMime,
+            ext: inferredMime.includes('mp4') ? 'mp4' : 'webm',
+          };
+        } catch {
+          throw new Error('MediaRecorder failed to initialize for all supported MIME types.');
+        }
       }
 
       setDownloadExt(chosen.ext);
@@ -1122,6 +1165,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           return;
         }
         const blob = new Blob(chunks, { type: finalChosen.mimeType });
+        if (blob.size === 0) {
+          setIsExporting(false);
+          setErrorMessage(
+            'Hasil rekaman video kosong (0 KB). Coba turunkan resolusi ke 720p atau pilih format WebM.'
+          );
+          return;
+        }
         finalizeExportBlob(blob, finalChosen.ext);
       };
 
