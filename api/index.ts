@@ -1689,7 +1689,7 @@ app.post('/api/ai/auto-caption-audio', async (req: Request, res: Response) => {
   }
 });
 
-// Enriched Google Flow (Veo) Video Prompt & Gemini Image Prompt Generator for B-Roll clips
+// Enriched Google Flow (Veo) Video Prompt & Gemini Image Prompt Generator for B-Roll & Character Scenes
 app.post('/api/ai/broll-prompts', async (req: Request, res: Response) => {
   try {
     const {
@@ -1702,6 +1702,15 @@ app.post('/api/ai/broll-prompts', async (req: Request, res: Response) => {
       aspectRatio = '9:16',
       durationSec = 4,
       displayMode = 'cutaway',
+      // Optional Pre-Production Character & Scene Builder fields (100% backward-compatible)
+      characterAnchor = '',
+      characterName = '',
+      brandName = '',
+      sceneMode = '',
+      expression = '',
+      productOrProp = '',
+      outfitOverride = '',
+      negativeConstraints = '',
     } = req.body || {};
 
     const contextText = String(headline || topic || customVisualNote || '').trim();
@@ -1719,7 +1728,47 @@ app.post('/api/ai/broll-prompts', async (req: Request, res: Response) => {
     }
 
     const durSec = Math.max(2, Math.min(8, Math.round(Number(durationSec) || 4)));
-    const promptRequest = `You are a senior documentary cinematographer and prompt engineer for Google Flow (Veo) video generation and Gemini image generation.
+    const cleanCharAnchor = String(characterAnchor || '').trim().slice(0, 700);
+    const cleanSceneMode = String(sceneMode || '').trim().slice(0, 60);
+    const cleanExpression = String(expression || '').trim().slice(0, 260);
+    const cleanProduct = String(productOrProp || '').trim().slice(0, 220);
+    const cleanOutfitOverride = String(outfitOverride || '').trim().slice(0, 220);
+    const cleanBrand = String(brandName || '').trim().slice(0, 80);
+    const cleanCharName = String(characterName || '').trim().slice(0, 80);
+    const cleanNegatives = String(negativeConstraints || '').trim().slice(0, 280);
+
+    const isCharacterScene = Boolean(
+      cleanCharAnchor ||
+        (cleanSceneMode && cleanSceneMode !== 'documentary_broll')
+    );
+
+    const promptRequest = isCharacterScene
+      ? `You are a senior UGC/commercial director and prompt engineer for Google Flow (Veo) video generation and Gemini photorealistic image generation.
+
+Turn this Indonesian/English brand content scene brief into production-ready, character-consistent prompts with authentic natural smartphone photography & realistic motion:
+- Brand: ${cleanBrand || 'Creator Brand'}
+- Character Name / Role: ${cleanCharName || 'Recurring Host'}
+- CHARACTER IDENTITY ANCHOR (MUST PRESERVE FACE, AGE, HAIR/HIJAB, SKIN TONE, AND CORE IDENTITY VERBATIM IN BOTH PROMPTS): ${cleanCharAnchor || 'Natural Indonesian content creator in late 20s'}
+- Scene Mode: ${cleanSceneMode || 'talking_host_expression'}
+- Scene Brief / Narration Context: ${String(topic || '').slice(0, 280)}
+- Key Focus / Headline: ${String(headline || '').slice(0, 220)}
+- Extra Environment / Setting Note: ${String(customVisualNote || subheadline || '').slice(0, 260)}
+- Facial Expression & Gesture: ${cleanExpression || 'warm confident natural smile, authentic eye contact'}
+- Product / Prop to Hold or Show: ${cleanProduct || 'none'}
+- Outfit Override (if provided, swap outfit while keeping face & hair identical): ${cleanOutfitOverride || 'use default outfit from character anchor'}
+- Camera Movement: ${String(cameraMotion).slice(0, 180)}
+- Aspect Ratio: ${String(aspectRatio)}
+- Target Clip Duration: ${durSec} seconds
+- Negative Constraints: ${cleanNegatives || 'no embedded text, no letters, no logos, no watermarks, no plastic skin, no distorted hands'}
+
+Return ONLY valid JSON matching this exact shape:
+{
+  "flowVeoPrompt": "Rich English Google Flow (Veo) prompt (65-105 words) preserving the character identity anchor naturally, describing natural smartphone/creator lighting, exact facial expression & micro-gestures, realistic product interaction if any, exact camera movement, ${durSec}s duration, ${aspectRatio} framing with clean lower third for captions, and ending with the negative constraints.",
+  "geminiImagePrompt": "Rich English photorealistic Gemini/ImageFX prompt (55-95 words) preserving the exact same character identity anchor, candid smartphone daylight realism, natural skin texture, exact pose/expression/product framing for ${aspectRatio}, and ending with the negative constraints.",
+  "stockKeywordsEn": "3 to 5 concise English stock footage search keywords (space-separated, no hashtags)",
+  "visualDirectionId": "1-2 kalimat singkat dalam Bahasa Indonesia tentang cara terbaik memakai hasil gambar/klip ini di timeline obeeMotion."
+}`
+      : `You are a senior documentary cinematographer and prompt engineer for Google Flow (Veo) video generation and Gemini image generation.
 
 Turn the following Indonesian/English B-Roll brief into production-ready prompts:
 - Topic / Clip Title: ${String(topic || '').slice(0, 160)}
@@ -1801,6 +1850,156 @@ Return ONLY valid JSON matching this exact shape:
           : status === 503
           ? 'Server AI sedang padat sementara (503). Coba klik ulang sebentar lagi.'
           : err?.message || 'Gagal memperkaya prompt via AI.',
+    });
+  }
+});
+
+// Refine an existing visual/video prompt while preserving Character Identity Anchor
+app.post('/api/ai/refine-prompt', async (req: Request, res: Response) => {
+  try {
+    const {
+      currentPrompt = '',
+      targetTool = 'flow_veo',
+      instruction = '',
+      characterAnchor = '',
+      negativeConstraints = '',
+      aspectRatio = '9:16',
+      durationSec = 5,
+    } = req.body || {};
+
+    const cleanPrompt = String(currentPrompt || '').trim().slice(0, 2200);
+    const cleanInstruction = String(instruction || '').trim().slice(0, 500);
+    const cleanAnchor = String(characterAnchor || '').trim().slice(0, 700);
+    const cleanNegatives = String(negativeConstraints || '').trim().slice(0, 280);
+    const safeTool = targetTool === 'gemini_image' ? 'gemini_image' : 'flow_veo';
+
+    if (!cleanPrompt) {
+      return res.status(400).json({ error: 'Prompt awal tidak boleh kosong.' });
+    }
+    if (!cleanInstruction) {
+      return res.status(400).json({
+        error: 'Tuliskan arahan perbaikan prompt terlebih dahulu.',
+      });
+    }
+
+    const ai = createAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY belum tersedia di server.',
+      });
+    }
+
+    const toolLabel =
+      safeTool === 'gemini_image'
+        ? 'Gemini / ImageFX photorealistic image generation'
+        : `Google Flow (Veo) ${Math.max(2, Math.min(8, Math.round(Number(durationSec) || 5)))}s video generation`;
+
+    const inputText = `Refine this existing English prompt for ${toolLabel} (${String(aspectRatio)} framing) based on the creator's revision request.
+
+CURRENT PROMPT:
+${cleanPrompt}
+
+CREATOR REVISION INSTRUCTION (Indonesian or English):
+${cleanInstruction}
+
+${
+  cleanAnchor
+    ? `CHARACTER IDENTITY ANCHOR (CRITICAL: keep the person's core physical traits, age, skin tone, and hair/hijab consistent unless the creator explicitly asks to change outfit):
+${cleanAnchor}`
+    : ''
+}
+
+${
+  cleanNegatives
+    ? `MUST KEEP NEGATIVE CONSTRAINTS AT THE END:
+${cleanNegatives}`
+    : 'MUST END WITH: no embedded text, no letters, no logos, no watermarks.'
+}
+
+Rules:
+- Output the improved prompt in clear, concrete English (55-115 words).
+- Apply the creator's revision cleanly without losing visual realism or character identity.
+- Provide a 1-sentence Indonesian summary of what was changed in "changeSummaryId".`;
+
+    const candidateModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+    let parsed: { refinedPrompt?: string; changeSummaryId?: string } | null = null;
+    let lastErr: any = null;
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const interaction = await ai.interactions.create({
+            model: modelName,
+            input: inputText,
+            system_instruction:
+              'You are an expert cinematography & AI visual prompt editor. Always return valid JSON matching the requested schema.',
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  refinedPrompt: {
+                    type: 'string',
+                    description: 'The refined English prompt ready to paste into Google Flow or Gemini.',
+                  },
+                  changeSummaryId: {
+                    type: 'string',
+                    description: 'One concise Indonesian sentence summarizing the refinement applied.',
+                  },
+                },
+                required: ['refinedPrompt', 'changeSummaryId'],
+              },
+            },
+          });
+
+          const raw = (interaction.output_text || '').trim();
+          const cleaned = raw
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+          const candidate = JSON.parse(cleaned);
+          if (candidate && typeof candidate.refinedPrompt === 'string' && candidate.refinedPrompt.trim()) {
+            parsed = candidate;
+            break;
+          }
+          throw new Error('Respons perbaikan prompt tidak lengkap.');
+        } catch (err: any) {
+          lastErr = err;
+          const code = err?.status || err?.statusCode;
+          const msg = String(err?.message || '');
+          if (attempt === 0 && (code === 503 || code === 429 || msg.includes('503') || msg.includes('JSON'))) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          break;
+        }
+      }
+      if (parsed) break;
+    }
+
+    if (!parsed?.refinedPrompt) {
+      throw lastErr || new Error('Gagal memperbaiki prompt via AI.');
+    }
+
+    return res.json({
+      success: true,
+      refinedPrompt: String(parsed.refinedPrompt).trim(),
+      changeSummaryId: String(
+        parsed.changeSummaryId || 'Prompt berhasil disempurnakan sesuai arahan.'
+      ).trim(),
+    });
+  } catch (err: any) {
+    console.error('Error in /api/ai/refine-prompt:', err);
+    const status = err?.status || err?.statusCode || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error:
+        status === 429
+          ? 'Kuota API sedang penuh (429). Coba lagi beberapa saat.'
+          : status === 503
+          ? 'Server AI sedang padat sementara (503). Coba klik ulang sebentar lagi.'
+          : err?.message || 'Gagal memperbaiki prompt via AI.',
     });
   }
 });

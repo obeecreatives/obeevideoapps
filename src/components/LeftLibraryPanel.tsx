@@ -44,6 +44,7 @@ import {
   BookOpen,
   ListOrdered,
   Globe,
+  UserCheck,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -104,6 +105,7 @@ interface LeftLibraryPanelProps {
   onOpenRecorder: () => void;
   onOpenExplainer: () => void;
   onOpenDocumentaryBroll: () => void;
+  onOpenCharacterStudio?: (tab?: 'scene' | 'character') => void;
   onUpdateCaptions: (captions: CaptionItem[]) => void;
   onApplyCaptionStyleToAll?: (patch: {
     style?: CaptionItem['style'];
@@ -217,6 +219,7 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
   onOpenRecorder,
   onOpenExplainer,
   onOpenDocumentaryBroll,
+  onOpenCharacterStudio,
   onUpdateCaptions,
   onApplyCaptionStyleToAll,
   onEditCaption,
@@ -499,6 +502,31 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
               </button>
             </div>
 
+            {/* Compact Pre-Production Shortcut: Character Studio & Scene/Video Prompt Builder */}
+            {onOpenCharacterStudio && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenCharacterStudio('scene')}
+                  className="flex-1 py-2 px-2.5 rounded-lg bg-[#161a23] hover:bg-[#1e2431] border border-cyan-500/30 hover:border-cyan-400/60 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  title="Buat Prompt Foto Natural & Google Flow (Veo) dengan KTP Karakter konsisten"
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="text-[11px] font-semibold text-cyan-100 truncate">
+                    Karakter & Prompt Adegan
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenCharacterStudio('character')}
+                  className="py-2 px-2.5 rounded-lg bg-[#1a1d24] hover:bg-[#232733] border border-amber-500/30 hover:border-amber-400/60 text-[11px] font-semibold text-amber-200 transition-colors cursor-pointer shrink-0"
+                  title="Kelola KTP Visual Karakter per Brand"
+                >
+                  KTP
+                </button>
+              </div>
+            )}
+
             {/* Loaded Clips List (Draggable to Timeline + Quick Add) */}
             <div className="pt-2 border-t border-zinc-800/80 space-y-2">
               <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
@@ -773,6 +801,21 @@ export const LeftLibraryPanel: React.FC<LeftLibraryPanelProps> = ({
                 <span>Motion Graphic</span>
               </button>
             </div>
+
+            {onOpenCharacterStudio && (
+              <button
+                type="button"
+                onClick={() => onOpenCharacterStudio('scene')}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#141822] hover:bg-[#1b2230] border border-cyan-500/30 hover:border-cyan-400/60 text-[11px] font-semibold text-cyan-200 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                title="Susun prompt foto & video Google Flow terarah dengan KTP Karakter aktif"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <UserCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="truncate">Prompt Adegan & KTP Karakter</span>
+                </span>
+                <span className="text-[10px] text-amber-300 shrink-0">Buka →</span>
+              </button>
+            )}
 
             {brollSubTab === 'stock' && onInsertStockBroll ? (
               <StockBrollPanel

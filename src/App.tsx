@@ -13,6 +13,7 @@ import { CameraRecorderModal } from './components/CameraRecorderModal';
 import { UserGuideModal } from './components/UserGuideModal';
 import { ExplainerGeneratorModal } from './components/ExplainerGeneratorModal';
 import { DocumentaryBrollModal } from './components/DocumentaryBrollModal';
+import { CharacterSceneStudioModal } from './components/CharacterSceneStudioModal';
 import { CaptionEditModal } from './components/CaptionEditModal';
 import { ScriptEditModal } from './components/ScriptEditModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -431,6 +432,9 @@ export default function App() {
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isExplainerOpen, setIsExplainerOpen] = useState(false);
   const [isDocBrollOpen, setIsDocBrollOpen] = useState(false);
+  const [isCharacterStudioOpen, setIsCharacterStudioOpen] = useState(false);
+  const [characterStudioInitialTab, setCharacterStudioInitialTab] = useState<'scene' | 'character'>('scene');
+  const [activeStudioBrand, setActiveStudioBrand] = useState<string>('Kaidah Kerja');
   const [brollModalInitialScript, setBrollModalInitialScript] = useState<string>('');
   const [brollModalInitialAccent, setBrollModalInitialAccent] = useState<string>('');
   const [explainerInitialPrompt, setExplainerInitialPrompt] = useState<string>('');
@@ -439,6 +443,19 @@ export default function App() {
   );
   const [marketeamItems, setMarketeamItems] = useState<MarketeamPayload[]>([]);
   const [marketeamActiveIndex, setMarketeamActiveIndex] = useState<number>(0);
+
+  // Sync studio brand automatically whenever MARKETEAM payload provides a brand
+  useEffect(() => {
+    const incomingBrand = (marketeamItems[marketeamActiveIndex]?.brand || '').trim();
+    if (incomingBrand) {
+      setActiveStudioBrand(incomingBrand);
+    }
+  }, [marketeamItems, marketeamActiveIndex]);
+
+  const handleOpenCharacterStudio = useCallback((tab: 'scene' | 'character' = 'scene') => {
+    setCharacterStudioInitialTab(tab);
+    setIsCharacterStudioOpen(true);
+  }, []);
   const [showSafeZone916, setShowSafeZone916] = useState<boolean>(false);
   const [editingBroll, setEditingBroll] = useState<BrollItem | null>(null);
   const [editingCaption, setEditingCaption] = useState<CaptionItem | null>(null);
@@ -5485,6 +5502,7 @@ export default function App() {
             onOpenRecorder={() => setIsRecorderOpen(true)}
             onOpenExplainer={() => setIsExplainerOpen(true)}
             onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
+            onOpenCharacterStudio={handleOpenCharacterStudio}
             onUpdateCaptions={setCaptions}
             onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
             narratorTrack={narratorTrack}
@@ -5666,7 +5684,8 @@ export default function App() {
             scripts={scripts}
             captions={captions}
             workspaceLayout={workspaceLayout}
-            defaultMarketeamBrand={marketeamItems[marketeamActiveIndex]?.brand}
+            defaultMarketeamBrand={activeStudioBrand}
+            onActiveMarketeamBrandChange={setActiveStudioBrand}
             onApplyQcRevision={handleApplyMarketeamQcRevision}
           />
         </aside>
@@ -5829,6 +5848,7 @@ export default function App() {
                 onOpenRecorder={() => setIsRecorderOpen(true)}
                 onOpenExplainer={() => setIsExplainerOpen(true)}
                 onOpenDocumentaryBroll={handleOpenNewDocumentaryBroll}
+                onOpenCharacterStudio={handleOpenCharacterStudio}
                 onUpdateCaptions={setCaptions}
                 onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
                 narratorTrack={narratorTrack}
@@ -5895,7 +5915,8 @@ export default function App() {
                 scripts={scripts}
                 captions={captions}
                 workspaceLayout={workspaceLayout}
-                defaultMarketeamBrand={marketeamItems[marketeamActiveIndex]?.brand}
+                defaultMarketeamBrand={activeStudioBrand}
+                onActiveMarketeamBrandChange={setActiveStudioBrand}
                 onApplyQcRevision={handleApplyMarketeamQcRevision}
               />
             )}
@@ -6028,6 +6049,18 @@ export default function App() {
         initialAccentColor={brollModalInitialAccent}
         onAddBrolls={handleAddDocumentaryBrolls}
         onUpdateBroll={handleUpdateSingleBroll}
+      />
+
+      <CharacterSceneStudioModal
+        isOpen={isCharacterStudioOpen}
+        onClose={() => setIsCharacterStudioOpen(false)}
+        initialTab={characterStudioInitialTab}
+        activeBrandName={activeStudioBrand}
+        onChangeActiveBrand={setActiveStudioBrand}
+        projectTitle={currentProject.title}
+        aspectRatio={aspectRatio}
+        scripts={scripts}
+        captions={captions}
       />
 
       <CaptionEditModal

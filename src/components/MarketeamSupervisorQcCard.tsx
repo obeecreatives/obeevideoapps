@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AspectRatio, CaptionItem, ScriptItem, VideoClip } from '../types/editor';
+import { MARKETEAM_BRAND_PRESETS } from '../types/character';
 
 export type MarketeamQcMode = 'full' | 'rules-only';
 
@@ -33,10 +34,11 @@ interface MarketeamSupervisorQcCardProps {
   captions: CaptionItem[];
   videoClips: VideoClip[];
   defaultBrandName?: string;
+  onActiveBrandChange?: (brandName: string) => void;
   onApplyRevision?: (revision: MarketeamQcRevisionPayload) => void;
 }
 
-const PRESET_BRANDS = ['Kaidah Kerja', 'GARVINOES', 'Bukti Indonesia', 'MARKETEAM'] as const;
+const PRESET_BRANDS = MARKETEAM_BRAND_PRESETS;
 
 const SCORE_DIMENSION_LABELS: Array<{ key: string; label: string }> = [
   { key: 'layer1Rules', label: 'Aturan Dasar' },
@@ -345,6 +347,7 @@ export const MarketeamSupervisorQcCard: React.FC<MarketeamSupervisorQcCardProps>
   captions,
   videoClips,
   defaultBrandName,
+  onActiveBrandChange,
   onApplyRevision,
 }) => {
   const [brandOption, setBrandOption] = useState<string>('Kaidah Kerja');
@@ -357,7 +360,7 @@ export const MarketeamSupervisorQcCard: React.FC<MarketeamSupervisorQcCardProps>
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [appliedKey, setAppliedKey] = useState<string | null>(null);
 
-  // Sync default brand smoothly if a MARKETEAM payload is loaded
+  // Sync default brand smoothly if a MARKETEAM payload or Character Studio changes brand
   useEffect(() => {
     const incoming = (defaultBrandName || '').trim();
     if (!incoming) return;
@@ -365,10 +368,10 @@ export const MarketeamSupervisorQcCard: React.FC<MarketeamSupervisorQcCardProps>
       (b) => b.toLowerCase() === incoming.toLowerCase()
     );
     if (matchedPreset) {
-      setBrandOption(matchedPreset);
+      setBrandOption((prev) => (prev === matchedPreset ? prev : matchedPreset));
     } else {
-      setBrandOption('Custom');
-      setCustomBrand(incoming);
+      setBrandOption((prev) => (prev === 'Custom' ? prev : 'Custom'));
+      setCustomBrand((prev) => (prev === incoming ? prev : incoming));
     }
   }, [defaultBrandName]);
 
@@ -378,6 +381,12 @@ export const MarketeamSupervisorQcCard: React.FC<MarketeamSupervisorQcCardProps>
     }
     return brandOption;
   }, [brandOption, customBrand]);
+
+  useEffect(() => {
+    if (activeBrandName && activeBrandName !== 'Custom Brand') {
+      onActiveBrandChange?.(activeBrandName);
+    }
+  }, [activeBrandName, onActiveBrandChange]);
 
   const buildQcPayload = () => {
     const sortedScripts = [...(Array.isArray(scripts) ? scripts : [])].sort(

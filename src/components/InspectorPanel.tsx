@@ -134,6 +134,7 @@ interface InspectorPanelProps {
   captions?: CaptionItem[];
   workspaceLayout?: 'default' | 'vertical';
   defaultMarketeamBrand?: string;
+  onActiveMarketeamBrandChange?: (brandName: string) => void;
   onApplyQcRevision?: (revision: MarketeamQcRevisionPayload) => void;
 }
 
@@ -176,6 +177,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   captions = [],
   workspaceLayout = 'default',
   defaultMarketeamBrand,
+  onActiveMarketeamBrandChange,
   onApplyQcRevision,
 }) => {
   const [activeTab, setActiveTab] = useState<
@@ -435,6 +437,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               captions={captions}
               videoClips={videoClips}
               defaultBrandName={defaultMarketeamBrand}
+              onActiveBrandChange={onActiveMarketeamBrandChange}
               onApplyRevision={onApplyQcRevision}
             />
 

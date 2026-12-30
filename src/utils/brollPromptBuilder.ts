@@ -1,4 +1,12 @@
 import { AspectRatio } from '../types/editor';
+import {
+  CharacterProfile,
+  EXPRESSION_PRESETS,
+  SCENE_CAMERA_OPTIONS,
+  SCENE_PRESET_MODES,
+  ScenePresetMode,
+  ScenePromptResult,
+} from '../types/character';
 
 export type BrollVisualMoodId =
   | 'cinematic_dark'
@@ -200,3 +208,123 @@ export function buildLocalBrollPrompts(params: {
     visualDirectionId,
   };
 }
+
+
+export function buildLocalScenePrompts(params: {
+  sceneBrief: string;
+  sceneTitle?: string;
+  brandName?: string;
+  character?: CharacterProfile | null;
+  sceneMode: ScenePresetMode;
+  expressionId: string;
+  customExpression?: string;
+  cameraOptionId: string;
+  productOrProp?: string;
+  outfitOverride?: string;
+  settingNote?: string;
+  aspectRatio: AspectRatio;
+  durationSec: number;
+}): ScenePromptResult {
+  const modeMeta =
+    SCENE_PRESET_MODES.find((m) => m.id === params.sceneMode) || SCENE_PRESET_MODES[0];
+  const exprMeta =
+    EXPRESSION_PRESETS.find((e) => e.id === params.expressionId) || EXPRESSION_PRESETS[0];
+  const camMeta =
+    SCENE_CAMERA_OPTIONS.find((c) => c.id === params.cameraOptionId) ||
+    SCENE_CAMERA_OPTIONS[0];
+
+  const durLabel = `${Math.max(2, Math.min(8, Math.round(params.durationSec || 5)))}-second`;
+  const framingEn = getAspectFramingEn(params.aspectRatio);
+  const cleanBrief = (params.sceneBrief || params.sceneTitle || 'authentic creator speaking naturally')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const characterAnchor = (params.character?.promptAnchorEn || '').trim();
+  const negativeConstraints =
+    (params.character?.negativeConstraints || '').trim() ||
+    'no embedded text, no letters, no logos, no watermarks, no plastic airbrushed skin, no distorted hands';
+
+  const expressionDirective = [
+    exprMeta.directiveEn,
+    (params.customExpression || '').trim(),
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const productClause = (params.productOrProp || '').trim()
+    ? `Product/Prop interaction: naturally holding and showcasing ${(params.productOrProp || '').trim()} with realistic fingers and believable weight.`
+    : '';
+
+  const outfitClause = (params.outfitOverride || '').trim()
+    ? `Outfit override for this scene (keep face & hair identical): wearing ${(params.outfitOverride || '').trim()}.`
+    : '';
+
+  const settingClause = (params.settingNote || '').trim()
+    ? `Environment & lighting cue: ${(params.settingNote || '').trim()}.`
+    : '';
+
+  const subjectLine =
+    params.sceneMode === 'documentary_broll' || !characterAnchor
+      ? `Subject & action: visual scene illustrating "${cleanBrief}".`
+      : `Recurring Character Identity (KEEP CONSISTENT): ${characterAnchor}. Action & context for this scene: "${cleanBrief}".`;
+
+  const flowVeoPrompt = [
+    `${durLabel} natural vertical/social video clip, ${framingEn}.`,
+    subjectLine,
+    outfitClause,
+    productClause,
+    params.sceneMode !== 'documentary_broll'
+      ? `Expression & micro-gestures: ${expressionDirective}.`
+      : '',
+    settingClause,
+    `Camera movement: ${camMeta.directiveEn}, natural realistic motion.`,
+    `Visual look: ${modeMeta.styleDirectiveEn}.`,
+    `Strict constraints: ${negativeConstraints}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const geminiImagePrompt = [
+    `Natural photorealistic still frame (${params.aspectRatio} aspect ratio) for ${
+      params.brandName ? `brand "${params.brandName}"` : 'social content'
+    }.`,
+    subjectLine,
+    outfitClause,
+    productClause,
+    params.sceneMode !== 'documentary_broll'
+      ? `Expression & pose: ${expressionDirective}.`
+      : '',
+    settingClause,
+    `Photography style: ${modeMeta.photoDirectiveEn}.`,
+    `Composition: ${framingEn}.`,
+    `Strict constraints: ${negativeConstraints}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const stockTokens = `${cleanBrief} ${params.productOrProp || ''} ${params.settingNote || ''}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3)
+    .slice(0, 4);
+
+  const stockKeywordsEn =
+    stockTokens.length >= 2
+      ? stockTokens.join(' ')
+      : params.sceneMode === 'ugc_holding_product'
+      ? 'creator holding product smartphone lifestyle'
+      : 'indonesian creator talking natural daylight office';
+
+  const visualDirectionId = params.character
+    ? `Gunakan Prompt Foto di Gemini/ImageFX sebagai referensi visual konsisten untuk "${params.character.name}", atau langsung tempel Prompt Video ke Google Flow (Veo) (${params.aspectRatio}, ${durLabel}), lalu unggah hasilnya ke tab Media / Track V2.`
+    : `Tempel Prompt Video ke Google Flow (Veo) atau Prompt Foto ke Gemini (${params.aspectRatio}), lalu unggah hasilnya ke tab Media / B-Roll di obeeMotion.`;
+
+  return {
+    flowVeoPrompt,
+    geminiImagePrompt,
+    stockKeywordsEn,
+    visualDirectionId,
+  };
+}
+
