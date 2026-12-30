@@ -21,10 +21,15 @@ import {
   CheckCircle2,
   Loader2,
   FileText,
+  Camera,
+  ScanFace,
+  ImageDown,
 } from 'lucide-react';
 import { AspectRatio, CaptionItem, ScriptItem } from '../types/editor';
 import {
+  CharacterPhotoAngle,
   CharacterProfile,
+  CharacterReferencePhotos,
   EXPRESSION_PRESETS,
   MARKETEAM_BRAND_PRESETS,
   SCENE_CAMERA_OPTIONS,
@@ -42,8 +47,20 @@ import {
   saveActiveCharacterForBrand,
   saveCharacterProfiles,
 } from '../services/characterRegistry';
+import {
+  cloneCharacterPhotos,
+  compressCharacterPhotoFile,
+  deleteAllCharacterPhotos,
+  deleteCharacterPhoto,
+  downloadCharacterReferenceSheet,
+  extractBase64FromDataUrl,
+  loadCharacterPhotos,
+  saveCharacterPhoto,
+  saveCharacterPhotosBatch,
+} from '../services/characterPhotoStorage';
 import { buildLocalScenePrompts } from '../utils/brollPromptBuilder';
 import {
+  requestCharacterDnaFromPhotos,
   requestEnrichedBrollPrompts,
   requestRefineVisualPrompt,
 } from '../services/aiDirector';
@@ -66,6 +83,16 @@ const QUICK_REFINEMENT_CHIPS = [
   'Pencahayaan daylight natural di dekat jendela',
   'Gerakan kamera lebih halus & stabil',
   'Latar lebih rapi dengan bokeh lembut',
+];
+
+const REFERENCE_PHOTO_SLOTS: Array<{
+  angle: CharacterPhotoAngle;
+  label: string;
+  hint: string;
+}> = [
+  { angle: 'front', label: 'Tampak Depan', hint: 'Wajah lurus ke kamera' },
+  { angle: 'left', label: 'Samping Kiri', hint: 'Profil 45°–90° kiri' },
+  { angle: 'right', label: 'Samping Kanan', hint: 'Profil 45°–90° kanan' },
 ];
 
 export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps> = ({
@@ -94,6 +121,7 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
 
   // Character Studio Editor state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [isCreatingNew, setIsCreatingNew] = useState<boolean>(false);
   const [formBrand, setFormBrand] = useState<string>(selectedBrand);
   const [formCustomBrand, setFormCustomBrand] = useState<string>('');
   const [formName, setFormName] = useState<string>('');
@@ -106,11 +134,21 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
   const [formNegatives, setFormNegatives] = useState<string>(
     'no embedded text, no letters, no logos, no watermarks, no plastic airbrushed skin, no extra fingers'
   );
+  const [formPhotos, setFormPhotos] = useState<CharacterReferencePhotos>({});
+  const [activeCharPhotos, setActiveCharPhotos] = useState<CharacterReferencePhotos>({});
+  const [isAnalyzingPhotos, setIsAnalyzingPhotos] = useState<boolean>(false);
+  const [isDownloadingSheet, setIsDownloadingSheet] = useState<boolean>(false);
+  const [uploadingAngle, setUploadingAngle] = useState<CharacterPhotoAngle | null>(null);
   const [charFeedback, setCharFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
   const importFileRef = useRef<HTMLInputElement>(null);
+  const photoInputRefs = useRef<Record<CharacterPhotoAngle, HTMLInputElement | null>>({
+    front: null,
+    left: null,
+    right: null,
+  });
 
   // Scene & Video Prompt Builder state
   const [useCharacterAnchor, setUseCharacterAnchor] = useState<boolean>(true);
@@ -178,6 +216,7 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
 
   // Load selected character into Character Studio form
   const populateCharacterForm = (char: CharacterProfile) => {
+    setIsCreatingNew(false);
     setEditingId(char.id);
     const isPreset = MARKETEAM_BRAND_PRESETS.some(
       (b) => b.toLowerCase() === char.brandName.toLowerCase()
@@ -206,13 +245,47 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
 
   // Ensure Character Studio editor has a profile loaded when switching to character tab
   useEffect(() => {
-    if (!isOpen || activeTab !== 'character') return;
+    if (!isOpen || activeTab !== 'character' || isCreatingNew) return;
     if (editingId && profiles.some((p) => p.id === editingId)) return;
     const target = activeCharacter || profiles[0];
     if (target) {
       populateCharacterForm(target);
     }
-  }, [isOpen, activeTab, editingId, activeCharacter, profiles]);
+  }, [isOpen, activeTab, editingId, isCreatingNew, activeCharacter, profiles]);
+
+  // Load 3-angle reference photos for the currently edited character
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isCreatingNew || !editingId) {
+      return;
+    }
+    let cancelled = false;
+    loadCharacterPhotos(editingId).then((loaded) => {
+      if (!cancelled) {
+        setFormPhotos(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, editingId, isCreatingNew]);
+
+  // Load 3-angle reference photos for active character shown in Scene Builder tab
+  useEffect(() => {
+    if (!isOpen || !activeCharacter?.id) {
+      setActiveCharPhotos({});
+      return;
+    }
+    let cancelled = false;
+    loadCharacterPhotos(activeCharacter.id).then((loaded) => {
+      if (!cancelled) {
+        setActiveCharPhotos(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeCharacter?.id]);
 
   // Instant local prompts (always synced to form controls)
   const localPrompts = useMemo(
@@ -310,7 +383,9 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
   };
 
   const handleStartNewCharacter = () => {
+    setIsCreatingNew(true);
     setEditingId(null);
+    setFormPhotos({});
     const isPreset = MARKETEAM_BRAND_PRESETS.some(
       (b) => b.toLowerCase() === selectedBrand.toLowerCase()
     );
@@ -329,6 +404,172 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
     setCharFeedback(null);
   };
 
+  const getUploadedAngles = (photos: CharacterReferencePhotos): CharacterPhotoAngle[] => {
+    const angles: CharacterPhotoAngle[] = [];
+    if (photos.front) angles.push('front');
+    if (photos.left) angles.push('left');
+    if (photos.right) angles.push('right');
+    return angles;
+  };
+
+  const syncProfilePhotoAngles = (charId: string, photos: CharacterReferencePhotos) => {
+    const angles = getUploadedAngles(photos);
+    setProfiles((prev) => {
+      const next = prev.map((p) =>
+        p.id === charId
+          ? {
+              ...p,
+              referencePhotoAngles: angles.length > 0 ? angles : undefined,
+              updatedAt: Date.now(),
+            }
+          : p
+      );
+      saveCharacterProfiles(next);
+      return next;
+    });
+  };
+
+  const handleUploadReferencePhoto = async (
+    angle: CharacterPhotoAngle,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingAngle(angle);
+    setCharFeedback(null);
+    try {
+      const dataUrl = await compressCharacterPhotoFile(file, 960, 0.86);
+      const nextPhotos: CharacterReferencePhotos = { ...formPhotos, [angle]: dataUrl };
+      setFormPhotos(nextPhotos);
+
+      if (editingId && !isCreatingNew) {
+        await saveCharacterPhoto(editingId, angle, dataUrl);
+        syncProfilePhotoAngles(editingId, nextPhotos);
+        if (activeCharacter?.id === editingId) {
+          setActiveCharPhotos(nextPhotos);
+        }
+      }
+    } catch (err: any) {
+      setCharFeedback({
+        type: 'error',
+        message: err?.message || 'Gagal memproses foto referensi.',
+      });
+    } finally {
+      setUploadingAngle(null);
+    }
+  };
+
+  const handleRemoveReferencePhoto = async (angle: CharacterPhotoAngle) => {
+    const nextPhotos: CharacterReferencePhotos = { ...formPhotos };
+    delete nextPhotos[angle];
+    setFormPhotos(nextPhotos);
+
+    if (editingId && !isCreatingNew) {
+      await deleteCharacterPhoto(editingId, angle);
+      syncProfilePhotoAngles(editingId, nextPhotos);
+      if (activeCharacter?.id === editingId) {
+        setActiveCharPhotos(nextPhotos);
+      }
+    }
+  };
+
+  const handleAnalyzePhotosToDna = async () => {
+    const payloadPhotos: Array<{
+      angle: CharacterPhotoAngle;
+      mimeType: string;
+      dataBase64: string;
+    }> = [];
+
+    for (const angle of ['front', 'left', 'right'] as CharacterPhotoAngle[]) {
+      const dataUrl = formPhotos[angle];
+      if (!dataUrl) continue;
+      const extracted = extractBase64FromDataUrl(dataUrl);
+      if (extracted) {
+        payloadPhotos.push({
+          angle,
+          mimeType: extracted.mimeType,
+          dataBase64: extracted.dataBase64,
+        });
+      }
+    }
+
+    if (payloadPhotos.length === 0) {
+      setCharFeedback({
+        type: 'error',
+        message: 'Unggah minimal 1 foto referensi (Tampak Depan, Kiri, atau Kanan) terlebih dahulu.',
+      });
+      return;
+    }
+
+    setIsAnalyzingPhotos(true);
+    setCharFeedback(null);
+
+    try {
+      const resolvedBrand =
+        formBrand === 'Custom'
+          ? formCustomBrand.trim() || selectedBrand
+          : formBrand;
+
+      const dna = await requestCharacterDnaFromPhotos({
+        photos: payloadPhotos,
+        brandName: resolvedBrand,
+        characterName: formName.trim() || 'Host Karakter',
+        role: formRole.trim(),
+      });
+
+      setFormPhysical(dna.physicalTraits);
+      setFormHair(dna.hairStyle);
+      setFormOutfit(dna.defaultOutfit);
+      setFormVisualTone(dna.visualTone);
+      setFormAnchorEn(dna.promptAnchorEn);
+      if (dna.negativeConstraints) {
+        setFormNegatives(dna.negativeConstraints);
+      }
+
+      setCharFeedback({
+        type: 'success',
+        message: `${dna.analysisSummaryId} Klik "Simpan & Aktifkan Karakter" untuk menyimpan DNA ini.`,
+      });
+    } catch (err: any) {
+      setCharFeedback({
+        type: 'error',
+        message: err?.message || 'Gagal menganalisis foto menjadi DNA karakter.',
+      });
+    } finally {
+      setIsAnalyzingPhotos(false);
+    }
+  };
+
+  const handleDownloadReferenceSheet = async (
+    photosToExport: CharacterReferencePhotos,
+    charName: string,
+    brand: string
+  ) => {
+    setIsDownloadingSheet(true);
+    try {
+      const ok = await downloadCharacterReferenceSheet({
+        characterName: charName,
+        brandName: brand,
+        photos: photosToExport,
+      });
+      if (!ok) {
+        setCharFeedback({
+          type: 'error',
+          message: 'Belum ada foto referensi untuk dijadikan Character Sheet.',
+        });
+      }
+    } catch (err: any) {
+      setCharFeedback({
+        type: 'error',
+        message: err?.message || 'Gagal membuat Character Reference Sheet.',
+      });
+    } finally {
+      setIsDownloadingSheet(false);
+    }
+  };
+
   const handleAutoCompileAnchor = () => {
     const compiled = compileCharacterPromptAnchor({
       name: formName,
@@ -341,7 +582,7 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
     setFormAnchorEn(compiled);
   };
 
-  const handleSaveCharacter = () => {
+  const handleSaveCharacter = async () => {
     const cleanName = formName.trim();
     if (!cleanName) {
       setCharFeedback({
@@ -367,8 +608,14 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
         visualTone: formVisualTone,
       });
 
+    const uploadedAngles = getUploadedAngles(formPhotos);
+    const targetId =
+      editingId && !isCreatingNew
+        ? editingId
+        : `char-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
     const nextProfile: CharacterProfile = {
-      id: editingId || `char-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: targetId,
       brandName: resolvedBrand,
       name: cleanName,
       role: formRole.trim(),
@@ -380,17 +627,23 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
       negativeConstraints:
         formNegatives.trim() ||
         'no embedded text, no letters, no logos, no watermarks',
+      ...(uploadedAngles.length > 0 ? { referencePhotoAngles: uploadedAngles } : {}),
       isDefaultStarter: false,
       updatedAt: Date.now(),
     };
 
-    const nextList = editingId
-      ? profiles.map((p) => (p.id === editingId ? nextProfile : p))
-      : [nextProfile, ...profiles];
+    await saveCharacterPhotosBatch(targetId, formPhotos);
+
+    const nextList =
+      editingId && !isCreatingNew
+        ? profiles.map((p) => (p.id === editingId ? nextProfile : p))
+        : [nextProfile, ...profiles];
 
     setProfiles(nextList);
     saveCharacterProfiles(nextList);
+    setIsCreatingNew(false);
     setEditingId(nextProfile.id);
+    setActiveCharPhotos(formPhotos);
 
     const updatedMap = saveActiveCharacterForBrand(resolvedBrand, nextProfile.id);
     setActiveCharMap(updatedMap);
@@ -400,32 +653,37 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
 
     setCharFeedback({
       type: 'success',
-      message: `KTP Karakter "${nextProfile.name}" tersimpan & aktif untuk ${resolvedBrand}.`,
+      message: `KTP Karakter "${nextProfile.name}"${
+        uploadedAngles.length > 0 ? ` (${uploadedAngles.length} foto referensi)` : ''
+      } tersimpan & aktif untuk ${resolvedBrand}.`,
     });
   };
 
-  const handleDuplicateCharacter = () => {
+  const handleDuplicateCharacter = async () => {
     if (!editingId) return;
     const source = profiles.find((p) => p.id === editingId);
     if (!source) return;
+    const copyId = `char-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const copy: CharacterProfile = {
       ...source,
-      id: `char-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: copyId,
       name: `${source.name} (Salinan)`,
       isDefaultStarter: false,
       updatedAt: Date.now(),
     };
+    const clonedPhotos = await cloneCharacterPhotos(source.id, copyId);
     const nextList = [copy, ...profiles];
     setProfiles(nextList);
     saveCharacterProfiles(nextList);
     populateCharacterForm(copy);
+    setFormPhotos(clonedPhotos);
     setCharFeedback({
       type: 'success',
       message: `Karakter diduplikasi sebagai "${copy.name}".`,
     });
   };
 
-  const handleDeleteCharacter = (id: string) => {
+  const handleDeleteCharacter = async (id: string) => {
     if (profiles.length <= 1) {
       setCharFeedback({
         type: 'error',
@@ -436,6 +694,7 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
     const nextList = profiles.filter((p) => p.id !== id);
     setProfiles(nextList);
     saveCharacterProfiles(nextList);
+    await deleteAllCharacterPhotos(id);
     if (editingId === id) {
       populateCharacterForm(nextList[0]);
     }
@@ -772,10 +1031,50 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
                         ))}
                       </select>
                       {activeCharacter && (
-                        <p className="text-[10px] text-zinc-400 leading-relaxed line-clamp-2">
-                          <span className="text-zinc-500">Anchor:</span>{' '}
-                          {activeCharacter.promptAnchorEn}
-                        </p>
+                        <>
+                          <p className="text-[10px] text-zinc-400 leading-relaxed line-clamp-2">
+                            <span className="text-zinc-500">Anchor:</span>{' '}
+                            {activeCharacter.promptAnchorEn}
+                          </p>
+                          {(activeCharPhotos.front ||
+                            activeCharPhotos.left ||
+                            activeCharPhotos.right) && (
+                            <div className="pt-1 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                {REFERENCE_PHOTO_SLOTS.map((slot) =>
+                                  activeCharPhotos[slot.angle] ? (
+                                    <img
+                                      key={slot.angle}
+                                      src={activeCharPhotos[slot.angle]}
+                                      alt={slot.label}
+                                      title={slot.label}
+                                      className="w-7 h-7 rounded-md object-cover border border-zinc-700"
+                                    />
+                                  ) : null
+                                )}
+                                <span className="text-[10px] text-emerald-300 font-medium">
+                                  DNA Foto Aktif
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isDownloadingSheet}
+                                onClick={() =>
+                                  handleDownloadReferenceSheet(
+                                    activeCharPhotos,
+                                    activeCharacter.name,
+                                    activeCharacter.brandName
+                                  )
+                                }
+                                className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-semibold text-cyan-300 flex items-center gap-1 cursor-pointer shrink-0"
+                                title="Unduh gabungan foto referensi untuk Google Flow / Gemini"
+                              >
+                                <ImageDown className="w-3 h-3" />
+                                <span>Sheet</span>
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   ) : (
@@ -1532,6 +1831,143 @@ export const CharacterSceneStudioModal: React.FC<CharacterSceneStudioModalProps>
                     />
                   </div>
                 )}
+
+                {/* 3-Angle Reference Photo DNA Panel (Front / Left / Right) */}
+                <div className="p-3 rounded-xl bg-[#0c1018] border border-cyan-500/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-cyan-400" />
+                      <span className="text-[11px] font-bold text-cyan-100">
+                        Foto Referensi DNA Karakter (Opsional, Maks. 3 Sudut)
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-zinc-400">
+                      {getUploadedAngles(formPhotos).length}/3 sudut terunggah
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {REFERENCE_PHOTO_SLOTS.map((slot) => {
+                      const previewUrl = formPhotos[slot.angle];
+                      const isUploadingThis = uploadingAngle === slot.angle;
+                      return (
+                        <div
+                          key={slot.angle}
+                          className="relative rounded-lg border border-zinc-800 bg-[#121621] overflow-hidden flex flex-col"
+                        >
+                          <input
+                            ref={(el) => {
+                              photoInputRefs.current[slot.angle] = el;
+                            }}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            className="hidden"
+                            onChange={(e) => handleUploadReferencePhoto(slot.angle, e)}
+                          />
+
+                          {previewUrl ? (
+                            <div className="relative aspect-[3/4] w-full bg-black/40 group">
+                              <img
+                                src={previewUrl}
+                                alt={slot.label}
+                                className="w-full h-full object-cover object-top"
+                              />
+                              <div className="absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex items-center justify-between gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => photoInputRefs.current[slot.angle]?.click()}
+                                  className="px-1.5 py-0.5 rounded bg-zinc-900/90 hover:bg-cyan-400 text-zinc-200 hover:text-black text-[9px] font-semibold cursor-pointer"
+                                >
+                                  Ganti
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveReferencePhoto(slot.angle)}
+                                  className="p-1 rounded bg-zinc-900/90 hover:bg-rose-500 text-zinc-300 hover:text-white cursor-pointer"
+                                  title={`Hapus foto ${slot.label}`}
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isUploadingThis}
+                              onClick={() => photoInputRefs.current[slot.angle]?.click()}
+                              className="aspect-[3/4] w-full p-2 border border-dashed border-zinc-700/80 hover:border-cyan-400/70 hover:bg-cyan-500/5 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                            >
+                              {isUploadingThis ? (
+                                <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                              ) : (
+                                <Upload className="w-4 h-4 text-zinc-500" />
+                              )}
+                              <span className="text-[10px] font-semibold text-zinc-300 leading-tight">
+                                {slot.label}
+                              </span>
+                              <span className="text-[9px] text-zinc-500 leading-tight">
+                                {slot.hint}
+                              </span>
+                            </button>
+                          )}
+
+                          <div className="px-1.5 py-1 bg-[#0d1018] border-t border-zinc-800/80 text-center">
+                            <span className="text-[10px] font-semibold text-zinc-300 block truncate">
+                              {slot.label}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Analyze DNA & Download Reference Sheet Actions */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={isAnalyzingPhotos || getUploadedAngles(formPhotos).length === 0}
+                      onClick={handleAnalyzePhotosToDna}
+                      className="flex-1 py-2 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:bg-zinc-800 disabled:text-zinc-500 text-black font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {isAnalyzingPhotos ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Menganalisis Foto Jadi DNA...</span>
+                        </>
+                      ) : (
+                        <>
+                          <ScanFace className="w-3.5 h-3.5" />
+                          <span>
+                            {getUploadedAngles(formPhotos).length > 0
+                              ? `Analisis ${getUploadedAngles(formPhotos).length} Foto Jadi DNA Karakter`
+                              : 'Analisis Foto Jadi DNA Karakter'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    {getUploadedAngles(formPhotos).length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isDownloadingSheet}
+                        onClick={() =>
+                          handleDownloadReferenceSheet(
+                            formPhotos,
+                            formName.trim() || 'Karakter',
+                            formBrand === 'Custom'
+                              ? formCustomBrand.trim() || selectedBrand
+                              : formBrand
+                          )
+                        }
+                        className="py-2 px-2.5 rounded-lg bg-[#161b26] hover:bg-zinc-800 border border-zinc-700 text-[11px] font-semibold text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                        title="Gabungkan foto referensi menjadi 1 lembar Character Reference Sheet untuk Google Flow / Gemini"
+                      >
+                        <ImageDown className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Unduh Sheet</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className="space-y-1">

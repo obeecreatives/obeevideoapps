@@ -172,5 +172,40 @@ export async function requestRefineVisualPrompt(params: {
   };
 }
 
+export async function requestCharacterDnaFromPhotos(params: {
+  photos: Array<{
+    angle: 'front' | 'left' | 'right';
+    mimeType: string;
+    dataBase64: string;
+  }>;
+  brandName?: string;
+  characterName?: string;
+  role?: string;
+}) {
+  const res = await fetch('/api/ai/character-dna-from-photos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menganalisis foto karakter (${res.status})`);
+  }
+
+  return data as {
+    success: boolean;
+    analyzedCount: number;
+    physicalTraits: string;
+    hairStyle: string;
+    defaultOutfit: string;
+    visualTone: string;
+    promptAnchorEn: string;
+    negativeConstraints: string;
+    analysisSummaryId: string;
+  };
+}
+
+
 
 

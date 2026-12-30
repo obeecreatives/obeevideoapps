@@ -7,6 +7,14 @@ export const MARKETEAM_BRAND_PRESETS = [
 
 export type MarketeamBrandPreset = (typeof MARKETEAM_BRAND_PRESETS)[number];
 
+export type CharacterPhotoAngle = 'front' | 'left' | 'right';
+
+export interface CharacterReferencePhotos {
+  front?: string;
+  left?: string;
+  right?: string;
+}
+
 export interface CharacterProfile {
   id: string;
   brandName: string;
@@ -18,6 +26,7 @@ export interface CharacterProfile {
   visualTone: string;
   promptAnchorEn: string;
   negativeConstraints: string;
+  referencePhotoAngles?: CharacterPhotoAngle[];
   isDefaultStarter?: boolean;
   updatedAt: number;
 }

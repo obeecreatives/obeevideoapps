@@ -1,4 +1,5 @@
 import {
+  CharacterPhotoAngle,
   CharacterProfile,
   MARKETEAM_BRAND_PRESETS,
 } from '../types/character';
@@ -149,6 +150,16 @@ function sanitizeProfile(raw: any, fallbackIndex = 0): CharacterProfile | null {
       visualTone,
     });
 
+  const rawAngles: CharacterPhotoAngle[] = Array.isArray(raw.referencePhotoAngles)
+    ? raw.referencePhotoAngles.filter(
+        (a: any): a is CharacterPhotoAngle =>
+          a === 'front' || a === 'left' || a === 'right'
+      )
+    : [];
+  const referencePhotoAngles: CharacterPhotoAngle[] = Array.from(
+    new Set<CharacterPhotoAngle>(rawAngles)
+  );
+
   return {
     id:
       String(raw.id || '').trim().slice(0, 80) ||
@@ -164,6 +175,7 @@ function sanitizeProfile(raw: any, fallbackIndex = 0): CharacterProfile | null {
     negativeConstraints:
       String(raw.negativeConstraints || '').trim().slice(0, 260) ||
       DEFAULT_NEGATIVE_CONSTRAINTS,
+    ...(referencePhotoAngles.length > 0 ? { referencePhotoAngles } : {}),
     isDefaultStarter: Boolean(raw.isDefaultStarter),
     updatedAt: Number(raw.updatedAt) || Date.now(),
   };

@@ -2004,6 +2004,242 @@ Rules:
   }
 });
 
+// Multimodal Character DNA extraction from 1-3 reference photos (front, left, right)
+app.post('/api/ai/character-dna-from-photos', async (req: Request, res: Response) => {
+  try {
+    const {
+      photos = [],
+      brandName = '',
+      characterName = '',
+      role = '',
+    } = req.body || {};
+
+    if (!Array.isArray(photos) || photos.length === 0) {
+      return res.status(400).json({
+        error: 'Unggah minimal 1 foto referensi karakter terlebih dahulu.',
+      });
+    }
+
+    const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const angleLabels: Record<string, string> = {
+      front: 'FRONT VIEW (tampak depan)',
+      left: 'LEFT PROFILE (tampak samping kiri)',
+      right: 'RIGHT PROFILE (tampak samping kanan)',
+    };
+
+    const validatedPhotos: Array<{
+      angle: 'front' | 'left' | 'right';
+      mimeType: string;
+      dataBase64: string;
+    }> = [];
+
+    for (const item of photos.slice(0, 3)) {
+      if (!item || typeof item !== 'object') continue;
+      const angle =
+        item.angle === 'front' || item.angle === 'left' || item.angle === 'right'
+          ? item.angle
+          : 'front';
+      const rawMime = String(item.mimeType || '').toLowerCase().trim();
+      const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      const dataBase64 = String(item.dataBase64 || '').replace(/\s+/g, '');
+
+      if (!allowedMimes.has(mimeType)) {
+        return res.status(400).json({
+          error: 'Format foto tidak didukung. Gunakan JPG, PNG, atau WebP.',
+        });
+      }
+      if (!dataBase64 || dataBase64.length < 64) {
+        return res.status(400).json({
+          error: 'Data foto referensi tidak valid atau rusak.',
+        });
+      }
+      if (dataBase64.length > 4_500_000) {
+        return res.status(400).json({
+          error: 'Ukuran salah satu foto terlalu besar. Coba unggah ulang foto yang lebih ringan.',
+        });
+      }
+
+      validatedPhotos.push({ angle, mimeType, dataBase64 });
+    }
+
+    if (validatedPhotos.length === 0) {
+      return res.status(400).json({
+        error: 'Tidak ada foto referensi valid untuk dianalisis.',
+      });
+    }
+
+    const ai = createAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY belum tersedia di server.',
+      });
+    }
+
+    const inputBlocks: Array<
+      | { type: 'image'; mime_type: string; data: string }
+      | { type: 'text'; text: string }
+    > = [];
+
+    for (const p of validatedPhotos) {
+      inputBlocks.push({
+        type: 'text',
+        text: `Reference photo angle: ${angleLabels[p.angle]}`,
+      });
+      inputBlocks.push({
+        type: 'image',
+        mime_type: p.mimeType,
+        data: p.dataBase64,
+      });
+    }
+
+    const anglesSummary = validatedPhotos.map((p) => angleLabels[p.angle]).join(', ');
+    inputBlocks.push({
+      type: 'text',
+      text: `Analyze the ${validatedPhotos.length} character reference photo(s) above (${anglesSummary}) to build a reusable Visual Identity DNA profile ("KTP Visual Karakter") for consistent AI photo & video generation (Gemini / ImageFX / Google Flow Veo).
+
+Context:
+- Brand: ${String(brandName || 'Creator Brand').slice(0, 80)}
+- Character Name: ${String(characterName || 'Host').slice(0, 80)}
+- Role: ${String(role || 'Content Creator / Host').slice(0, 100)}
+
+Instructions:
+1. Synthesize concrete, repeatable, non-judgmental visual descriptors across all provided angles: apparent age range, ethnicity/skin undertone, face shape, jawline & nose profile (especially using side profiles if provided), eye/brow shape, facial hair or glasses if visible, and build.
+2. Describe hair length, color, texture, parting — or hijab fabric, drape, and color if wearing hijab.
+3. Describe the default outfit visible in the photo(s) (or a clean matching wardrobe if only close-up headshots are shown).
+4. Describe the natural visual tone & lighting feel (favoring realistic authentic smartphone/creator lighting & realistic skin texture).
+5. Combine everything into "promptAnchorEn": a dense, crystal-clear 60-105 word English character identity anchor that locks the character's likeness across future scenes.
+6. Provide "negativeConstraints" in English (e.g. no embedded text, no watermarks, no plastic airbrushed skin, no face drift, no extra fingers).
+7. Provide "analysisSummaryId": 1-2 concise Indonesian sentences summarizing the extracted DNA and angles analyzed.
+
+Return ONLY valid JSON matching the schema.`,
+    });
+
+    const candidateModels = ['gemini-helium', 'gemini-3.5-flash-lite'];
+    let parsed: any = null;
+    let lastErr: any = null;
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const interaction = await ai.interactions.create({
+            model: modelName,
+            input: inputBlocks as any,
+            system_instruction:
+              'You are a senior casting director & character consistency prompt engineer. Extract precise, objective visual identity DNA from reference photos and return valid JSON matching the schema.',
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  physicalTraits: {
+                    type: 'string',
+                    description: 'Concise English physical & facial geometry traits across provided angles.',
+                  },
+                  hairStyle: {
+                    type: 'string',
+                    description: 'Concise English hair or hijab styling description.',
+                  },
+                  defaultOutfit: {
+                    type: 'string',
+                    description: 'Concise English outfit observed or matched to the character.',
+                  },
+                  visualTone: {
+                    type: 'string',
+                    description: 'Concise English natural camera/lighting tone description.',
+                  },
+                  promptAnchorEn: {
+                    type: 'string',
+                    description: 'Complete 60-105 word English character identity anchor for consistent generation.',
+                  },
+                  negativeConstraints: {
+                    type: 'string',
+                    description: 'English negative prompt guardrails.',
+                  },
+                  analysisSummaryId: {
+                    type: 'string',
+                    description: '1-2 concise Indonesian sentences summarizing extracted visual DNA.',
+                  },
+                },
+                required: [
+                  'physicalTraits',
+                  'hairStyle',
+                  'defaultOutfit',
+                  'visualTone',
+                  'promptAnchorEn',
+                  'negativeConstraints',
+                  'analysisSummaryId',
+                ],
+              },
+            },
+          });
+
+          const raw = (interaction.output_text || '').trim();
+          const cleaned = raw
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+          const candidate = JSON.parse(cleaned);
+          if (
+            candidate &&
+            typeof candidate.promptAnchorEn === 'string' &&
+            candidate.promptAnchorEn.trim()
+          ) {
+            parsed = candidate;
+            break;
+          }
+          throw new Error('Respons analisis foto karakter tidak lengkap.');
+        } catch (err: any) {
+          lastErr = err;
+          const code = err?.status || err?.statusCode;
+          const msg = String(err?.message || '');
+          if (
+            attempt === 0 &&
+            (code === 503 || code === 429 || msg.includes('503') || msg.includes('JSON'))
+          ) {
+            await new Promise((r) => setTimeout(r, 700));
+            continue;
+          }
+          break;
+        }
+      }
+      if (parsed) break;
+    }
+
+    if (!parsed) {
+      throw lastErr || new Error('Gagal menganalisis foto karakter via AI.');
+    }
+
+    return res.json({
+      success: true,
+      analyzedCount: validatedPhotos.length,
+      physicalTraits: String(parsed.physicalTraits || '').trim(),
+      hairStyle: String(parsed.hairStyle || '').trim(),
+      defaultOutfit: String(parsed.defaultOutfit || '').trim(),
+      visualTone: String(parsed.visualTone || '').trim(),
+      promptAnchorEn: String(parsed.promptAnchorEn || '').trim(),
+      negativeConstraints:
+        String(parsed.negativeConstraints || '').trim() ||
+        'no embedded text, no letters, no logos, no watermarks, no plastic airbrushed skin, no extra fingers',
+      analysisSummaryId:
+        String(parsed.analysisSummaryId || '').trim() ||
+        `DNA karakter berhasil diekstrak dari ${validatedPhotos.length} foto referensi.`,
+    });
+  } catch (err: any) {
+    console.error('Error in /api/ai/character-dna-from-photos:', err);
+    const status = err?.status || err?.statusCode || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error:
+        status === 429
+          ? 'Kuota API sedang penuh (429). Coba lagi beberapa saat.'
+          : status === 503
+          ? 'Server AI sedang padat sementara (503). Coba klik ulang sebentar lagi.'
+          : err?.message || 'Gagal menganalisis foto referensi karakter.',
+    });
+  }
+});
+
 /* -------------------------------------------------------------------------- */
 /*  Stock B-Roll Search (Pexels, Pixabay, Wikimedia Commons) & Safe Proxy     */
 /* -------------------------------------------------------------------------- */
